@@ -95,6 +95,36 @@ database — all state is JSON files under `/data`.
    out other coroutines on the event loop thread); awaited work comes first. `update_config()`
    always keeps the live `containers.restart_counts` and `containers.restart_history`.
 
+   A write that fails (full disk, read-only or wrongly permissioned `/data`) is logged and
+   raised as `PersistenceError`, and the file keeps its previous contents. Maintenance
+   mode, `unquarantine_container()`, `update_config()`, `update_partial_config()`,
+   `mutate()`, `import_config()`, `clear_events()` and the custom health check setters then
+   restore the previous in-memory state, so the failed change is not applied, and an API
+   request gets a 500. A new log level is applied only after it has been saved. Restored
+   state can still differ from disk if an earlier save failed and kept its change in memory
+   only.
+   `quarantine_container()`, `record_restart()`, `add_event()` and `clear_restart_history()`
+   keep the new value in memory and raise, so a failed write cannot weaken quarantine
+   protection or undo the record of a restart or release that already happened. The next
+   successful save of the same file writes it out; if Autoheal restarts first, it is lost.
+
+   The monitoring engine logs failures from those four methods and carries on. A container
+   whose quarantine cannot be saved is still quarantined in memory, with the usual event,
+   notification and alert. After a restart, the cooldown, event and notification still apply.
+   If the health evaluator cannot save a `health_check_skipped` event, it logs the failure
+   and still runs the Docker native health check.
+
+   Auto-discovery distinguishes two cases. If saving a new selection to `config.json` fails,
+   the selection is rolled back and it returns before recording the event or sending the
+   notification. Nothing retries the save on a schedule; the next start event or Autoheal
+   startup scan does. The container's monitoring label still applies in the meantime, so it
+   is monitored unless the name or label filters reject it. If the selection is saved but the
+   event cannot be written, the event stays in memory and the notification is still sent.
+
+   The manual unquarantine route is not best-effort: if clearing the restart history fails
+   after the release was saved, it returns a 500, the container stays released, and
+   `config.json` keeps its old restart counts until the next save.
+
 5. **Shutdown** (`app/main.py`): on `SIGTERM`, uvicorn's signal handler runs first. It waits up
    to `UVICORN_GRACEFUL_SHUTDOWN_SECONDS` for in-flight requests, cancels the rest, and only then
    re-raises the signal, which starts `AutoHealService.stop()`. That stops the Uptime Kuma monitor,
