@@ -97,11 +97,12 @@ database — all state is JSON files under `/data`.
 
    A write that fails (full disk, read-only or wrongly permissioned `/data`) is logged and
    raised as `PersistenceError`, and the file keeps its previous contents. Maintenance
-   mode, `unquarantine_container()`, `update_config()`, `mutate()`, `import_config()`,
-   `clear_events()` and the custom health check setters then restore the previous in-memory
-   state, so the failed change is not applied, and an API request gets a 500. A new log level
-   is applied only after it has been saved. Restored state can still differ from disk if an
-   earlier save failed and kept its change in memory only.
+   mode, `unquarantine_container()`, `update_config()`, `update_partial_config()`,
+   `mutate()`, `import_config()`, `clear_events()` and the custom health check setters then
+   restore the previous in-memory state, so the failed change is not applied, and an API
+   request gets a 500. A new log level is applied only after it has been saved. Restored
+   state can still differ from disk if an earlier save failed and kept its change in memory
+   only.
    `quarantine_container()`, `record_restart()`, `add_event()` and `clear_restart_history()`
    keep the new value in memory and raise, so a failed write cannot weaken quarantine
    protection or undo the record of a restart or release that already happened. The next
