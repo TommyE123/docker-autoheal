@@ -129,7 +129,7 @@ precedence.
 | `prometheus_enabled` | `true`  | Expose the Prometheus `/metrics` endpoint                                                   |
 | `metrics_port`       | `9090`  | Port the metrics server listens on                                                          |
 | `log_level`          | `INFO`  | `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`                                          |
-| `log_format`         | `json`  | Log format (informational; current logging output is plain text regardless of this setting) |
+| `log_format`         | `json`  | `json` writes one JSON object per line; any other value, such as `text`, writes plain text  |
 
 ### `uptime_kuma` (optional integration)
 

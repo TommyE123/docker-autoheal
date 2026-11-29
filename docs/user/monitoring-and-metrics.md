@@ -91,9 +91,12 @@ and available via the **Events** tab or `GET /api/events` — see
 docker logs -f docker-autoheal
 ```
 
-Logs are also written to `/data/logs/autoheal.log` inside the persistent data volume.
+Logs are also written to `/data/logs/autoheal.log` inside the persistent data volume. The file
+rotates at 10 MB and keeps 3 older files (`autoheal.log.1` to `autoheal.log.3`), so it uses at
+most about 40 MB. These limits are fixed and not configurable.
 Adjust verbosity with `observability.log_level` (`DEBUG`, `INFO`, `WARNING`, `ERROR`, or
-`CRITICAL`) from the Configuration tab.
+`CRITICAL`) and the output format with `observability.log_format` (`json` or `text`) from the
+Configuration tab.
 
 ## Optional: Uptime Kuma integration
 

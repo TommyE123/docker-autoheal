@@ -785,6 +785,23 @@ class TestAutoHealServiceStartFailure:
             assert service.docker_client is None
 
     @pytest.mark.asyncio
+    async def test_start_applies_the_configured_log_format(self):
+        with (
+            patch("app.main.config_manager") as mock_cm,
+            patch("app.main.notification_manager") as mock_notif,
+            patch("app.main.apply_log_format") as mock_apply,
+            patch("app.main.DockerClientWrapper", side_effect=RuntimeError("no docker")),
+        ):
+            mock_cm.get_config.return_value.observability.log_format = "text"
+            mock_cm.get_config.return_value.observability.log_level = "INFO"
+            mock_notif.stop = AsyncMock()
+
+            with pytest.raises(RuntimeError, match="no docker"):
+                await AutoHealService().start()
+
+        mock_apply.assert_called_once_with("text")
+
+    @pytest.mark.asyncio
     async def test_startup_log_reports_the_api_version(self, caplog):
         # The version comes from the FastAPI app (kept current by Release Please),
         # not a literal in main.py that can go stale.

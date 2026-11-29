@@ -8,8 +8,8 @@ rather than through an HTTP client - ``config_manager`` is isolated per test
 
 import json
 import logging
-from io import BytesIO
-from unittest.mock import MagicMock
+from io import BytesIO, StringIO
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import HTTPException, UploadFile
@@ -29,6 +29,7 @@ from app.config.config_manager import (
     PersistenceError,
     config_manager,
 )
+from app.utils.log_format import JsonFormatter
 
 
 @pytest.mark.asyncio
@@ -205,6 +206,33 @@ class TestObservabilityConfig:
         updated = config_manager.get_config().observability
         assert updated.log_format == "text"
         assert updated.prometheus_enabled == original_prometheus_enabled
+
+    async def test_update_observability_config_applies_log_format_after_save(self):
+        root = logging.getLogger()
+        handler = logging.StreamHandler(StringIO())
+        root.addHandler(handler)
+        try:
+            await update_observability_config({"log_format": "json"})
+            assert isinstance(handler.formatter, JsonFormatter)
+
+            await update_observability_config({"log_format": "text"})
+            assert not isinstance(handler.formatter, JsonFormatter)
+        finally:
+            root.removeHandler(handler)
+
+    async def test_update_observability_config_leaves_log_format_when_save_fails(self):
+        root = logging.getLogger()
+        handler = logging.StreamHandler(StringIO())
+        root.addHandler(handler)
+        try:
+            with (
+                patch.object(config_manager, "update_config", side_effect=OSError("disk full")),
+                pytest.raises(OSError, match="disk full"),
+            ):
+                await update_observability_config({"log_format": "json"})
+            assert not isinstance(handler.formatter, JsonFormatter)
+        finally:
+            root.removeHandler(handler)
 
     async def test_update_observability_config_only_changes_observability_section(self):
         original_restart_mode = config_manager.get_config().restart.mode
