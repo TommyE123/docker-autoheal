@@ -975,8 +975,12 @@ class TestQuarantineAlerts:
         url = "http://alerts.invalid/api/webhooks/123/SECRETTOKEN"
 
         def fake_post(*args, **kwargs):
-            # A redirect target differs from the configured URL.
-            raise RuntimeError("Max retries exceeded with url: /moved/REDIRECTTOKEN")
+            # The message carries the configured URL and path, and a redirect target that differs
+            # from them.
+            raise RuntimeError(
+                f"Max retries exceeded with url: /moved/REDIRECTTOKEN (configured {url}, "
+                "path /api/webhooks/123/SECRETTOKEN)"
+            )
 
         monkeypatch.setattr("requests.post", fake_post)
         update_config(lambda c: setattr(c.alerts, "webhook", url))
