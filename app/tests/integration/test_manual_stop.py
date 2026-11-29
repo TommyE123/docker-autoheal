@@ -2,10 +2,11 @@
 Integration tests for manual-stop handling against a real Docker daemon.
 
 Docker emits a ``stop`` event only for a stop through its API (``docker stop``, Compose,
-Portainer), and emits it *before* the ``die`` event. ``docker kill`` and a crash emit no
-``stop``, and Autoheal's own restart emits ``stop`` before its own ``start``. The unit tests
-assume this ordering; these tests check it against the daemon and run the engine's real event
-listener over it.
+Portainer). ``docker kill`` and a crash emit no ``stop``, and Autoheal's own restart emits
+``stop`` before its own ``start``. The order of ``stop`` and ``die`` is not guaranteed (the
+daemon logs them from different goroutines), so nothing here depends on it. The unit tests
+assume these events; these tests check them against the daemon and run the engine's real
+event listener over them.
 
 Requires a real Docker daemon and the ``busybox:1.37`` image; does not require a running
 Docker Autoheal instance.
@@ -190,4 +191,3 @@ async def test_autoheals_own_restart_stops_before_it_starts_and_leaves_no_mark(
     history = event_history(container, since)
     restart_events = history[history.index("kill") :]
     assert restart_events.index("stop") < restart_events.index("start")
-    assert restart_events.index("stop") < restart_events.index("die")

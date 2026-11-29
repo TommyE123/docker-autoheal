@@ -238,6 +238,59 @@ class TestPollRace:
 
         assert docker_client.restart_calls == ["web"]
 
+    async def test_stop_handled_during_the_inspection_survives_a_running_snapshot(
+        self, engine, docker_client, no_backoff, monkeypatch
+    ):
+        container, info = make_container("web", container_id=ID)  # still running when inspected
+        info["started_at"] = "run-1"
+        docker_client.add_container(container, info)
+        entered, release = threading.Event(), threading.Event()
+        real_inspect = docker_client.get_container_info
+
+        def slow_inspect(target, refresh=True):
+            snapshot = real_inspect(target, refresh)  # taken before the stop
+            entered.set()
+            release.wait(5)
+            return snapshot
+
+        monkeypatch.setattr(docker_client, "get_container_info", slow_inspect)
+        check = asyncio.create_task(engine._check_single_container(container))
+        await wait_until(entered.is_set)
+        await engine._handle_docker_event(stop_event())  # handled while the inspection is pending
+        release.set()
+        await check
+        assert engine._stop_marks == {ID}
+
+        # The container has exited by the next poll: the stop still counts
+        monkeypatch.setattr(docker_client, "get_container_info", real_inspect)
+        docker_client.remove_container(container)
+        exited, exited_info = exited_container(started_at="run-1")
+        docker_client.add_container(exited, exited_info)
+        await engine._check_single_container(exited)
+        assert docker_client.restart_calls == []
+
+    async def test_stop_marked_while_listing_survives_the_prune(
+        self, engine, docker_client, monkeypatch
+    ):
+        setup_container(docker_client)
+        entered, release = threading.Event(), threading.Event()
+        real_list = docker_client.list_containers
+
+        def slow_list(*args, **kwargs):
+            listed = real_list(*args, **kwargs)  # taken before the other container exists
+            entered.set()
+            release.wait(5)
+            return listed
+
+        monkeypatch.setattr(docker_client, "list_containers", slow_list)
+        check = asyncio.create_task(engine._check_containers())
+        await wait_until(entered.is_set)
+        await engine._handle_docker_event(stop_event(OTHER_ID))  # created and stopped after it
+        release.set()
+        await check
+
+        assert OTHER_ID in engine._stop_marks
+
 
 @pytest.mark.asyncio
 class TestOwnRestartAttribution:
@@ -393,6 +446,7 @@ class TestSkippedRestart:
 
         await engine._handle_container_restart(container, info, "exited")
 
+        assert docker_client.restart_calls == ["web"]
         assert "web" not in engine._recovery.backoff_delays
 
     async def test_api_restart_in_progress_returns_409(self, monkeypatch, docker_client, engine):
