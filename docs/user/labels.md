@@ -17,7 +17,8 @@ docker run -d --name my-app --label autoheal=true nginx:alpine
 ```
 
 Docker Autoheal picks this up two ways: it scans all existing containers for the label when it
-starts, and it listens for Docker `start` events afterwards — so both containers already
+starts, and it listens for Docker `start` events afterwards (and `stop` events, see
+[Health checks](health-checks.md)) — so both containers already
 running and containers started later are picked up automatically, without restarting the
 Docker Autoheal instance.
 

@@ -11,6 +11,7 @@ from app.api import state
 from app.api.errors import DockerClientDep  # noqa: TC001  (FastAPI resolves it at runtime)
 from app.api.models import ContainerInfo, ContainerSelectionRequest
 from app.config.config_manager import AutoHealEvent, ContainersConfig, config_manager
+from app.docker_client.docker_client_wrapper import RestartInProgressError
 from app.docker_client.identity import recovery_keys
 from app.monitor.health import find_custom_health_check
 from app.monitor.selection import _listed
@@ -349,14 +350,22 @@ async def update_container_selection(
     }
 
 
-@router.post("/api/containers/{container_id}/restart")
+@router.post(
+    "/api/containers/{container_id}/restart",
+    responses={409: {"description": "A restart of this container is already in progress"}},
+)
 async def restart_container_manual(docker_client: DockerClientDep, container_id: str):
     """Manually restart a container"""
     container = await asyncio.to_thread(docker_client.get_container, container_id)
     if not container:
         raise HTTPException(status_code=404, detail="Container not found")
 
-    success = await asyncio.to_thread(docker_client.restart_container, container)
+    try:
+        success = await asyncio.to_thread(docker_client.restart_container, container)
+    except RestartInProgressError:
+        raise HTTPException(
+            status_code=409, detail="A restart of this container is already in progress"
+        ) from None
 
     if success:
         return {

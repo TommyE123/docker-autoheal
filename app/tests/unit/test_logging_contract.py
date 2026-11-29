@@ -200,7 +200,7 @@ class TestErrorsLoggedWithTraceback:
 
     @pytest.mark.asyncio
     async def test_event_queue_consumer_error(self, caplog, engine, docker_client, monkeypatch):
-        event = {"Actor": {"ID": "a" * 64, "Attributes": {"name": "web"}}}
+        event = {"Action": "start", "Actor": {"ID": "a" * 64, "Attributes": {"name": "web"}}}
 
         async def failing_process(received):
             engine._running = False

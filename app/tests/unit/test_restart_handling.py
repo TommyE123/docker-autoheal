@@ -778,9 +778,9 @@ class TestBackoffDoesNotStallMonitoring:
         evaluated: list[str] = []
         real_evaluate = engine._evaluate_container_health
 
-        async def spy(container, info):
+        async def spy(container, info, **kwargs):
             evaluated.append(container.name)
-            return await real_evaluate(container, info)
+            return await real_evaluate(container, info, **kwargs)
 
         monkeypatch.setattr(engine, "_evaluate_container_health", spy)
 

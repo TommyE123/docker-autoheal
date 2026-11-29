@@ -14,6 +14,24 @@ A container that exits cleanly (exit code `0`) is **not** restarted by default â
 restart mode, so a cleanly stopped container is not restarted because its custom health
 check or Uptime Kuma monitor reports it down.
 
+A container stopped through Docker's API (`docker stop`, Compose, Portainer) is treated the
+same way even when it exits with another code, such as `143` (SIGTERM) or `137` (SIGKILL
+after the stop timeout). Docker Autoheal learns of such a stop from Docker's `stop` event.
+This is a change: a container that exits `143` after `docker stop` used to be restarted. Set
+`restart.respect_manual_stop` to `false` to keep restarting it. Limits:
+
+- The stops are remembered in memory only. A stop made while Docker Autoheal was down, or
+  before it started, is not replayed.
+- `docker kill` and crashes are not manual stops, even with exit code `143`; they are
+  restarted as before.
+- A stop of a container while Docker Autoheal is restarting that same container is taken for
+  Docker Autoheal's own, so the container is restarted.
+- With `restart.backoff.enabled` set to `false`, a container found exited before Docker
+  Autoheal has processed its stop event can be restarted. The default backoff delays the
+  first restart by one check, which looks again.
+- A stop is only misread if the container's next `start` event is lost or not yet processed
+  and the container exits again first.
+
 ## Docker's native health check
 
 If a container defines a `HEALTHCHECK` (in its Dockerfile or Compose `healthcheck:`
