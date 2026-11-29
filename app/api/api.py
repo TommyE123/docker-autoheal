@@ -20,14 +20,23 @@ from app.api.state import init_api  # noqa: F401  (re-exported for app/main.py)
 
 logger = logging.getLogger(__name__)
 
+# Default request body limit (1 MiB); config import overrides it with a larger one. The API
+# is unauthenticated, so an unbounded body could exhaust memory; real config and notification
+# payloads are a few KB.
+MAX_REQUEST_BODY_BYTES = 1024 * 1024
+
 # Initialize FastAPI app. The API documentation lives under /api/, with the rest of the API.
 app = FastAPI(
     title="Docker Autoheal",
-    description="Automated container monitoring and healing service",
+    description=(
+        "Automated container monitoring and healing service. "
+        "Any request body over 1 MiB is rejected with HTTP 413 (config import allows 2 MiB)."
+    ),
     version="2.9.0",  # x-release-please-version
     docs_url="/api/swagger",
     redoc_url="/api/redoc",
     openapi_url="/api/openapi.json",
+    max_body_size=MAX_REQUEST_BODY_BYTES,
 )
 
 register_exception_handlers(app)
