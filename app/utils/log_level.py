@@ -22,8 +22,8 @@ def resolve_log_level(level_name: str) -> int:
 
 
 def apply_log_level(level_name: str) -> int:
-    """Set the root logger to the configured level, hold uvicorn and urllib3 at WARNING, and
-    return the level"""
+    """Set the root logger to the configured level, hold uvicorn at WARNING and urllib3 at ERROR or
+    above, and return the level"""
     level = resolve_log_level(level_name)
 
     # Set root logger level
@@ -34,8 +34,9 @@ def apply_log_level(level_name: str) -> int:
     logging.getLogger("uvicorn.error").setLevel(logging.WARNING)
     logging.getLogger("uvicorn").setLevel(logging.WARNING)
 
-    # urllib3 (under requests and the Docker SDK) logs each request line at DEBUG, and a webhook
-    # URL's path and query can hold a token.
-    logging.getLogger("urllib3").setLevel(logging.WARNING)
+    # urllib3 (under requests and the Docker SDK) logs request lines at DEBUG and some warnings,
+    # such as "Failed to parse headers (url=...)", at WARNING. A webhook URL's path and query can
+    # hold a token, so keep it at ERROR or above, and never below the configured level.
+    logging.getLogger("urllib3").setLevel(max(level, logging.ERROR))
 
     return level

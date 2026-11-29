@@ -26,8 +26,8 @@ def test_resolve_log_level_falls_back_to_info(name):
     assert resolve_log_level(name) == logging.INFO
 
 
-QUIETED_LOGGERS = ("uvicorn", "uvicorn.access", "uvicorn.error", "urllib3")
-LOGGER_NAMES = ("", *QUIETED_LOGGERS)
+UVICORN_LOGGERS = ("uvicorn", "uvicorn.access", "uvicorn.error")
+LOGGER_NAMES = ("", *UVICORN_LOGGERS, "urllib3")
 
 
 @pytest.fixture
@@ -42,16 +42,33 @@ def restore_logger_levels():
 def test_apply_log_level_sets_root_and_quiets_library_loggers():
     assert apply_log_level("debug") == logging.DEBUG
     assert logging.getLogger().level == logging.DEBUG
-    for name in QUIETED_LOGGERS:
+    for name in UVICORN_LOGGERS:
         assert logging.getLogger(name).level == logging.WARNING
+    assert logging.getLogger("urllib3").level == logging.ERROR
 
 
 @pytest.mark.usefixtures("restore_logger_levels")
-def test_debug_level_does_not_log_webhook_request_lines(caplog):
-    """urllib3's DEBUG request line carries the webhook path and query, so it must not reach logs"""
-    apply_log_level("DEBUG")
+def test_urllib3_is_never_more_verbose_than_the_configured_level():
+    apply_log_level("CRITICAL")
+    assert logging.getLogger("urllib3").level == logging.CRITICAL
+
+
+@pytest.mark.usefixtures("restore_logger_levels")
+@pytest.mark.parametrize("configured", ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"])
+@pytest.mark.parametrize(
+    ("log_method", "message"),
+    [
+        ("debug", 'https://hooks.invalid:443 "POST /h/TOKEN"'),
+        ("warning", "Failed to parse headers (url=https://hooks.invalid/h/TOKEN): bad header"),
+    ],
+)
+def test_urllib3_records_carrying_a_webhook_url_do_not_reach_logs(
+    caplog, configured, log_method, message
+):
+    """urllib3 puts the webhook path and query in its DEBUG and WARNING records"""
+    apply_log_level(configured)
     caplog.set_level(logging.NOTSET)  # capture whatever the loggers themselves let through
 
-    logging.getLogger("urllib3.connectionpool").debug('https://hooks.invalid:443 "POST /h/TOKEN"')
+    getattr(logging.getLogger("urllib3.connectionpool"), log_method)(message)
 
     assert "TOKEN" not in caplog.text
