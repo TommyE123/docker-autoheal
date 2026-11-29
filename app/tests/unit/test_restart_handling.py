@@ -975,9 +975,8 @@ class TestQuarantineAlerts:
         url = "http://alerts.invalid/api/webhooks/123/SECRETTOKEN"
 
         def fake_post(*args, **kwargs):
-            raise RuntimeError(
-                f"Max retries exceeded with url: /api/webhooks/123/SECRETTOKEN ({url})"
-            )
+            # A redirect target differs from the configured URL.
+            raise RuntimeError("Max retries exceeded with url: /moved/REDIRECTTOKEN")
 
         monkeypatch.setattr("requests.post", fake_post)
         update_config(lambda c: setattr(c.alerts, "webhook", url))
@@ -990,8 +989,8 @@ class TestQuarantineAlerts:
         with caplog.at_level("ERROR"):
             await engine._handle_container_restart(container, info, "unhealthy")
 
-        assert "Failed to send alert" in caplog.text
-        assert "SECRETTOKEN" not in caplog.text
+        assert "Failed to send alert: RuntimeError" in caplog.text
+        assert "TOKEN" not in caplog.text
 
     async def test_no_alert_when_alerts_disabled(
         self, engine, docker_client, update_config, monkeypatch
