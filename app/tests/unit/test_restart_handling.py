@@ -9,10 +9,11 @@ produce.
 import asyncio
 import time
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 
-from app.config.config_manager import PersistenceError, config_manager
+from app.config.config_manager import config_manager
 from app.tests.unit.conftest import (
     INCOMPLETE_INFO_CASES,
     after_backoff,
@@ -1210,7 +1211,7 @@ def break_file(monkeypatch, attribute: str) -> None:
 
 @pytest.mark.asyncio
 class TestPersistenceFailures:
-    """A failed save after a restart is logged; the restart is still fully accounted for."""
+    """A failed save is logged; restarts and quarantines are still fully accounted for."""
 
     async def test_failed_restart_count_save_still_applies_cooldown_event_and_notification(
         self, engine, docker_client, mock_notification_manager, monkeypatch, caplog
@@ -1261,23 +1262,51 @@ class TestPersistenceFailures:
         (quarantine,) = events_of_type("quarantine")
         mock_notification_manager.send_event_notification.assert_awaited_once_with(quarantine)
 
-    async def test_failed_quarantine_save_leaves_the_container_unquarantined(
-        self, engine, docker_client, mock_notification_manager, monkeypatch
+    async def test_failed_quarantine_save_still_quarantines_notifies_and_alerts(
+        self, engine, docker_client, mock_notification_manager, monkeypatch, caplog
     ):
-        """Nothing was restarted yet, so the error reaches the per-container handler."""
+        with config_manager.mutate() as config:
+            config.alerts.enabled = True
+            config.alerts.notify_on_quarantine = True
+        send_alert = AsyncMock()
+        monkeypatch.setattr(engine, "_send_alert", send_alert)
         container, info = make_container(name="web")
         docker_client.add_container(container, info)
         for _ in range(3):
             config_manager.record_restart("web")
         break_file(monkeypatch, "QUARANTINE_FILE")
 
-        with pytest.raises(PersistenceError):
-            await engine._handle_container_restart(container, info, "unhealthy")
+        await engine._handle_container_restart(container, info, "unhealthy")
 
-        assert config_manager.is_quarantined("web") is False
+        assert config_manager.is_quarantined("web") is True
         assert docker_client.restart_calls == []
-        assert events_of_type("quarantine") == []
-        mock_notification_manager.send_event_notification.assert_not_awaited()
+        (quarantine,) = events_of_type("quarantine")
+        mock_notification_manager.send_event_notification.assert_awaited_once_with(quarantine)
+        send_alert.assert_awaited_once_with(quarantine)
+        assert (
+            "Could not save quarantine for container web; it is kept in memory only" in caplog.text
+        )
+
+    async def test_unsaved_quarantine_holds_after_the_restart_window_passes(
+        self, engine, docker_client, mock_notification_manager, monkeypatch
+    ):
+        """Once the old restarts expire, only the quarantine stops the crash loop resuming."""
+        container, info = make_container(name="web", status="exited", exit_code=1)
+        docker_client.add_container(container, info)
+        for _ in range(3):
+            config_manager.record_restart("web")
+        break_file(monkeypatch, "QUARANTINE_FILE")
+        await engine._check_containers()
+
+        history = config_manager._config.containers.restart_history["web"]
+        history[:] = [timestamp - 3600 for timestamp in history]
+        for _ in range(3):
+            await after_backoff(engine, engine._check_containers)
+
+        assert config_manager.get_restart_count("web", 600) == 0
+        assert docker_client.restart_calls == []
+        assert len(events_of_type("quarantine")) == 1
+        mock_notification_manager.send_event_notification.assert_awaited_once()
 
     @pytest.mark.parametrize("broken_file", ["CONFIG_FILE", "EVENTS_FILE"])
     async def test_failed_save_after_auto_unquarantine_still_releases_and_notifies(

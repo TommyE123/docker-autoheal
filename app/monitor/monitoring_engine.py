@@ -598,8 +598,14 @@ class MonitoringEngine:
         )
 
         if restart_count >= config.restart.max_restarts:
-            # Quarantine container (by recovery_id)
-            config_manager.quarantine_container(recovery_id)
+            # Quarantine container (by recovery_id). A failed save must not skip the event,
+            # notification or alert; the quarantine still applies in memory.
+            self._persist_best_effort(
+                "quarantine",
+                container_name,
+                config_manager.quarantine_container,
+                recovery_id,
+            )
 
             event = AutoHealEvent(
                 timestamp=datetime.now(UTC),
@@ -698,9 +704,10 @@ class MonitoringEngine:
         """
         Call a ``config_manager`` method whose change must not be lost to a failed save.
 
-        Used after a container action has already happened: ``record_restart``,
-        ``add_event`` and ``clear_restart_history`` keep the change in memory when the
-        file cannot be written, so the failure is logged and the caller carries on.
+        ``quarantine_container``, ``record_restart``, ``add_event`` and
+        ``clear_restart_history`` keep the change in memory when the file cannot be
+        written, so the failure is logged and the caller carries on.
+
         Args:
             what: What was being saved, for the log message
             container_name: Container the change belongs to, for the log message

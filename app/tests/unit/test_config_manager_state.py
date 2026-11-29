@@ -521,26 +521,34 @@ def test_failed_add_event_keeps_the_event_in_memory(isolated_config_manager):
     assert isolated_config_manager.EVENTS_FILE.read_bytes() == saved_before
 
 
-@pytest.mark.parametrize(
-    ("change", "target", "expected"),
-    [
-        ("quarantine_container", "db", {"web"}),
-        ("quarantine_container", "web", {"web"}),
-        ("unquarantine_container", "web", {"web"}),
-        ("unquarantine_container", "db", {"web"}),
-    ],
-    ids=["add-new", "add-existing", "remove-existing", "remove-absent"],
-)
-def test_failed_quarantine_save_leaves_the_quarantine_unchanged(
-    isolated_config_manager, change, target, expected
+def test_failed_quarantine_save_keeps_the_new_quarantine_until_a_later_save(
+    isolated_config_manager,
 ):
+    """Rolling back would let a crash-looping container resume restarting."""
     isolated_config_manager.quarantine_container("web")
     saved_before = isolated_config_manager.QUARANTINE_FILE.read_bytes()
 
     with _failing_writes(), pytest.raises(PersistenceError):
-        getattr(isolated_config_manager, change)(target)
+        isolated_config_manager.quarantine_container("db")
 
-    assert isolated_config_manager.get_quarantined_containers() == expected
+    assert isolated_config_manager.get_quarantined_containers() == {"web", "db"}
+    assert isolated_config_manager.QUARANTINE_FILE.read_bytes() == saved_before
+
+    isolated_config_manager.quarantine_container("cache")
+
+    saved = json.loads(isolated_config_manager.QUARANTINE_FILE.read_text())
+    assert sorted(saved) == ["cache", "db", "web"]
+
+
+@pytest.mark.parametrize("target", ["web", "db"], ids=["remove-existing", "remove-absent"])
+def test_failed_unquarantine_save_leaves_the_quarantine_unchanged(isolated_config_manager, target):
+    isolated_config_manager.quarantine_container("web")
+    saved_before = isolated_config_manager.QUARANTINE_FILE.read_bytes()
+
+    with _failing_writes(), pytest.raises(PersistenceError):
+        isolated_config_manager.unquarantine_container(target)
+
+    assert isolated_config_manager.get_quarantined_containers() == {"web"}
     assert isolated_config_manager.QUARANTINE_FILE.read_bytes() == saved_before
 
 

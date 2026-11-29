@@ -26,6 +26,7 @@ from app.api.routes.config import update_config as api_update_config
 from app.config.config_manager import (
     HealthCheckConfig,
     MonitorConfig,
+    PersistenceError,
     config_manager,
 )
 
@@ -161,6 +162,20 @@ class TestObservabilityConfig:
         assert result["status"] == "success"
         assert config_manager.get_config().observability.log_level == "DEBUG"
         assert logging.getLogger().level == logging.DEBUG
+
+    async def test_update_observability_config_keeps_the_log_level_when_the_save_fails(
+        self, monkeypatch
+    ):
+        logging.getLogger().setLevel(logging.INFO)
+        original_log_level = config_manager.get_config().observability.log_level
+        missing = config_manager.DATA_DIR / "missing-parent" / "config.json"
+        monkeypatch.setattr(config_manager, "CONFIG_FILE", missing)
+
+        with pytest.raises(PersistenceError):
+            await update_observability_config({"log_level": "DEBUG"})
+
+        assert config_manager.get_config().observability.log_level == original_log_level
+        assert logging.getLogger().level == logging.INFO
 
     async def test_update_observability_config_unrecognized_log_level_falls_back_to_info(
         self,

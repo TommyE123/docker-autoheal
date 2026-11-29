@@ -855,18 +855,13 @@ class ConfigManager:
     def quarantine_container(self, container_id: str) -> None:
         """Mark container as quarantined.
 
-        If quarantine.json cannot be written the change is undone in memory and
-        ``PersistenceError`` is raised.
+        If quarantine.json cannot be written the container is still quarantined in memory
+        and ``PersistenceError`` is raised. Rolling it back would let a crash-looping
+        container be restarted again once its old restarts leave the window.
         """
         with self._lock:
-            added = container_id not in self._quarantined_containers
             self._quarantined_containers.add(container_id)
-            try:
-                self._save_quarantine()
-            except PersistenceError:
-                if added:
-                    self._quarantined_containers.discard(container_id)
-                raise
+            self._save_quarantine()
 
     def unquarantine_container(self, container_id: str) -> None:
         """Remove container from quarantine.

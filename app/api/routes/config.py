@@ -152,13 +152,15 @@ async def update_observability_config(observability_config: dict):
             {**config.observability.model_dump(), **updates}
         )
 
+    config_manager.update_config(config)
+
+    # Applied only once saved, so a failed save leaves the running level unchanged
     if "log_level" in updates:
         level_name = config.observability.log_level
         apply_log_level(level_name)
 
         logger.info("Log level changed to: %s", escape_for_log(level_name))
 
-    config_manager.update_config(config)
     return {"status": "success", "message": "Observability configuration updated"}
 
 
