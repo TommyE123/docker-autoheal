@@ -89,3 +89,15 @@ class TestImportLimits:
         status, _, _ = await _request("POST", "/api/config/import", MULTIPART, body=body)
 
         assert status == 200
+
+
+@pytest.mark.asyncio
+class TestOpenApiDocumentsLimits:
+    async def test_schema_states_the_app_wide_limit_and_the_import_responses(self):
+        status, body, _ = await _request("GET", "/api/openapi.json")
+
+        assert status == 200
+        schema = json.loads(body)
+        assert "413" in schema["info"]["description"]
+        import_responses = schema["paths"]["/api/config/import"]["post"]["responses"]
+        assert {"400", "413"} <= import_responses.keys()
