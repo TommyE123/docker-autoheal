@@ -749,7 +749,9 @@ class MonitoringEngine:
                 logger.warning("Alert webhook returned status %s", response.status_code)
 
         except Exception as e:
-            logger.error("Failed to send alert: %s", e)
+            # Log the type only: requests puts URLs, including redirect targets that can't be
+            # masked in advance, and any token in them, into its error messages.
+            logger.error("Failed to send alert: %s", type(e).__name__)
 
     def get_status(self) -> dict:
         """Get monitoring engine status"""
