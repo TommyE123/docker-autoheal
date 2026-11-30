@@ -27,11 +27,20 @@ report or fix findings the PR didn't introduce.
 
 ## 3. Python version and coverage
 
-Use the Python version the `Dockerfile` targets, not whatever is installed (for example with
-`uv run --python <version>` if `uv` is available). When you add or change Python code, run coverage
-on the touched modules before pushing and test the new branches, including failure and startup
-paths. When behaviour changes, check that the existing tests still reach the paths they were written
-for, since a test can keep passing and no longer exercise its error path.
+Use the Python version the `Dockerfile` targets, not whatever is installed. The system `python3`
+may be older than the target and can fail to import the test fixtures. With `uv` installed, run the
+unit tests under the target version, passing a path under `app/tests/unit/`:
+
+```bash
+uv run --python "$(sed -En 's/^FROM python:([0-9.]+).*/\1/p' Dockerfile | head -1)" \
+  --with-requirements requirements-dev.txt pytest <path>
+```
+
+When you add or change Python code, run coverage on the touched modules before pushing by adding
+`--cov=<module>` to that command, and test the new branches,
+including failure and startup paths. When behaviour changes, check that the existing tests still
+reach the paths they were written for, since a test can keep passing and no longer exercise its
+error path.
 
 ## 4. SonarCloud, after each push
 
