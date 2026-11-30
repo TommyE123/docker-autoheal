@@ -96,8 +96,8 @@ rotates at 10 MB and keeps 3 older files (`autoheal.log.1` to `autoheal.log.3`),
 uses about 40 MB at most. A larger file left by an earlier version is renamed, not truncated, so
 it can push usage higher until it rotates out. These limits are fixed and not configurable.
 Adjust verbosity with `observability.log_level` (`DEBUG`, `INFO`, `WARNING`, `ERROR`, or
-`CRITICAL`) and the output format with `observability.log_format` (`json` or `text`) from the
-Configuration tab.
+`CRITICAL`) from the Configuration tab. The output format is `observability.log_format` (`json` or
+`text`). It is not in the UI, so set it with `PUT /api/config/observability`.
 
 ## Optional: Uptime Kuma integration
 

@@ -131,6 +131,10 @@ precedence.
 | `log_level`          | `INFO`  | `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`                                         |
 | `log_format`         | `json`  | `json` writes one JSON object per line; any other value, such as `text`, writes plain text |
 
+> **Upgrading:** `log_format` used to have no effect, and logs were always plain text. It now takes
+> effect, so installs on the default or a saved `json` value write JSON logs. To keep the previous
+> output, send `{"log_format": "text"}` to `PUT /api/config/observability`.
+
 ### `uptime_kuma` (optional integration)
 
 Docker Autoheal can optionally treat an [Uptime Kuma](https://github.com/louislam/uptime-kuma)
