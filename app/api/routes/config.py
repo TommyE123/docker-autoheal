@@ -24,6 +24,7 @@ from app.config.config_manager import (
     RestartConfig,
     config_manager,
 )
+from app.utils.log_format import apply_log_format
 from app.utils.log_level import apply_log_level
 
 logger = logging.getLogger(__name__)
@@ -160,6 +161,9 @@ async def update_observability_config(observability_config: dict):
         apply_log_level(level_name)
 
         logger.info("Log level changed to: %s", escape_for_log(level_name))
+
+    if "log_format" in updates:
+        apply_log_format(config.observability.log_format)
 
     return {"status": "success", "message": "Observability configuration updated"}
 

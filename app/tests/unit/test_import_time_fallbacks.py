@@ -5,13 +5,14 @@ Unit tests for module-level code that only runs when a module is imported.
 created, and ``app/api/api.py`` tolerates a missing ``static/assets`` directory.
 Both modules are executed with ``runpy`` under a throwaway module name, so the
 real ``app.main`` and ``app.api.api`` in ``sys.modules`` are never replaced.
-The working directory is a temporary directory and logging handlers are faked,
-so nothing is written outside ``tmp_path``.
+The working directory is a temporary directory and logging set-up is faked, so
+nothing is written outside ``tmp_path``.
 """
 
 import asyncio
 import logging
 import runpy
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -27,7 +28,8 @@ def sandboxed_import(tmp_path, monkeypatch):
     """Run from ``tmp_path`` with logging set-up faked and ``/data/logs`` unwritable."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(logging, "basicConfig", MagicMock())
-    monkeypatch.setattr(logging, "FileHandler", MagicMock())
+    # The handler is built for real, as the test below inspects it; keep it from opening a file.
+    monkeypatch.setattr(RotatingFileHandler, "_open", lambda self: None)
 
     real_mkdir = Path.mkdir
 
@@ -46,6 +48,19 @@ def test_main_falls_back_to_local_log_dir_when_data_is_not_writable(sandboxed_im
     assert namespace["LOG_DIR"] == Path("./data/logs")
     assert namespace["LOG_FILE"] == Path("./data/logs/autoheal.log")
     assert (sandboxed_import / "data" / "logs").is_dir()
+
+
+def test_main_logs_to_a_size_bounded_rotating_file(sandboxed_import, monkeypatch):
+    basic_config = MagicMock()
+    monkeypatch.setattr(logging, "basicConfig", basic_config)
+    namespace = runpy.run_module("app.main", run_name="app_main_rotation")
+
+    handlers = basic_config.call_args.kwargs["handlers"]
+    (file_handler,) = [h for h in handlers if isinstance(h, RotatingFileHandler)]
+    assert file_handler.maxBytes == 10 * 1024 * 1024
+    assert file_handler.backupCount == 3
+    assert file_handler.baseFilename == str(namespace["LOG_FILE"].resolve())
+    assert file_handler.baseFilename.endswith("autoheal.log")
 
 
 def test_main_entry_point_runs_the_service(sandboxed_import, monkeypatch):

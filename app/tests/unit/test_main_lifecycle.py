@@ -9,6 +9,9 @@ duplicating startup-success coverage already provided there.
 """
 
 import asyncio
+import io
+import json
+import logging
 import signal
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -783,6 +786,32 @@ class TestAutoHealServiceStartFailure:
             mock_notif.stop.assert_awaited_once()
             mock_docker_cls.assert_not_called()
             assert service.docker_client is None
+
+    @pytest.mark.asyncio
+    async def test_start_applies_the_configured_log_format(self):
+        root = logging.getLogger()
+        saved_handlers, saved_level = root.handlers[:], root.level
+        stream = io.StringIO()
+        root.handlers = [logging.StreamHandler(stream)]
+        try:
+            with (
+                patch("app.main.config_manager") as mock_cm,
+                patch("app.main.notification_manager") as mock_notif,
+                patch("app.main.DockerClientWrapper", side_effect=RuntimeError("no docker")),
+            ):
+                mock_cm.get_config.return_value.observability.log_format = "json"
+                mock_cm.get_config.return_value.observability.log_level = "INFO"
+                mock_notif.stop = AsyncMock()
+
+                with pytest.raises(RuntimeError, match="no docker"):
+                    await AutoHealService().start()
+        finally:
+            root.handlers = saved_handlers
+            root.setLevel(saved_level)
+
+        # "Configuration loaded" is logged after the format is applied, so it must be JSON.
+        (line,) = [x for x in stream.getvalue().splitlines() if "Configuration loaded" in x]
+        assert json.loads(line)["logger"] == "app.main"
 
     @pytest.mark.asyncio
     async def test_startup_log_reports_the_api_version(self, caplog):
