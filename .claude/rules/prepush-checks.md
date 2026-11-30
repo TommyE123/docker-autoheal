@@ -27,11 +27,9 @@ report or fix findings the PR didn't introduce.
 
 ## 3. Python version and coverage
 
-Use the Python version the `Dockerfile` targets, not whatever is installed. Read it from the
-`FROM python:` line, not the first `FROM` line, which is the Node stage. The system `python3` may
-be older than the target and can fail to import the test fixtures. Running tests this way requires
-`uv`. To run the unit tests with the target version, use this command, passing a path under
-`app/tests/unit/`:
+Use the Python version the `Dockerfile` targets, not whatever is installed. The system `python3`
+may be older than the target and can fail to import the test fixtures. With `uv` installed, run the
+unit tests under the target version, passing a path under `app/tests/unit/`:
 
 ```bash
 uv run --python "$(sed -En 's/^FROM python:([0-9.]+).*/\1/p' Dockerfile | head -1)" \
@@ -39,7 +37,7 @@ uv run --python "$(sed -En 's/^FROM python:([0-9.]+).*/\1/p' Dockerfile | head -
 ```
 
 When you add or change Python code, run coverage on the touched modules before pushing by adding
-`--cov=<module>` (for example `--cov=app.monitor`) to that command, and test the new branches,
+`--cov=<module>` to that command, and test the new branches,
 including failure and startup paths. When behaviour changes, check that the existing tests still
 reach the paths they were written for, since a test can keep passing and no longer exercise its
 error path.

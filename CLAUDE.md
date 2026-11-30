@@ -179,9 +179,8 @@ authoritative control. -->
 ## Session titles
 
 Set the session title with the `set_session_title` tool (claude-code-remote MCP server). Pass the
-current session ID as `session_id`; the call fails with "session_id is required" without it. Get
-the ID by calling `get_session` with no arguments, which returns the current session. If the tool
-isn't available, propose the title in chat instead. Use this format:
+current session ID as `session_id`; get it from `get_session` with no arguments. If the tool isn't
+available, propose the title in chat instead. Use this format:
 
 - `I: #N - <issue title>`, when working from an issue
 - `I: #N PR: #N - <issue title>`, once a PR exists for that issue
