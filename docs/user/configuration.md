@@ -124,12 +124,16 @@ precedence.
 
 ### `observability`
 
-| Field                | Default | Description                                                                                 |
-|----------------------|---------|---------------------------------------------------------------------------------------------|
-| `prometheus_enabled` | `true`  | Expose the Prometheus `/metrics` endpoint                                                   |
-| `metrics_port`       | `9090`  | Port the metrics server listens on                                                          |
-| `log_level`          | `INFO`  | `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`                                          |
-| `log_format`         | `json`  | Log format (informational; current logging output is plain text regardless of this setting) |
+| Field                | Default | Description                                                                                |
+|----------------------|---------|--------------------------------------------------------------------------------------------|
+| `prometheus_enabled` | `true`  | Expose the Prometheus `/metrics` endpoint                                                  |
+| `metrics_port`       | `9090`  | Port the metrics server listens on                                                         |
+| `log_level`          | `INFO`  | `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`                                         |
+| `log_format`         | `json`  | `json` writes one JSON object per line; any other value, such as `text`, writes plain text |
+
+> **Upgrading:** `log_format` used to have no effect, and logs were always plain text. It now takes
+> effect, so installs on the default or a saved `json` value write JSON logs. To keep the previous
+> output, send `{"log_format": "text"}` to `PUT /api/config/observability`.
 
 ### `uptime_kuma` (optional integration)
 

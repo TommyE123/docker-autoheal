@@ -7,6 +7,7 @@ import logging
 import os
 import signal
 import sys
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -19,6 +20,7 @@ from app.docker_client.docker_client_wrapper import DockerClientWrapper
 from app.monitor.monitoring_engine import MonitoringEngine
 from app.monitor.uptime_kuma_monitor import UptimeKumaMonitor
 from app.notifications.notification_manager import notification_manager
+from app.utils.log_format import TEXT_FORMAT, apply_log_format
 from app.utils.log_level import apply_log_level
 
 if TYPE_CHECKING:
@@ -35,12 +37,19 @@ except Exception:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 LOG_FILE = LOG_DIR / "autoheal.log"
+LOG_FILE_MAX_BYTES = 10 * 1024 * 1024
+LOG_FILE_BACKUP_COUNT = 3
 
 # Configure logging (will be updated with config)
 logging.basicConfig(
     level=logging.INFO,  # Default, will be updated
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    handlers=[logging.StreamHandler(sys.stdout), logging.FileHandler(str(LOG_FILE))],
+    format=TEXT_FORMAT,
+    handlers=[
+        logging.StreamHandler(sys.stdout),
+        RotatingFileHandler(
+            str(LOG_FILE), maxBytes=LOG_FILE_MAX_BYTES, backupCount=LOG_FILE_BACKUP_COUNT
+        ),
+    ],
 )
 
 logger = logging.getLogger(__name__)
@@ -105,6 +114,7 @@ class AutoHealService:
 
             # Set log level from config
             update_log_level(config.observability.log_level)
+            apply_log_format(config.observability.log_format)
 
             logger.info(
                 "Configuration loaded: monitoring interval=%ss",
