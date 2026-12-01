@@ -62,9 +62,9 @@ pushed head. If SonarCloud reports new issues, fetch their details with the seco
 away. Never report a count you haven't read. Fix issues the PR introduced. Leave pre-existing ones
 alone.
 
-Codecov's PR comment can show a stale base comparison and be corrected later. Read the
-`codecov/patch` and `codecov/project` check runs once they have completed
-(`commits/<sha>/check-runs`), and don't quote a coverage figure from the comment before then.
+Codecov's PR comment can show a stale base comparison and be corrected later. Once the
+`codecov/patch` and `codecov/project` check runs have completed (`commits/<sha>/check-runs`), take
+coverage figures from their `output.title`, not from the comment.
 
 ## 5. Docs, searched by concept
 
