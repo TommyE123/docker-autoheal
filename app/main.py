@@ -55,9 +55,11 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 logger.info("Logging to: %s", LOG_FILE)
 
-# How long a stop waits for a startup in progress before cancelling it. Kept under Docker's
-# default 10 second stop timeout so a hung startup can't hold the shutdown until SIGKILL.
-STARTUP_STOP_GRACE_SECONDS = 5.0
+# How long a stop waits for a startup in progress before cancelling it. It is short because
+# the cancelled startup cleans up after itself (up to ~5s more) and the stop only begins after
+# uvicorn's graceful shutdown below, so a longer wait pushes the total past Docker's default
+# 10 second stop timeout. Cancelling is safe: `start()` tears down whatever it created.
+STARTUP_STOP_GRACE_SECONDS = 1.0
 
 # How long uvicorn waits for in-flight API requests on shutdown before cancelling them. On
 # SIGTERM uvicorn closes its listeners, sleeps 0.1s, waits up to this long for in-flight
@@ -65,8 +67,8 @@ STARTUP_STOP_GRACE_SECONDS = 5.0
 # the durations add up: 0.1s + this + the service stop (the event-reader thread wait and the
 # notification drain overlap, each with its own 5s timeout, and a busy worker pool can delay the
 # thread wait) has to fit inside Docker's default 10 second stop timeout. That is an estimate,
-# not a guarantee. A stop that arrives during startup adds up to
-# STARTUP_STOP_GRACE_SECONDS more, which this does not cover.
+# not a guarantee. A stop that arrives during startup adds up to STARTUP_STOP_GRACE_SECONDS
+# more (about 9s in total).
 UVICORN_GRACEFUL_SHUTDOWN_SECONDS = 3  # uvicorn types this setting as an int
 
 
