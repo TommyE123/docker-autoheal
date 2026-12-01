@@ -355,6 +355,16 @@ class FakeUptimeKumaClient:
         # Models a failed request: the real client returns None (not []) for it
         self.get_all_monitors_fails = get_all_monitors_fails
         self.get_all_monitors_calls = 0
+        self.close_calls = 0
+
+    async def __aenter__(self) -> FakeUptimeKumaClient:
+        return self
+
+    async def __aexit__(self, *exc_info) -> None:
+        await self.close()
+
+    async def close(self) -> None:
+        self.close_calls += 1
 
     async def connect(self) -> bool:
         return self.connect_result

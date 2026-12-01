@@ -71,6 +71,7 @@ class UptimeKumaMonitor:
                 logger.info(
                     "Uptime-Kuma monitoring will remain disabled until connection is successful"
                 )
+                await self._close_client()
                 return
 
             logger.info("Uptime-Kuma connection successful")
@@ -82,6 +83,7 @@ class UptimeKumaMonitor:
             self._running = True
             self._task = asyncio.create_task(self._monitoring_loop(), name="uptime-kuma-loop")
         except Exception as e:
+            await self._close_client()
             logger.warning("Failed to start Uptime-Kuma monitor: %s", e)
             logger.info(
                 "Uptime-Kuma integration is optional - the service will continue without it"
@@ -101,11 +103,23 @@ class UptimeKumaMonitor:
             except Exception as e:
                 logger.warning("Error stopping Uptime-Kuma task: %s", e)
 
+        await self._close_client()
+
         # Drop cached statuses so a stale DOWN can never drive a restart after stopping
         self._container_status_cache.clear()
         self._container_status_mapping_cache.clear()
 
         logger.info("Uptime-Kuma monitoring stopped")
+
+    async def _close_client(self) -> None:
+        """Close the client's shared HTTP session, tolerating a failing close."""
+        client, self.client = self.client, None
+        if client is None:
+            return
+        try:
+            await client.close()
+        except Exception as e:
+            logger.warning("Error closing Uptime-Kuma client: %s", e)
 
     async def _refresh_monitor_cache(self) -> None:
         """Refresh cache of monitor IDs by friendly name"""

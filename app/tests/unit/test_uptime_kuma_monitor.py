@@ -107,7 +107,8 @@ class TestStart:
 
         await monitor.start()
 
-        assert monitor.client is fake_client
+        assert monitor.client is None
+        assert fake_client.close_calls == 1
         assert monitor._running is False
         assert monitor._task is None
 
@@ -149,6 +150,22 @@ class TestStop:
 
         assert monitor._running is False
         assert task.cancelled() or task.done()
+        assert fake_client.close_calls == 1
+        assert monitor.client is None
+
+    async def test_stop_swallows_error_closing_the_client(self):
+        monitor = UptimeKumaMonitor()
+        fake_client = FakeUptimeKumaClient()
+
+        async def _failing_close():
+            raise RuntimeError("close failed")
+
+        fake_client.close = _failing_close
+        monitor.client = cast("UptimeKumaClient", fake_client)
+
+        await monitor.stop()  # must not raise
+
+        assert monitor.client is None
 
     async def test_stop_logs_and_swallows_unexpected_task_error(self):
         monitor = UptimeKumaMonitor()
