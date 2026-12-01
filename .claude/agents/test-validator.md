@@ -12,10 +12,11 @@ smallest relevant test or lint check; broaden for shared code, integration, conf
 multiple components. Verify the issue's acceptance criteria and report checks actually run,
 failures, and untested risks.
 
-- Backend: `pytest` runs the unit suite by default. Use a focused `pytest app/tests/unit/...` during
-  iteration; integration tests require an explicitly selected path under `app/tests/integration/`, a
-  Docker daemon, and sometimes a running Docker Autoheal instance. Do not assume a skipped
-  integration test validated the behaviour.
+- Backend: run unit tests with the `uv run` command in `.claude/rules/prepush-checks.md` section 3,
+  so they use the Python version the `Dockerfile` targets. Use a focused path under
+  `app/tests/unit/` during iteration; integration tests require an explicitly selected path under
+  `app/tests/integration/`, a Docker daemon, and sometimes a running Docker Autoheal instance. Do
+  not assume a skipped integration test validated the behaviour.
 - Frontend: use `npm run test`, `npm run lint`, or `npm run build` from `frontend/` only when the
   changed surface warrants them.
 - Docker, workflows, or configuration: inspect the affected deployment/CI behaviour and run

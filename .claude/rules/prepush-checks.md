@@ -19,11 +19,12 @@ when `branch-currency.md` says it matters.
 Run the linters for each file type you changed, not just one. Skip this for comment-only edits, as
 `.claude/rules/testing.md` allows. Prose-only Markdown edits are not exempt, because `MD013` limits
 lines to 100 characters. For example, Markdown has more than one linter, and a table can pass
-markdownlint and still fail the table formatter. Also check what the repo's static analysis flags
-in the code you touched, such as Semgrep rules on logging calls. For Python, run pyright as well as
-ruff, and run ruff with `--config .linter-rules/.ruff.toml` on the files you changed only, because
-the config isn't in the root, so the default settings reformat unrelated code, and repo-wide runs
-report or fix findings the PR didn't introduce.
+markdownlint and still fail the table formatter, so also run the table formatter command in
+`docs/developer/development-setup.md` on the files you changed. Also check what the repo's static
+analysis flags in the code you touched, such as Semgrep rules on logging calls. For Python, run
+pyright as well as ruff, and run ruff with `--config .linter-rules/.ruff.toml` on the files you
+changed only, because the config isn't in the root, so the default settings reformat unrelated
+code, and repo-wide runs report or fix findings the PR didn't introduce.
 
 ## 3. Python version and coverage
 
@@ -60,6 +61,10 @@ The first call shows the commit SHA analysed for each PR. Only trust the second 
 pushed head. If SonarCloud reports new issues, fetch their details with the second call straight
 away. Never report a count you haven't read. Fix issues the PR introduced. Leave pre-existing ones
 alone.
+
+Codecov's PR comment can show a stale base comparison and be corrected later. Once the
+`codecov/patch` and `codecov/project` check runs have completed (`commits/<sha>/check-runs`), take
+coverage figures from their `output.title`, not from the comment.
 
 ## 5. Docs, searched by concept
 
