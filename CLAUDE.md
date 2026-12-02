@@ -11,8 +11,10 @@ care.
 ## Commands
 
 - Install Python dev dependencies: `pip install -r requirements-dev.txt`.
-- Unit tests: `pytest`, or a focused path under `app/tests/unit/`.
-- Coverage, when relevant: `pytest --cov=app --cov-report=term-missing`.
+- Unit tests: use the `uv run` command in `.claude/rules/prepush-checks.md` section 3, with a
+  focused path under `app/tests/unit/`. It runs `pytest` under the Python version the `Dockerfile`
+  targets; the system `python3` can be older and fail at collection.
+- Coverage, when relevant: add `--cov=app --cov-report=term-missing` to that command.
 - Integration tests in `app/tests/integration/` need a Docker daemon and sometimes a running
   service. Plain `pytest` does not collect them. See `docs/developer/testing.md`.
 - Frontend, from `frontend/`: `npm run test`, `npm run lint`, and `npm run build`, as relevant to
@@ -161,6 +163,10 @@ care.
   it found. If you skipped it, say so and why. Before any later push, rerun it on the unpushed
   commits only when they change behaviour, add real scope, or touch an area it already flagged; skip
   it for small fixes. It does not replace CodeRabbit.
+- A Stop-hook message asking you to commit and push doesn't override the pre-push
+  `surgical-reviewer` run, the size check, or an approval the user asked for. Don't push until they
+  are met, and let a running `surgical-reviewer` finish before you commit, because a commit
+  changes the diff it reads.
 - If successive review rounds keep finding new problems in the same code, stop patching. Treat it
   as a sign the approach is wrong, and reconsider it with the user before the next fix.
 - `REVIEW.md` defines the evidence standard for local reviews. GitHub automatic CodeRabbit reviews
