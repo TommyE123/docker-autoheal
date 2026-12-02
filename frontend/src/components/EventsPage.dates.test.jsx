@@ -1,7 +1,6 @@
 import { Component } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
-import { format } from "date-fns";
 
 // EventsPage has no error boundary of its own; this one exists only so the
 // test can observe the render error synchronously instead of it surfacing
@@ -66,7 +65,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("EventsPage timestamp formatting (date-fns v4 upgrade guard)", () => {
+describe("EventsPage timestamp formatting (Intl.DateTimeFormat, en-US)", () => {
   it("runs with the timezone pinned to UTC", () => {
     expect(new Date().getTimezoneOffset()).toBe(0);
   });
@@ -80,10 +79,6 @@ describe("EventsPage timestamp formatting (date-fns v4 upgrade guard)", () => {
       render(<EventsPage />);
 
       expect(await screen.findByText(expected)).toBeInTheDocument();
-    });
-
-    it(`date-fns format(x, 'PPpp') produces "${expected}"`, () => {
-      expect(format(new Date(timestamp), "PPpp")).toBe(expected);
     });
   });
 

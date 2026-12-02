@@ -1,13 +1,8 @@
-import { describe, it, expect, beforeEach } from "vitest";
-import axios from "axios";
-import {
-  createDemoState,
-  createMockAdapter,
-  handleRequest,
-} from "./mockApi.js";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import api from "../services/api";
+import { createDemoState, createMockFetch, handleRequest } from "./mockApi.js";
 
 let state;
-let api;
 
 const failure = (promise) =>
   promise.then(
@@ -19,7 +14,11 @@ const failure = (promise) =>
 
 beforeEach(() => {
   state = createDemoState();
-  api = axios.create({ baseURL: "/api", adapter: createMockAdapter(state) });
+  vi.stubGlobal("fetch", createMockFetch(state));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("demo mock API", () => {

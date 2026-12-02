@@ -36,7 +36,7 @@ docker-autoheal/
 ├── frontend/                     # React UI (Vite)
 │   ├── src/
 │   │   ├── components/           # Page and feature components
-│   │   ├── services/api.js       # Axios client for the backend API
+│   │   ├── services/api.js       # fetch client for the backend API
 │   │   ├── hooks/
 │   │   └── styles/
 │   ├── package.json

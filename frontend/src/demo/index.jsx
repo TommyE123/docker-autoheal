@@ -3,18 +3,14 @@
 // builds don't include any of the demo code.
 
 import React from "react";
-import axios from "axios";
 import { BrowserRouter } from "react-router-dom";
 import App from "../App.jsx";
-import api from "../services/api";
-import { createDemoState, createMockAdapter } from "./mockApi.js";
+import { createDemoState, createMockFetch } from "./mockApi.js";
 import DemoBanner from "./DemoBanner.jsx";
 
-/** Route every API request (shared instance and global axios) to the demo. */
+/** Route every API request (services/api.js calls the global fetch) to the demo. */
 export function installMockApi(state) {
-  const adapter = createMockAdapter(state);
-  api.defaults.adapter = adapter;
-  axios.defaults.adapter = adapter;
+  globalThis.fetch = createMockFetch(state);
 }
 
 /** Cloudflare Web Analytics: page views only, no cookies. Optional. */

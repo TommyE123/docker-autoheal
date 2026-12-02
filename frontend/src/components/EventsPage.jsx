@@ -10,7 +10,15 @@ import {
 } from "react-bootstrap";
 import { getEvents, clearEvents, getContainers } from "../services/api";
 import { EVENT_TYPES } from "../constants/eventTypes";
-import { format } from "date-fns";
+
+// Medium date and time in the viewer's own locale, e.g. "Jan 3, 2024, 8:15:00 AM"
+// in en-US. An invalid timestamp throws a RangeError, as before.
+const timestampFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "medium",
+});
+const formatTimestamp = (timestamp) =>
+  timestampFormat.format(new Date(timestamp));
 
 function EventsPage() {
   const id = useId();
@@ -266,7 +274,7 @@ function EventsPage() {
                       {event.container_name}
                     </h6>
                     <small className="text-muted">
-                      {format(new Date(event.timestamp), "PPpp")}
+                      {formatTimestamp(event.timestamp)}
                     </small>
                   </div>
                   <div className="text-end">
