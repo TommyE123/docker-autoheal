@@ -419,9 +419,11 @@ class TestSessionLifecycle:
         monkeypatch.setattr("app.uptime_kuma.uptime_kuma_client.aiohttp.ClientSession", factory)
         client = UptimeKumaClient("http://kuma.example", "token")
 
-        await client.connect()
-        await client.get_all_monitors()
-        await client.get_monitor_status_by_name("Web")
+        assert await client.connect() is True
+        monitors = await client.get_all_monitors()
+        assert monitors is not None
+        assert {m["friendly_name"]: m["status"] for m in monitors} == {"Web": 1, "API": 0}
+        assert await client.get_monitor_status_by_name("Web") == 1
 
         assert len(created) == 1
         assert len(created[0].get_calls) == 3
