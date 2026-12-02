@@ -198,7 +198,20 @@ def test_default_directory_is_static():
 
 
 def test_missing_build_logs_a_warning(tmp_path, caplog):
-    with caplog.at_level("WARNING", logger=ui_module.logger.name):
-        mount_ui(_new_app(), tmp_path / "no-build-here")
+    missing = tmp_path / "no-build-here"
 
-    assert "UI build not found" in caplog.text
+    with caplog.at_level("WARNING", logger=ui_module.logger.name):
+        mount_ui(_new_app(), missing)
+
+    (record,) = [r for r in caplog.records if r.name == ui_module.logger.name]
+    assert record.levelname == "WARNING"
+    assert record.getMessage() == (f"UI build not found in {missing}; serving a placeholder page")
+
+
+def test_serving_a_build_logs_its_directory_at_debug(build_dir, caplog):
+    with caplog.at_level("DEBUG", logger=ui_module.logger.name):
+        mount_ui(_new_app(), build_dir)
+
+    (record,) = [r for r in caplog.records if r.name == ui_module.logger.name]
+    assert record.levelname == "DEBUG"
+    assert record.getMessage() == f"Serving the UI from {build_dir}"
