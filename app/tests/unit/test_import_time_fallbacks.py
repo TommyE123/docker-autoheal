@@ -18,6 +18,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from app.tests.unit.test_api_routing import _request
+
 # runpy warns that the module is already imported; running a copy is the point here.
 pytestmark = pytest.mark.filterwarnings("ignore:.*found in sys.modules:RuntimeWarning")
 
@@ -91,7 +93,8 @@ def test_api_survives_a_missing_ui_build(sandboxed_import, caplog):
     )
 
 
-def test_api_serves_the_ui_build_when_present(sandboxed_import, caplog):
+@pytest.mark.asyncio
+async def test_api_serves_the_ui_build_when_present(sandboxed_import, caplog):
     (sandboxed_import / "static").mkdir()
     (sandboxed_import / "static" / "index.html").write_text("<title>built</title>")
 
@@ -99,6 +102,8 @@ def test_api_serves_the_ui_build_when_present(sandboxed_import, caplog):
         namespace = runpy.run_module("app.api.api", run_name="app_api_with_ui_build")
 
     assert "UI build not found" not in caplog.text
-    assert all(
-        getattr(route, "path", None) != "/{full_path:path}" for route in namespace["app"].routes
+    status, body, _ = await _request(
+        "GET", "/events", {"Accept": "text/html"}, target_app=namespace["app"]
     )
+    assert status == 200
+    assert body == b"<title>built</title>"

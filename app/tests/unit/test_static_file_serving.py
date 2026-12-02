@@ -184,13 +184,16 @@ class TestMissingFrontendBuild:
         assert b"React UI not found" not in body
 
 
-def test_directory_without_index_html_counts_as_missing_build(tmp_path):
-    (tmp_path / "assets").mkdir()
+@pytest.mark.asyncio
+async def test_directory_without_index_html_counts_as_missing_build(tmp_path):
+    (tmp_path / "assets").mkdir()  # a build directory, but no index.html
     app = _new_app()
 
-    mount_ui(app, tmp_path)  # would raise inside FastAPI.frontend() if it tried to serve it
+    mount_ui(app, tmp_path)
 
-    assert app.routes
+    status, body, _ = await _request("GET", "/", NAVIGATION, target_app=app)
+    assert status == 200
+    assert body.decode() == PLACEHOLDER_HTML
 
 
 def test_default_directory_is_static():
