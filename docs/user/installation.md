@@ -65,9 +65,10 @@ API calls. Autoheal reads the standard Docker client variables, so it can talk t
 | `DOCKER_CERT_PATH`  | Directory with `ca.pem`, `cert.pem` and `key.pem`                              |
 
 A Docker CLI context is not read; only these variables are. Credentials in a `DOCKER_HOST` URL are
-masked in the startup log. A proxy must allow these API sections: container list and inspect,
-events, restart and stop (`POST`), exec create, start and inspect (for exec health checks), and
-ping and version. Check the flag names in your proxy's README.
+masked in the startup log and in connection errors. A proxy must allow these API sections:
+container list and inspect, image inspect (`IMAGES` on Tecnativa's proxy), events, restart and
+stop (`POST`), exec create, start and inspect (for exec health checks), and ping and version.
+Check the flag names in your proxy's README.
 
 ```yaml
 services:

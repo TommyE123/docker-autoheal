@@ -117,55 +117,67 @@ class TestConnection:
 
 
 class TestDaemonAddress:
-    """The daemon is chosen from DOCKER_HOST when no base_url is passed (#293)."""
+    """The daemon is chosen from DOCKER_HOST when no base_url is passed (#293).
+
+    The real SDK parses the environment here. Only its version lookup, which would
+    contact the daemon, is stubbed.
+    """
 
     SDK_CLIENT = "app.docker_client.docker_client_wrapper.docker.DockerClient"
     LOGGER = "app.docker_client.docker_client_wrapper"
 
-    def test_unset_docker_host_uses_the_unix_socket_through_from_env(self, monkeypatch):
+    @pytest.fixture(autouse=True)
+    def _no_daemon(self):
+        with (
+            patch("docker.api.client.APIClient._retrieve_server_version", return_value="1.45"),
+            patch.object(docker.DockerClient, "ping", return_value=True),
+        ):
+            yield
+
+    def test_unset_docker_host_uses_the_unix_socket(self, monkeypatch):
         monkeypatch.delenv("DOCKER_HOST", raising=False)
 
-        with patch(self.SDK_CLIENT) as sdk_client_cls:
-            wrapper = DockerClientWrapper()
+        wrapper = DockerClientWrapper()
 
-        sdk_client_cls.from_env.assert_called_once_with(use_context=False)
-        sdk_client_cls.assert_not_called()
         assert wrapper.base_url == "unix://var/run/docker.sock"
+        assert wrapper._client is not None
+        assert wrapper._client.api.base_url == "http+docker://localhost"
 
     def test_docker_host_is_honoured(self, monkeypatch):
         monkeypatch.setenv("DOCKER_HOST", "tcp://socket-proxy:2375")
 
-        with patch(self.SDK_CLIENT) as sdk_client_cls:
-            wrapper = DockerClientWrapper()
+        wrapper = DockerClientWrapper()
 
-        sdk_client_cls.from_env.assert_called_once_with(use_context=False)
         assert wrapper.base_url == "tcp://socket-proxy:2375"
+        assert wrapper._client is not None
+        assert wrapper._client.api.base_url == "http://socket-proxy:2375"
 
     def test_empty_docker_host_is_treated_as_unset(self, monkeypatch):
         monkeypatch.setenv("DOCKER_HOST", "")
 
-        with patch(self.SDK_CLIENT):
-            wrapper = DockerClientWrapper()
+        wrapper = DockerClientWrapper()
 
         assert wrapper.base_url == "unix://var/run/docker.sock"
+        assert wrapper._client is not None
+        assert wrapper._client.api.base_url == "http+docker://localhost"
 
     def test_explicit_base_url_ignores_docker_host(self, monkeypatch):
         monkeypatch.setenv("DOCKER_HOST", "tcp://socket-proxy:2375")
 
-        with patch(self.SDK_CLIENT) as sdk_client_cls:
-            DockerClientWrapper(base_url="unix://var/run/other.sock")
+        wrapper = DockerClientWrapper(base_url="tcp://other-proxy:2375")
 
-        sdk_client_cls.assert_called_once_with(base_url="unix://var/run/other.sock")
-        sdk_client_cls.from_env.assert_not_called()
+        assert wrapper._client is not None
+        assert wrapper._client.api.base_url == "http://other-proxy:2375"
 
-    def test_reconnect_builds_the_client_from_env_again(self, monkeypatch):
+    def test_reconnect_reads_the_environment_again(self, monkeypatch):
         monkeypatch.setenv("DOCKER_HOST", "tcp://socket-proxy:2375")
+        wrapper = DockerClientWrapper()
 
-        with patch(self.SDK_CLIENT) as sdk_client_cls:
-            wrapper = DockerClientWrapper()
-            assert wrapper.reconnect() is True
+        monkeypatch.setenv("DOCKER_HOST", "tcp://second-proxy:2375")
+        assert wrapper.reconnect() is True
 
-        assert sdk_client_cls.from_env.call_count == 2
+        assert wrapper._client is not None
+        assert wrapper._client.api.base_url == "http://second-proxy:2375"
 
     def test_credentials_in_the_daemon_url_are_masked_in_the_log(self, monkeypatch, caplog):
         monkeypatch.setenv("DOCKER_HOST", "tcp://user:s3cret@socket-proxy:2375")
@@ -186,6 +198,32 @@ class TestDaemonAddress:
 
         assert "<unparseable daemon url>" in caplog.text
         assert "bad:2375" not in caplog.text
+
+    def test_sdk_rejection_of_a_url_with_credentials_does_not_leak_them(self, monkeypatch, caplog):
+        # docker-py 7.2.0 rejects this URL and puts all of it in the exception message.
+        monkeypatch.setenv("DOCKER_HOST", "tcp://user:s3cret@socket-proxy:2375")
+        caplog.set_level(logging.INFO, logger=self.LOGGER)
+
+        with pytest.raises(docker.errors.DockerException) as excinfo:
+            DockerClientWrapper()
+
+        assert "socket-proxy:2375" in str(excinfo.value)
+        assert "s3cret" not in str(excinfo.value)
+        assert "s3cret" not in caplog.text
+        assert excinfo.value.__cause__ is None
+        assert excinfo.value.__suppress_context__ is True
+
+    def test_connection_errors_without_credentials_are_reraised_unchanged(self, monkeypatch):
+        monkeypatch.setenv("DOCKER_HOST", "tcp://socket-proxy:2375")
+        error = docker.errors.APIError("daemon gone")
+
+        with (
+            patch.object(docker.DockerClient, "ping", side_effect=error),
+            pytest.raises(docker.errors.APIError) as excinfo,
+        ):
+            DockerClientWrapper()
+
+        assert excinfo.value is error
 
 
 class TestClientCleanup:

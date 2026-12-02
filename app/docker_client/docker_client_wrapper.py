@@ -150,7 +150,12 @@ class DockerClientWrapper:
                 raise
             logger.info("Connected to Docker daemon at %s", _mask_url_credentials(self.base_url))
         except Exception as e:
-            logger.error("Failed to connect to Docker daemon: %s", e)
+            # docker-py puts the whole DOCKER_HOST value in some errors, so credentials in
+            # it would reach the log and every caller that logs the propagated exception.
+            safe_message = str(e).replace(self.base_url, _mask_url_credentials(self.base_url))
+            logger.error("Failed to connect to Docker daemon: %s", safe_message)
+            if safe_message != str(e):
+                raise docker.errors.DockerException(safe_message) from None
             raise
 
     def _require_client(self) -> docker.DockerClient:
