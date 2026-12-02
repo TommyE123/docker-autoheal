@@ -103,8 +103,10 @@ frontend/
 
 - **Vite** — dev server and build tool
 - **React 19**
-- **React Router** — client-side routing (the backend has a catch-all route that serves
-  `index.html` for any non-API path so deep links and refreshes work)
+- **React Router** — client-side routing (the backend serves `index.html` through
+  `FastAPI.frontend()` for browser navigations to unknown non-API paths, so deep links and
+  refreshes work; the check for the build runs at startup, so restart after the first
+  `npm run build`)
 - **react-bootstrap** / **Bootstrap 5** — UI components
 - **Axios** — HTTP client (`src/services/api.js`)
 - **date-fns** — date formatting

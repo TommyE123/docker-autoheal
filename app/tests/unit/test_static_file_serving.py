@@ -1,424 +1,204 @@
 """
-Unit tests for the real static-file serving path in ``app/api/routes/ui.py``.
+Unit tests for UI serving in ``app/api/routes/ui.py``.
 
-``get_static_file_path()``/``serve_static_file()`` are exercised by calling
-them directly to obtain a real ``FileResponse``, then invoking that response
-as an ASGI app with a minimal scope/receive/send. This runs Starlette's
-actual file-reading and streaming code without needing an HTTP client such
-as ``httpx``/``TestClient`` as a test dependency.
+``mount_ui()`` hands the built frontend to ``FastAPI.frontend()``, so these tests
+check the behaviour the app depends on, through a real ASGI call against an app with
+the real routers and a temporary build directory: PWA root files are served,
+client-side routes get ``index.html`` for browser navigations only, ``/api/`` paths
+never fall through to the UI, and a missing build gets a placeholder page.
+Requests use the in-process ASGI caller from ``test_api_routing.py`` rather than
+``httpx``/``TestClient``, because the repository carries no test-only HTTP client.
 """
 
-import asyncio
-import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI
 
-from app.api.errors import INTERNAL_ERROR_DETAIL
-from app.api.routes import ui as api_module
-from app.api.routes.ui import get_static_file_path, serve_static_file
-from app.tests.unit.test_api_routing import _request
+from app.api.routes import ui as ui_module
+from app.api.routes.ui import PLACEHOLDER_HTML, mount_ui
+from app.tests.unit.test_api_routing import EXPECTED_ROUTER_ORDER, _request
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+NAVIGATION = {"Accept": "text/html,application/xhtml+xml"}
+INDEX_HTML = b"<!doctype html><title>built app</title>"
+SECRET = b"outside the build directory"
 
-async def _collect_response(app: Any) -> tuple[int, dict[str, str], bytes]:
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/",
-        "headers": [],
-    }
 
-    request_sent = False
-    response_done = asyncio.Event()
-
-    async def receive() -> dict[str, Any]:
-        # Behave like a real ASGI channel: deliver the request once, then block
-        # until the response completes and report a disconnect. Returning the
-        # same request forever makes Starlette's disconnect listener spin.
-        nonlocal request_sent
-        if not request_sent:
-            request_sent = True
-            return {"type": "http.request", "body": b"", "more_body": False}
-        await response_done.wait()
-        return {"type": "http.disconnect"}
-
-    messages = []
-
-    async def send(message: dict[str, Any]) -> None:
-        messages.append(message)
-        if message["type"] == "http.response.body" and not message.get("more_body", False):
-            response_done.set()
-
-    await app(scope, receive, send)
-
-    start = next(m for m in messages if m["type"] == "http.response.start")
-    status = start["status"]
-    headers = {k.decode(): v.decode() for k, v in start["headers"]}
-    body = b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body")
-    return status, headers, body
+def _new_app() -> FastAPI:
+    """An app wired like ``app.api.api`` (same routers, same order), without its global state."""
+    app = FastAPI(docs_url="/api/swagger", redoc_url="/api/redoc", openapi_url="/api/openapi.json")
+    for module in EXPECTED_ROUTER_ORDER:
+        app.include_router(module.router)
+    return app
 
 
 @pytest.fixture
-def static_dir(tmp_path, monkeypatch) -> "Path":  # noqa: UP037 - Path is TYPE_CHECKING-only
-    monkeypatch.setattr(api_module, "STATIC_DIR", tmp_path)
-    return tmp_path
+def build_dir(tmp_path) -> "Path":  # noqa: UP037 - Path is TYPE_CHECKING-only
+    build = tmp_path / "static"
+    (build / "assets").mkdir(parents=True)
+    (build / "index.html").write_bytes(INDEX_HTML)
+    (build / "manifest.json").write_bytes(b'{"name": "Docker Autoheal"}')
+    (build / "sw.js").write_bytes(b"self.addEventListener('install', () => {});")
+    (build / "assets" / "app-abc123.js").write_bytes(b"console.log('app');")
+    (tmp_path / "secret.txt").write_bytes(SECRET)
+    return build
+
+
+@pytest.fixture
+def ui_app(build_dir) -> FastAPI:
+    app = _new_app()
+    mount_ui(app, build_dir)
+    return app
 
 
 @pytest.mark.asyncio
-async def test_serve_static_file_serves_sw_js(static_dir):
-    content = b"self.addEventListener('install', () => {});"
-    (static_dir / "sw.js").write_bytes(content)
+class TestBuiltFrontend:
+    @pytest.mark.parametrize("path", ["/", "/events", "/containers/web/details"])
+    async def test_browser_navigation_gets_the_app_shell(self, ui_app, path):
+        status, body, headers = await _request("GET", path, NAVIGATION, target_app=ui_app)
 
-    response = await serve_static_file("sw.js", "application/javascript")
-    status, headers, body = await _collect_response(response)
+        assert status == 200
+        assert headers["content-type"].startswith("text/html")
+        assert body == INDEX_HTML
 
-    assert status == 200
-    assert headers["content-type"] == "application/javascript"
-    assert body == content
+    async def test_missing_file_without_browser_accept_is_404(self, ui_app):
+        status, body, _ = await _request("GET", "/does-not-exist.css", target_app=ui_app)
 
+        assert status == 404
+        assert b"<html" not in body.lower()
 
-@pytest.mark.asyncio
-async def test_serve_static_file_serves_manifest_json(static_dir):
-    content = b'{"name": "Docker Autoheal"}'
-    (static_dir / "manifest.json").write_bytes(content)
-
-    response = await serve_static_file("manifest.json", "application/manifest+json")
-    status, headers, body = await _collect_response(response)
-
-    assert status == 200
-    assert headers["content-type"] == "application/manifest+json"
-    assert body == content
-
-
-@pytest.mark.asyncio
-async def test_serve_static_file_serves_png(static_dir):
-    content = b"\x89PNG\r\n\x1a\nnot-a-real-png-but-bytes"
-    (static_dir / "icon.png").write_bytes(content)
-
-    response = await serve_static_file("icon.png")
-    status, headers, body = await _collect_response(response)
-
-    assert status == 200
-    assert headers["content-type"] == "image/png"
-    assert body == content
-
-
-@pytest.mark.asyncio
-async def test_serve_static_file_missing_file_raises_404(static_dir):
-    with pytest.raises(HTTPException) as exc_info:
-        await serve_static_file("does-not-exist.js")
-
-    assert exc_info.value.status_code == 404
-
-
-def test_get_static_file_path_traversal_raises_400(static_dir):
-    with pytest.raises(HTTPException) as exc_info:
-        get_static_file_path("../secret.txt")
-
-    assert exc_info.value.status_code == 400
-
-
-def test_get_static_file_path_resolution_error_raises_400(static_dir, monkeypatch):
-    monkeypatch.setattr(
-        api_module.Path,
-        "resolve",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("resolve failed")),
+    @pytest.mark.parametrize(
+        ("path", "content_type", "content"),
+        [
+            ("/sw.js", "javascript", b"self.addEventListener('install', () => {});"),
+            ("/manifest.json", "json", b'{"name": "Docker Autoheal"}'),
+            ("/assets/app-abc123.js", "javascript", b"console.log('app');"),
+        ],
     )
+    async def test_pwa_and_asset_files_are_served_as_files(
+        self, ui_app, path, content_type, content
+    ):
+        status, body, headers = await _request("GET", path, target_app=ui_app)
 
-    with pytest.raises(HTTPException) as exc_info:
-        get_static_file_path("manifest.json")
+        assert status == 200
+        assert content_type in headers["content-type"]
+        assert body == content
 
-    assert exc_info.value.status_code == 400
+    async def test_repeated_request_gets_304_not_modified(self, ui_app):
+        _, _, headers = await _request("GET", "/manifest.json", target_app=ui_app)
 
+        status, body, _ = await _request(
+            "GET", "/manifest.json", {"If-None-Match": headers["etag"]}, target_app=ui_app
+        )
 
-@pytest.mark.asyncio
-async def test_static_file_error_returns_generic_500_and_logs_traceback(
-    static_dir, monkeypatch, caplog
-):
-    def explode(_filename):
-        raise OSError("filesystem went away")
+        assert status == 304
+        assert body == b""
 
-    monkeypatch.setattr(api_module, "get_static_file_path", explode)
+    @pytest.mark.parametrize("path", ["/../secret.txt", "/assets/../../secret.txt"])
+    @pytest.mark.parametrize("headers", [None, NAVIGATION])
+    async def test_paths_outside_the_build_directory_are_never_served(self, ui_app, path, headers):
+        _, body, _ = await _request("GET", path, headers, target_app=ui_app)
 
-    with caplog.at_level("ERROR", logger="app.api.errors"):
-        status, body, _headers = await _request("GET", "/sw.js", raise_app_exceptions=False)
+        assert SECRET not in body
 
-    assert status == 500
-    assert json.loads(body) == {"detail": INTERNAL_ERROR_DETAIL}
-    assert b"filesystem went away" not in body
-    record = next(r for r in caplog.records if r.name == "app.api.errors")
-    assert record.getMessage() == "Unhandled error on GET /sw.js"
-    assert record.exc_info is not None
-    assert record.exc_info[0] is OSError
+    async def test_api_route_still_wins_over_the_frontend(self, ui_app):
+        status, body, _ = await _request("GET", "/api/maintenance/status", target_app=ui_app)
 
+        assert status == 200
+        assert b"maintenance_mode" in body
 
-@pytest.mark.asyncio
-async def test_serve_static_file_unexpected_error_propagates(static_dir, monkeypatch):
-    def explode(_filename):
-        raise OSError("filesystem went away")
+    async def test_docs_pages_are_served_under_api(self, ui_app):
+        status, body, _ = await _request("GET", "/api/swagger", NAVIGATION, target_app=ui_app)
 
-    monkeypatch.setattr(api_module, "get_static_file_path", explode)
+        assert status == 200
+        assert b"/api/openapi.json" in body
 
-    with pytest.raises(OSError, match="filesystem went away"):
-        await serve_static_file("sw.js")
+    @pytest.mark.parametrize("headers", [None, NAVIGATION])
+    async def test_unknown_api_path_is_404_not_the_app_shell(self, ui_app, headers):
+        status, body, _ = await _request(
+            "GET", "/api/definitely-not-a-route", headers, target_app=ui_app
+        )
 
+        assert status == 404
+        assert INDEX_HTML not in body
 
-# ---------------------------------------------------------------------------
-# PWA root endpoints
-#
-# Each of these is a thin wrapper whose whole job is the filename and media
-# type it pins - the pair a browser needs exactly right to install the PWA.
-# ---------------------------------------------------------------------------
+    async def test_wrong_method_on_an_api_route_is_405(self, ui_app):
+        status, _, _ = await _request("POST", "/api/events", target_app=ui_app)
 
+        assert status == 405
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("endpoint", "args", "filename", "media_type"),
-    [
-        (api_module.serve_manifest, (), "manifest.json", "application/manifest+json"),
-        (api_module.serve_service_worker, (), "sw.js", "application/javascript"),
-        (api_module.serve_register_sw, (), "registerSW.js", "application/javascript"),
-        (api_module.serve_favicon, (), "favicon.svg", "image/svg+xml"),
-        (api_module.serve_screenshot_narrow, (), "screenshot-narrow.png", "image/png"),
-        (api_module.serve_screenshot_wide, (), "screenshot-wide.png", "image/png"),
-        (
-            api_module.serve_workbox,
-            ("abc123",),
-            "workbox-abc123.js",
-            "application/javascript",
-        ),
-        (api_module.serve_pwa_icon, ("192x192",), "pwa-192x192.png", "image/png"),
-        (
-            api_module.serve_maskable_icon,
-            ("512x512",),
-            "maskable-icon-512x512.png",
-            "image/png",
-        ),
-    ],
-)
-async def test_pwa_root_endpoint_serves_expected_file(
-    static_dir, endpoint, args, filename, media_type
-):
-    content = f"contents of {filename}".encode()
-    (static_dir / filename).write_bytes(content)
+    @pytest.mark.parametrize("path", ["/docs", "/redoc"])
+    async def test_legacy_docs_pages_are_ordinary_unknown_paths(self, ui_app, path):
+        # No redirect and no docs: they get what any other unknown non-API path gets.
+        status, body, _ = await _request("GET", path, NAVIGATION, target_app=ui_app)
+        expected_status, expected_body, _ = await _request(
+            "GET", "/not-a-real-page", NAVIGATION, target_app=ui_app
+        )
 
-    response = await endpoint(*args)
-    status, headers, body = await _collect_response(response)
+        assert (status, body) == (expected_status, expected_body)
 
-    assert status == 200
-    assert headers["content-type"] == media_type
-    assert body == content
+    async def test_legacy_schema_path_is_gone(self, ui_app):
+        status, _, _ = await _request("GET", "/openapi.json", target_app=ui_app)
+
+        assert status == 404
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint", [api_module.serve_pwa_icon, api_module.serve_maskable_icon])
-@pytest.mark.parametrize("size", ["../../etc/passwd", "192x192/../..", "abc"])
-async def test_icon_endpoints_reject_non_numeric_sizes(static_dir, endpoint, size):
-    with pytest.raises(HTTPException) as exc_info:
-        await endpoint(size)
+class TestMissingFrontendBuild:
+    @pytest.fixture
+    def placeholder_app(self, tmp_path) -> FastAPI:
+        app = _new_app()
+        mount_ui(app, tmp_path / "no-build-here")
+        return app
 
-    assert exc_info.value.status_code == 400
+    @pytest.mark.parametrize("path", ["/", "/events"])
+    async def test_browser_navigation_gets_the_placeholder(self, placeholder_app, path):
+        status, body, headers = await _request("GET", path, NAVIGATION, target_app=placeholder_app)
 
+        assert status == 200
+        assert headers["content-type"].startswith("text/html")
+        assert body.decode() == PLACEHOLDER_HTML
+        assert "npm run build" in PLACEHOLDER_HTML
+        assert "/api/swagger" in PLACEHOLDER_HTML
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["manifest.json", "pwa-192x192.png", "bundle.js"])
-async def test_ui_catchall_rejects_static_paths(path):
-    with pytest.raises(HTTPException) as exc_info:
-        await api_module.serve_ui_catchall(path)
+    @pytest.mark.parametrize("path", ["/", "/openapi.json", "/sw.js"])
+    async def test_non_browser_request_is_404(self, placeholder_app, path):
+        status, _, _ = await _request("GET", path, target_app=placeholder_app)
 
-    assert exc_info.value.status_code == 404
+        assert status == 404
 
+    async def test_api_routes_still_work(self, placeholder_app):
+        status, _, _ = await _request(
+            "GET", "/api/maintenance/status", NAVIGATION, target_app=placeholder_app
+        )
 
-@pytest.mark.asyncio
-async def test_ui_root_serves_react_app(monkeypatch):
-    monkeypatch.setattr(
-        api_module,
-        "serve_react_app",
-        lambda: api_module.HTMLResponse(content="app shell"),
-    )
+        assert status == 200
 
-    response = await api_module.serve_ui_root()
+    async def test_unknown_api_path_is_404_not_the_placeholder(self, placeholder_app):
+        status, body, _ = await _request("GET", "/api/nope", NAVIGATION, target_app=placeholder_app)
 
-    assert response.status_code == 200
-    assert response.body == b"app shell"
+        assert status == 404
+        assert b"React UI not found" not in body
 
 
-@pytest.mark.asyncio
-async def test_ui_catchall_serves_react_for_client_side_route(monkeypatch):
-    monkeypatch.setattr(
-        api_module,
-        "serve_react_app",
-        lambda: api_module.HTMLResponse(content="app shell"),
-    )
+def test_directory_without_index_html_counts_as_missing_build(tmp_path):
+    (tmp_path / "assets").mkdir()
+    app = _new_app()
 
-    response = await api_module.serve_ui_catchall("containers")
+    mount_ui(app, tmp_path)  # would raise inside FastAPI.frontend() if it tried to serve it
 
-    assert response.status_code == 200
-    assert response.body == b"app shell"
+    assert app.routes
 
 
-@pytest.mark.asyncio
-async def test_ui_catchall_rejects_api_path():
-    with pytest.raises(HTTPException) as exc_info:
-        await api_module.serve_ui_catchall("api/status")
+def test_default_directory_is_static():
+    assert str(ui_module.STATIC_DIR) == "static"
 
-    assert exc_info.value.status_code == 404
 
+def test_missing_build_logs_a_warning(tmp_path, caplog):
+    with caplog.at_level("WARNING", logger=ui_module.logger.name):
+        mount_ui(_new_app(), tmp_path / "no-build-here")
 
-# ---------------------------------------------------------------------------
-# React app shell
-# ---------------------------------------------------------------------------
-
-
-def test_serve_react_app_returns_built_index_html(tmp_path, monkeypatch):
-    (tmp_path / "static").mkdir()
-    (tmp_path / "static" / "index.html").write_text(
-        "<!doctype html><title>built app</title>", encoding="utf-8"
-    )
-    monkeypatch.chdir(tmp_path)
-
-    response = api_module.serve_react_app()
-
-    assert response.status_code == 200
-    assert b"built app" in response.body
-
-
-def test_serve_react_app_falls_back_when_frontend_is_not_built(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)  # no static/index.html here
-
-    response = api_module.serve_react_app()
-
-    assert response.status_code == 200
-    assert b"React UI not found" in response.body
-    assert b"npm run build" in response.body
-
-
-# ---------------------------------------------------------------------------
-# Mutation-testing coverage for ui.py (#412)
-# ---------------------------------------------------------------------------
-
-
-def test_serve_react_app_reads_index_html_as_utf8(tmp_path, monkeypatch):
-    (tmp_path / "static").mkdir()
-    (tmp_path / "static" / "index.html").write_text("<title>ok</title>", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    real_open = api_module.Path.open
-    encodings = []
-
-    def recording_open(self, *args, **kwargs):
-        encodings.append(kwargs.get("encoding"))
-        return real_open(self, *args, **kwargs)
-
-    monkeypatch.setattr(api_module.Path, "open", recording_open)
-
-    api_module.serve_react_app()
-
-    assert encodings == ["utf-8"]
-
-
-def test_serve_react_app_fallback_page_is_exact(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-
-    response = api_module.serve_react_app()
-
-    assert bytes(response.body).decode() == (
-        "<h1>Docker Autoheal</h1>"
-        "<p>React UI not found. Please build the frontend first:</p>"
-        "<pre>cd frontend && npm install && npm run build</pre>"
-        "<p>API documentation is available at <a href='/api/swagger'>/api/swagger</a></p>"
-    )
-
-
-@pytest.mark.parametrize(
-    ("filename", "expected"),
-    [
-        ("icon.png", "image/png"),
-        ("ICON.PNG", "image/png"),
-        ("app.webmanifest", "application/manifest+json"),
-        ("data.unknown", "application/octet-stream"),
-        ("no-extension", "application/octet-stream"),
-    ],
-)
-def test_get_media_type(filename, expected):
-    assert api_module.get_media_type(filename) == expected
-
-
-def test_get_static_file_path_allows_files_in_subdirectories(static_dir):
-    (static_dir / "assets").mkdir()
-    (static_dir / "assets" / "app.js").write_text("x")
-
-    assert get_static_file_path("assets/app.js") == static_dir / "assets" / "app.js"
-
-
-def test_get_static_file_path_traversal_detail(static_dir):
-    with pytest.raises(HTTPException) as exc_info:
-        get_static_file_path("../secret.txt")
-
-    assert exc_info.value.detail == "Invalid file path"
-
-
-def test_get_static_file_path_resolution_error_detail(static_dir, monkeypatch):
-    monkeypatch.setattr(
-        api_module.Path,
-        "resolve",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("bad path")),
-    )
-
-    with pytest.raises(HTTPException) as exc_info:
-        get_static_file_path("manifest.json")
-
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail == "Invalid file path"
-
-
-def test_get_static_file_path_missing_file_detail(static_dir):
-    with pytest.raises(HTTPException) as exc_info:
-        get_static_file_path("missing.js")
-
-    assert exc_info.value.status_code == 404
-    assert exc_info.value.detail == "File not found: missing.js"
-
-
-def test_get_static_file_path_rejects_directories(static_dir):
-    (static_dir / "somedir").mkdir()
-
-    with pytest.raises(HTTPException) as exc_info:
-        get_static_file_path("somedir")
-
-    assert exc_info.value.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_serve_static_file_autodetects_media_type(static_dir):
-    # .json is used because Starlette would guess application/json from the
-    # filename if media_type were left as None.
-    (static_dir / "app.json").write_bytes(b"{}")
-
-    response = await serve_static_file("app.json")
-    _status, headers, _body = await _collect_response(response)
-
-    assert headers["content-type"] == "application/manifest+json"
-
-
-@pytest.mark.asyncio
-async def test_serve_static_file_explicit_media_type_wins(static_dir):
-    (static_dir / "icon.png").write_bytes(b"png")
-
-    response = await serve_static_file("icon.png", "text/plain")
-    _status, headers, _body = await _collect_response(response)
-
-    assert headers["content-type"].startswith("text/plain")
-
-
-@pytest.mark.asyncio
-async def test_serve_static_file_logs_success(static_dir, caplog):
-    (static_dir / "sw.js").write_bytes(b"x")
-
-    with caplog.at_level("DEBUG", logger=api_module.logger.name):
-        await serve_static_file("sw.js", "application/javascript")
-
-    assert "Serving static file: sw.js (application/javascript)" in caplog.text
+    assert "UI build not found" in caplog.text

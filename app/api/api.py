@@ -10,15 +10,10 @@ that module's docstring for why - avoiding a circular import with the route
 modules). This module owns app construction and wiring each router in.
 """
 
-import logging
-
 from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
 
 from app.api.errors import register_exception_handlers
 from app.api.state import init_api  # noqa: F401  (re-exported for app/main.py)
-
-logger = logging.getLogger(__name__)
 
 # Default request body limit (1 MiB); config import overrides it with a larger one. The API
 # is unauthenticated, so an unbounded body could exhaust memory; real config and notification
@@ -46,13 +41,6 @@ register_exception_handlers(app)
 # same-origin. Granting cross-origin access would only let other websites drive
 # this unauthenticated API from a user's browser.
 
-# Mount static files for React build - MUST be done early
-try:
-    app.mount("/assets", StaticFiles(directory="static/assets"), name="assets")
-    logger.debug("Static assets mounted")
-except Exception as e:
-    logger.warning("Assets directory not found: %s", e)
-
 from app.api.routes import (  # noqa: E402
     config,
     containers,
@@ -66,8 +54,7 @@ from app.api.routes import (  # noqa: E402
 )
 
 # Registered in the same order the routes appeared in the pre-split module,
-# so path matching precedence (notably `ui`'s catch-all, which must stay
-# last) is unchanged.
+# so path matching precedence is unchanged.
 for _router_module in (
     health,
     containers,
@@ -80,3 +67,6 @@ for _router_module in (
     ui,
 ):
     app.include_router(_router_module.router)
+
+# The UI build is served after the API routes; API routes always match first.
+ui.mount_ui(app)

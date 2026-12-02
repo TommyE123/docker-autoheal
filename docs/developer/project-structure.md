@@ -5,7 +5,7 @@ docker-autoheal/
 ├── app/                          # Python application package
 │   ├── main.py                   # Entry point: wires everything together, starts the API + monitoring loop
 │   ├── api/
-│   │   ├── api.py                # FastAPI setup and router registration (UI catch-all last)
+│   │   ├── api.py                # FastAPI setup and router registration, then the UI build
 │   │   ├── state.py              # Shared Docker/monitoring/notification state + init_api()
 │   │   ├── models.py             # Shared Pydantic request/response models
 │   │   └── routes/               # Per-domain API routers
@@ -84,8 +84,8 @@ suites (see [Testing](testing.md#legacy-script-triage) for what happened to each
   route module reads, plus `init_api()`.
 - **`app/api/routes/`** — every HTTP endpoint, one module per domain: containers,
   maintenance mode, configuration, health checks, events, Uptime Kuma integration,
-  notifications, health/status, and UI/PWA static file serving (including the catch-all
-  route for client-side routing).
+  notifications, health/status, and serving the built UI and PWA files
+  (`FastAPI.frontend()`, with `index.html` as the fallback for client-side routes).
 - **`app/config/config_manager.py`** — the single source of truth for configuration and
   persisted state (events, quarantine, maintenance mode, restart counts). All reads/writes
   go through a `ConfigManager` singleton guarded by a lock.
