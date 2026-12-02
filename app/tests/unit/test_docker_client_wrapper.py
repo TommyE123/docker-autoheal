@@ -178,6 +178,21 @@ class TestDaemonAddress:
 
         assert wrapper._client is not None
         assert wrapper._client.api.base_url == "http://second-proxy:2375"
+        assert wrapper.base_url == "tcp://second-proxy:2375"
+
+    def test_reconnect_does_not_leak_credentials_from_a_changed_docker_host(
+        self, monkeypatch, caplog
+    ):
+        monkeypatch.setenv("DOCKER_HOST", "tcp://socket-proxy:2375")
+        wrapper = DockerClientWrapper()
+        monkeypatch.setenv("DOCKER_HOST", "tcp://user:s3cret@second-proxy:2375")
+        caplog.set_level(logging.INFO, logger=self.LOGGER)
+
+        assert wrapper.reconnect() is False
+
+        assert "Failed to connect to Docker daemon" in caplog.text
+        assert "second-proxy:2375" in caplog.text
+        assert "s3cret" not in caplog.text
 
     def test_credentials_in_the_daemon_url_are_masked_in_the_log(self, monkeypatch, caplog):
         monkeypatch.setenv("DOCKER_HOST", "tcp://user:s3cret@socket-proxy:2375")

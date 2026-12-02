@@ -130,6 +130,10 @@ class DockerClientWrapper:
 
     def _connect(self) -> None:
         """Connect to Docker daemon with retry logic"""
+        if self._from_env:
+            # from_env reads the environment on every attempt, so the address used for
+            # logging and redaction must be read again too.
+            self.base_url = os.environ.get("DOCKER_HOST") or DEFAULT_DOCKER_URL
         try:
             if self._from_env:
                 # use_context=False: ignore any Docker CLI context, so the daemon is
