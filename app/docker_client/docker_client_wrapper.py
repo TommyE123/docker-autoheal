@@ -4,6 +4,7 @@ Provides interface to Docker API for monitoring and management
 """
 
 import logging
+import os
 import socket
 import threading
 from typing import TYPE_CHECKING, Any
@@ -17,6 +18,20 @@ if TYPE_CHECKING:
     from docker.models.containers import Container
 
 logger = logging.getLogger(__name__)
+
+
+DEFAULT_DOCKER_URL = "unix://var/run/docker.sock"
+
+
+def _mask_url_credentials(url: str) -> str:
+    """Hide any ``user:password@`` part of a daemon URL before it is logged"""
+    try:
+        parts = urlsplit(url)
+        if "@" not in parts.netloc:
+            return url
+        return urlunsplit(parts._replace(netloc="***@" + parts.netloc.rpartition("@")[2]))
+    except ValueError:
+        return "<unparseable daemon url>"
 
 
 def _require_container_id(container: Container) -> str:
@@ -97,13 +112,16 @@ def recovery_identifier[S](stable_id: S, labels: dict) -> S | str:
 class DockerClientWrapper:
     """Wrapper around Docker SDK client with retry logic"""
 
-    def __init__(self, base_url: str = "unix://var/run/docker.sock") -> None:
+    def __init__(self, base_url: str | None = None) -> None:
         """
         Initialize Docker client
         Args:
-            base_url: Docker daemon socket URL
+            base_url: Docker daemon URL. When omitted, the standard Docker client
+                environment (``DOCKER_HOST``, ``DOCKER_TLS_VERIFY``, ``DOCKER_CERT_PATH``)
+                is used, falling back to the local unix socket.
         """
-        self.base_url = base_url
+        self._from_env = base_url is None
+        self.base_url = base_url or os.environ.get("DOCKER_HOST") or DEFAULT_DOCKER_URL
         self._client: docker.DockerClient | None = None
         # Exec checks whose worker is still running, keyed by (container id, command).
         self._exec_in_flight: dict[tuple[str, tuple[str, ...]], threading.Thread] = {}
@@ -113,17 +131,24 @@ class DockerClientWrapper:
     def _connect(self) -> None:
         """Connect to Docker daemon with retry logic"""
         try:
-            self._client = docker.DockerClient(base_url=self.base_url)
+            if self._from_env:
+                # use_context=False: ignore any Docker CLI context, so the daemon is
+                # chosen by DOCKER_HOST alone and not by the environment we run in.
+                # The bundled type stubs predate docker-py 7.2's use_context argument.
+                client = docker.DockerClient.from_env(use_context=False)  # pyright: ignore[reportCallIssue]
+            else:
+                client = docker.DockerClient(base_url=self.base_url)
+            self._client = client
             # Test connection
             try:
-                self._client.ping()
+                client.ping()
             except Exception:
                 # Release the new client's sockets now rather than leaving it to
                 # garbage collection. It stays assigned, as before: a closed
                 # docker-py client recreates its pools on the next request.
-                self._close_client(self._client)
+                self._close_client(client)
                 raise
-            logger.info("Connected to Docker daemon at %s", self.base_url)
+            logger.info("Connected to Docker daemon at %s", _mask_url_credentials(self.base_url))
         except Exception as e:
             logger.error("Failed to connect to Docker daemon: %s", e)
             raise
