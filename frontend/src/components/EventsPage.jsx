@@ -13,12 +13,13 @@ import { EVENT_TYPES } from "../constants/eventTypes";
 
 // Medium date and time in the viewer's own locale, e.g. "Jan 3, 2024, 8:15:00 AM"
 // in en-US. An invalid timestamp throws a RangeError, as before.
-const timestampFormat = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "medium",
-});
+// A formatter keeps the time zone it was created with, so build one per call to
+// follow a time zone change while the page is open.
 const formatTimestamp = (timestamp) =>
-  timestampFormat.format(new Date(timestamp));
+  new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "medium",
+  }).format(new Date(timestamp));
 
 function EventsPage() {
   const id = useId();

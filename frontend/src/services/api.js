@@ -1,4 +1,8 @@
-const API_BASE_URL = import.meta.env.VITE_API_URL || "/api";
+// Like axios, drop trailing slashes so "/api/" + "/status" is not "/api//status".
+const API_BASE_URL = (import.meta.env.VITE_API_URL || "/api").replace(
+  /\/+$/,
+  "",
+);
 
 /**
  * Send one request and resolve to `{ data, status }`.

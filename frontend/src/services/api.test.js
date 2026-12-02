@@ -111,6 +111,24 @@ describe("api service", () => {
   });
 });
 
+describe("api base URL", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it.each(["/custom/", "/custom//", "/custom"])(
+    "joins VITE_API_URL %s to the path with a single slash",
+    async (base) => {
+      vi.stubEnv("VITE_API_URL", base);
+      vi.resetModules();
+      const fresh = await import("./api");
+      await fresh.getSystemStatus();
+      expect(lastCall().url).toBe("/custom/status");
+    },
+  );
+});
+
 describe("api error handling", () => {
   it.each([
     [400, { detail: "bad input" }],

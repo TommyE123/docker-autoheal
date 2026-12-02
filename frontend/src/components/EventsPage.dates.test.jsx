@@ -82,6 +82,21 @@ describe("EventsPage timestamp formatting (Intl.DateTimeFormat, en-US)", () => {
     });
   });
 
+  it("follows a time zone change made while the app is loaded", async () => {
+    getEvents.mockResolvedValue({
+      data: [{ ...baseEvent, timestamp: "2024-01-01T00:00:00Z" }],
+    });
+    vi.stubEnv("TZ", "Asia/Tokyo");
+    try {
+      render(<EventsPage />);
+      expect(
+        await screen.findByText("Jan 1, 2024, 9:00:00 AM"),
+      ).toBeInTheDocument();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   describe("invalid timestamps (current behaviour, not a desired contract)", () => {
     it.each([
       ["undefined", undefined],
