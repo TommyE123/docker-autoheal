@@ -1,7 +1,13 @@
 // Like axios, drop trailing slashes so "/api/" + "/status" is not "/api//status".
-const API_BASE_URL = (import.meta.env.VITE_API_URL || "/api").replace(
-  /\/+$/,
-  "",
+// A loop rather than a regex, which Sonar flags for backtracking.
+function trimTrailingSlashes(url) {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === "/") end -= 1;
+  return url.slice(0, end);
+}
+
+const API_BASE_URL = trimTrailingSlashes(
+  import.meta.env.VITE_API_URL || "/api",
 );
 
 /**
