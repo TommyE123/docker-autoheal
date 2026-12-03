@@ -90,7 +90,7 @@ frontend/
 │   ├── constants/            # Shared constants (EVENT_TYPES)
 │   ├── demo/                 # Browser demo only (see demo.md): mock API and sample data
 │   ├── hooks/                # Shared React hooks (useAlert, useConfigValidation)
-│   ├── services/api.js       # Axios client — one function per backend endpoint
+│   ├── services/api.js       # fetch client — one function per backend endpoint
 │   ├── styles/App.css
 │   ├── App.jsx                # Routes and top-level layout
 │   └── main.jsx                # Entry point
@@ -108,8 +108,7 @@ frontend/
   refreshes work; the check for the build runs at startup, so restart after the first
   `npm run build`)
 - **react-bootstrap** / **Bootstrap 5** — UI components
-- **Axios** — HTTP client (`src/services/api.js`)
-- **date-fns** — date formatting
+- **fetch** — HTTP client (`src/services/api.js`); dates use `Intl.DateTimeFormat`
 
 ## Linting and formatting
 

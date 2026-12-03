@@ -94,9 +94,9 @@ default). Docker Autoheal shuts down in two steps, one after the other:
 
 That adds up to about 8 seconds, as an estimate, which normally fits in Docker's default once
 startup has finished. If the stop arrives while the service is still starting, for example while
-it waits on an unreachable Uptime Kuma server, the service first gives startup up to 5 more
-seconds, so the total can reach about 13 seconds and exceed the default (tracked in
-[#342](https://github.com/TommyE123/docker-autoheal/issues/342)). The log line
+it waits on an unreachable Uptime Kuma server, the service gives startup up to 1 more second
+and then cancels it, so the total can reach about 9 seconds, still an estimate and close to the
+default. The log line
 `Docker Autoheal stopped` marks the end of the service's cleanup, not proof that it was clean:
 check the warnings logged before it for any step that failed. Notifications still queued when
 the 5 seconds run out are dropped, with a warning in the log.

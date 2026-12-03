@@ -23,9 +23,9 @@ differences, all switched on by the `demo` mode:
 - `vite.config.js` sets the base path to `/docker-autoheal/` (the Pages sub-path),
   writes the build to `frontend/dist/` instead of `../static`, disables
   `vite-plugin-pwa` and leaves out the PWA manifest link.
-- `src/demo/index.jsx` replaces the axios adapter on the shared API client
-  (`src/services/api.js`) and on global axios, so every request the UI makes is
-  answered in the browser, and renders a banner above the app.
+- `src/demo/index.jsx` replaces the global `fetch` that the API client
+  (`src/services/api.js`) calls, so every request the UI makes is answered in
+  the browser, and renders a banner above the app.
 
 | File                           | What it is                                                                                    |
 |--------------------------------|-----------------------------------------------------------------------------------------------|
