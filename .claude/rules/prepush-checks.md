@@ -66,9 +66,8 @@ Codecov's PR comment can show a stale base comparison and be corrected later. On
 `codecov/patch` and `codecov/project` check runs have completed (`commits/<sha>/check-runs`), take
 coverage figures from their `output.title`, not from the comment.
 
-SonarCloud runs automatic analysis and doesn't import coverage (see #174), so its "Coverage on New
-Code" reads 0.0% even when Codecov shows the diff fully covered. Take coverage from Codecov. The
-0.0% is not a failure, because the SonarCloud quality gate has no coverage condition.
+SonarCloud doesn't import coverage, so its "Coverage on New Code" always reads 0.0% and its quality
+gate has no coverage condition. Take coverage from Codecov, and don't treat the 0.0% as a failure.
 
 ## 5. Docs, searched by concept
 
