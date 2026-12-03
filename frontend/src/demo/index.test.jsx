@@ -1,23 +1,20 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import axios from "axios";
-import api from "../services/api";
+import api, { getHealth } from "../services/api";
 import { addAnalytics, installMockApi, renderDemo } from "./index.jsx";
 import { createDemoState } from "./mockApi.js";
 
-const originalApiAdapter = api.defaults.adapter;
-const originalAxiosAdapter = axios.defaults.adapter;
+const originalFetch = globalThis.fetch;
 
 afterEach(() => {
-  api.defaults.adapter = originalApiAdapter;
-  axios.defaults.adapter = originalAxiosAdapter;
+  globalThis.fetch = originalFetch;
   document.body.innerHTML = "";
 });
 
 describe("installMockApi", () => {
-  it("routes the shared API instance and global axios to the demo", async () => {
+  it("routes every API request, including the health check, to the demo", async () => {
     installMockApi(createDemoState());
     expect((await api.get("/status")).data.total_containers).toBe(6);
-    expect((await axios.get("/health")).data.status).toBe("healthy");
+    expect((await getHealth()).data.status).toBe("healthy");
   });
 });
 
