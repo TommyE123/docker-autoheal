@@ -1,4 +1,4 @@
-// Demo-only stand-in for the backend, as an axios adapter.
+// Demo-only stand-in for the backend, as a replacement for `fetch`.
 //
 // The demo exists so visitors can see the real UI and click around it. This
 // answers the API calls the UI makes with fixed sample data and simple
@@ -6,7 +6,6 @@
 // It deliberately doesn't validate input or simulate the monitoring engine.
 // Everything lives in memory, so a page reload starts again.
 
-import { AxiosError } from "axios";
 import defaultConfig from "./default-config.json";
 
 const minutesAgo = (minutes) =>
@@ -453,25 +452,17 @@ export async function handleRequest(state, config) {
   }
 }
 
-/** An axios adapter that answers every request from the demo state. */
-export function createMockAdapter(state) {
-  return async function demoAdapter(config) {
-    const { status, data } = await handleRequest(state, config);
-    const response = {
-      data,
+/** A `fetch` replacement that answers every request from the demo state. */
+export function createMockFetch(state) {
+  return async function demoFetch(url, init = {}) {
+    const { status, data } = await handleRequest(state, {
+      url: String(url),
+      method: init.method,
+      data: init.body,
+    });
+    return new Response(JSON.stringify(data), {
       status,
-      statusText: "",
-      headers: {},
-      config,
-      request: {},
-    };
-    if (status < 400) return response;
-    throw new AxiosError(
-      `Request failed with status code ${status}`,
-      AxiosError.ERR_BAD_REQUEST,
-      config,
-      response.request,
-      response,
-    );
+      headers: { "Content-Type": "application/json" },
+    });
   };
 }

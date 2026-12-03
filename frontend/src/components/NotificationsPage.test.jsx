@@ -1205,7 +1205,7 @@ describe("NotificationsPage", () => {
         .spyOn(console, "error")
         .mockImplementation(() => {});
       const user = await openAddModal("ntfy", "Ntfy");
-      // Axios errors keep the request configuration, including the serialised body.
+      // A failed request may carry the request configuration, including the serialised body.
       addNotificationService.mockRejectedValue(
         Object.assign(new Error("Request failed with status code 500"), {
           config: { data: JSON.stringify({ access_token: "tk_leak_check" }) },
