@@ -1,20 +1,72 @@
-import axios from "axios";
+// Like axios, drop trailing slashes so "/api/" + "/status" is not "/api//status".
+// A loop rather than a regex, which Sonar flags for backtracking.
+function trimTrailingSlashes(url) {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === "/") end -= 1;
+  return url.slice(0, end);
+}
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || "/api";
+const API_BASE_URL = trimTrailingSlashes(
+  import.meta.env.VITE_API_URL || "/api",
+);
 
-const api = axios.create({
-  baseURL: API_BASE_URL,
-  headers: {
-    "Content-Type": "application/json",
-    "Cache-Control": "no-cache, no-store, must-revalidate",
-    Pragma: "no-cache",
-    Expires: "0",
-  },
-});
+/**
+ * Send one request and resolve to `{ data, status }`.
+ *
+ * A non-2xx status rejects with an `Error` carrying `response: { status,
+ * data }`, so callers can read `error.response?.data?.detail`. Network
+ * failures reject with fetch's own `TypeError`. The global `fetch` is looked
+ * up on every call so the demo build can replace it.
+ */
+async function request(
+  method,
+  path,
+  { params, body, signal, baseUrl = API_BASE_URL } = {},
+) {
+  let url = `${baseUrl}${path}`;
+  // Like axios, leave out params that are null or undefined.
+  const query = new URLSearchParams(
+    Object.entries(params ?? {}).filter(([, value]) => value != null),
+  ).toString();
+  if (query) url += `?${query}`;
+
+  const init = { method, signal, cache: "no-store", headers: {} };
+  if (body instanceof FormData) {
+    // The browser sets the multipart Content-Type, including the boundary.
+    init.body = body;
+  } else if (body !== undefined) {
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+
+  const response = await globalThis.fetch(url, init);
+  const text = await response.text();
+  let data = text;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    // Not JSON: hand the raw text to the caller.
+  }
+
+  if (!response.ok) {
+    throw Object.assign(
+      new Error(`Request failed with status code ${response.status}`),
+      { response: { status: response.status, data } },
+    );
+  }
+  return { data, status: response.status };
+}
+
+const api = {
+  get: (path, options) => request("GET", path, options),
+  post: (path, body, options) => request("POST", path, { ...options, body }),
+  put: (path, body, options) => request("PUT", path, { ...options, body }),
+  delete: (path, options) => request("DELETE", path, options),
+};
 
 // System Status
 export const getSystemStatus = () => api.get("/status");
-export const getHealth = () => axios.get("/health");
+export const getHealth = () => request("GET", "/health", { baseUrl: "" });
 
 // Containers
 export const getContainers = (includeStopped = false) =>
@@ -43,9 +95,7 @@ export const exportConfig = () => api.get("/config/export");
 export const importConfig = (file) => {
   const formData = new FormData();
   formData.append("file", file);
-  return api.post("/config/import", formData, {
-    headers: { "Content-Type": "multipart/form-data" },
-  });
+  return api.post("/config/import", formData);
 };
 
 // Observability
