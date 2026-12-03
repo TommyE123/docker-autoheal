@@ -40,7 +40,7 @@ reviews:
       instructions: >
         This is a React (Vite) frontend using react-bootstrap. Flag missing
         key props in lists, unnecessary re-renders, and unhandled promise
-        rejections from axios calls.
+        rejections from fetch calls.
     - path: "Dockerfile*"
       instructions: >
         Review for image size, layer caching, and security best practices

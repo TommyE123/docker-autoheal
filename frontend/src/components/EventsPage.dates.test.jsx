@@ -1,7 +1,6 @@
 import { Component } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
-import { format } from "date-fns";
 
 // EventsPage has no error boundary of its own; this one exists only so the
 // test can observe the render error synchronously instead of it surfacing
@@ -66,7 +65,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("EventsPage timestamp formatting (date-fns v4 upgrade guard)", () => {
+describe("EventsPage timestamp formatting (Intl.DateTimeFormat, en-US)", () => {
   it("runs with the timezone pinned to UTC", () => {
     expect(new Date().getTimezoneOffset()).toBe(0);
   });
@@ -81,10 +80,21 @@ describe("EventsPage timestamp formatting (date-fns v4 upgrade guard)", () => {
 
       expect(await screen.findByText(expected)).toBeInTheDocument();
     });
+  });
 
-    it(`date-fns format(x, 'PPpp') produces "${expected}"`, () => {
-      expect(format(new Date(timestamp), "PPpp")).toBe(expected);
+  it("follows a time zone change made while the app is loaded", async () => {
+    getEvents.mockResolvedValue({
+      data: [{ ...baseEvent, timestamp: "2024-01-01T00:00:00Z" }],
     });
+    vi.stubEnv("TZ", "Asia/Tokyo");
+    try {
+      render(<EventsPage />);
+      expect(
+        await screen.findByText("Jan 1, 2024, 9:00:00 AM"),
+      ).toBeInTheDocument();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   describe("invalid timestamps (current behaviour, not a desired contract)", () => {

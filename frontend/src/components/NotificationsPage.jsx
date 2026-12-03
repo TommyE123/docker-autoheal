@@ -244,7 +244,7 @@ function NotificationsPage() {
       await fetchConfig();
       handleCloseModal();
     } catch (error) {
-      // Log the message and status only: the full Axios error carries the request body, which
+      // Log the message and status only: never the request body, which
       // can include credentials such as the ntfy access token.
       console.error(
         "Failed to save service:",
@@ -296,7 +296,7 @@ function NotificationsPage() {
       });
     } catch (error) {
       if (isStale()) return;
-      // Log the message and status only: the full Axios error carries the request body, which
+      // Log the message and status only: never the request body, which
       // can include credentials such as bot tokens and webhook URLs.
       console.error(
         "Failed to test service:",
