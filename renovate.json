@@ -103,6 +103,7 @@
         "ghcr.io/oxsecurity/megalinter-cupcake"
       ],
       "groupName": "MegaLinter",
+      "minimumReleaseAge": "7 days",
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
     {
