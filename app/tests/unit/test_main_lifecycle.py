@@ -21,12 +21,15 @@ import pytest
 import app.main as main_module
 from app.config.config_manager import AutoHealEvent
 from app.main import (
+    STARTUP_STOP_GRACE_SECONDS,
+    UVICORN_GRACEFUL_SHUTDOWN_SECONDS,
     AutoHealService,
     CancelledErrorFilter,
     get_public_port,
     get_ui_url,
     signal_handler,
 )
+from app.monitor.auto_discovery import EVENT_THREAD_JOIN_TIMEOUT_SECONDS
 from app.notifications.notification_manager import NotificationManager
 from app.tests.unit.conftest import wait_until
 
@@ -851,6 +854,62 @@ class TestAutoHealServiceStartFailure:
 
             assert service.running is True
             mock_notif.stop.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_stop_during_uptime_kuma_startup_cancels_and_cleans_up(self, monkeypatch):
+        # Regression test for #342: the real start() blocks on Uptime Kuma, a stop arrives,
+        # startup is cancelled after the grace period and everything it created is torn down.
+        monkeypatch.setattr(main_module, "STARTUP_STOP_GRACE_SECONDS", 0.05)
+        kuma_started = asyncio.Event()
+
+        async def hung_kuma_start():
+            kuma_started.set()
+            await asyncio.Event().wait()  # an unreachable server: never returns
+
+        with (
+            patch("app.main.config_manager") as mock_cm,
+            patch("app.main.DockerClientWrapper") as mock_docker_cls,
+            patch("app.main.MonitoringEngine") as mock_engine_cls,
+            patch("app.main.UptimeKumaMonitor") as mock_kuma_cls,
+            patch("app.main.init_api"),
+            patch("app.main.notification_manager") as mock_notif,
+            patch("app.main.start_http_server"),
+        ):
+            mock_cm.get_config.return_value = self._make_config(uptime_kuma_enabled=True)
+            engine = mock_engine_cls.return_value
+            engine.start = AsyncMock()
+            engine.stop = AsyncMock()
+            kuma = mock_kuma_cls.return_value
+            kuma.start = AsyncMock(side_effect=hung_kuma_start)
+            kuma.stop = AsyncMock()
+            mock_notif.start = AsyncMock()
+            mock_notif.stop = AsyncMock()
+
+            service = AutoHealService()
+            run_task = asyncio.create_task(service.run())
+            await asyncio.wait_for(kuma_started.wait(), timeout=2)
+            stop_task = asyncio.create_task(service.stop())
+            await asyncio.wait_for(asyncio.gather(run_task, stop_task), timeout=2)
+
+            engine.stop.assert_awaited_once()
+            kuma.stop.assert_awaited_once()
+            mock_notif.stop.assert_awaited_once()
+            mock_docker_cls.return_value.close.assert_called_once()
+            assert service._startup_cancelled is True
+            assert service._stopped is True
+            assert service.running is False
+
+
+class TestShutdownBudget:
+    def test_stop_during_startup_fits_docker_default_stop_timeout(self):
+        # uvicorn closes listeners and sleeps 0.1s, waits up to its graceful timeout, then the
+        # service waits the startup grace and cleans up (thread join and notification drain
+        # overlap). An estimate, not a guarantee, but it must stay under Docker's 10s default.
+        cleanup = max(
+            EVENT_THREAD_JOIN_TIMEOUT_SECONDS, NotificationManager.SHUTDOWN_DRAIN_TIMEOUT_SECONDS
+        )
+        worst_case = 0.1 + UVICORN_GRACEFUL_SHUTDOWN_SECONDS + STARTUP_STOP_GRACE_SECONDS + cleanup
+        assert worst_case < 10
 
 
 class TestUiUrl:
