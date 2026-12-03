@@ -61,6 +61,15 @@
       "depNameTemplate": "python",
       "datasourceTemplate": "docker",
       "versioningTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the pinned MegaLinter Cupcake image in the VS Code tasks (.vscode/tasks.json), so it moves with the oxsecurity/megalinter action pin in mega-linter.yml. Only the version-and-digest pin is matched; the unpinned beta task is left alone.",
+      "managerFilePatterns": ["/^\\.vscode/tasks\\.json$/"],
+      "matchStrings": [
+        "(?<depName>ghcr\\.io/oxsecurity/megalinter-cupcake):(?<currentValue>v\\d+\\.\\d+\\.\\d+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
     }
   ],
   "packageRules": [
@@ -86,6 +95,15 @@
       "groupName": "Python runtime",
       "minimumGroupSize": 5,
       "minimumReleaseAge": null
+    },
+    {
+      "description": "Update the MegaLinter action in mega-linter.yml and the MegaLinter image in .vscode/tasks.json in one PR, so local runs keep using the version CI uses. The two are separate Renovate dependencies (the action is a GitHub tag, the image a Docker tag), so they are grouped by name. ghcr.io gives Renovate no release timestamps for the image, so with internalChecksFilter strict its version updates would wait in Pending Status Checks forever and hold the group; timestamp-optional lets them through, and the action's tag still has its timestamp, so the seven-day wait still applies to it. Keep this after the general minimumReleaseAge rule.",
+      "matchPackageNames": [
+        "oxsecurity/megalinter",
+        "ghcr.io/oxsecurity/megalinter-cupcake"
+      ],
+      "groupName": "MegaLinter",
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
     {
       "description": "Group Prettier dependency updates across package files into one PR.",

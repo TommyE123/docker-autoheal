@@ -19,6 +19,7 @@ updates are reviewed and merged.
 | SonarCloud Python version   | `.sonarcloud.properties`                              | custom `regex` manager |
 | Pyright Python version      | `pyrightconfig.json`                                  | custom `regex` manager |
 | Ruff Python version         | `.linter-rules/.ruff.toml`                            | custom `regex` manager |
+| MegaLinter image (VS Code)  | `.vscode/tasks.json`                                  | custom `regex` manager |
 | Dev Container features      | `.devcontainer/devcontainer.json`                     | `devcontainer`         |
 | Dev Container base image    | `.devcontainer/Dockerfile`                            | `dockerfile`           |
 
@@ -252,13 +253,17 @@ SonarCloud runs automatic analysis, which reads `.sonarcloud.properties` from th
 branch and ignores `sonar-project.properties`. That file also sets the test file patterns and
 source encoding.
 
-Three custom regex managers in `renovate.json` track the pins that are not Dockerfiles. The
+Four custom regex managers in `renovate.json` track the pins that are not Dockerfiles. The
 SonarCloud pin is found through the `# renovate:` comment immediately above it. The Pyright pin
 is found by matching the `pythonVersion` key. The Ruff pin is found by matching `target-version`;
 its `currentValueTemplate` rebuilds `3.14` from `py314`, and its `autoReplaceStringTemplate`
-writes `py315` back. All three use the `docker` datasource with the dependency name `python`, so
+writes `py315` back. These three use the `docker` datasource with the dependency name `python`, so
 they follow the same releases as the `Dockerfile` image. The Dev Container image is an ordinary
 Dockerfile `FROM` line, read by the `dockerfile` manager.
+
+The fourth manager reads the MegaLinter Cupcake image pin (tag and digest) in
+`.vscode/tasks.json`, using the `docker` datasource. A package rule groups it with the
+`oxsecurity/megalinter` action pin in `mega-linter.yml`, so local runs and CI move together.
 
 A package rule groups all five updates into one "Python runtime" pull request, so a new Python
 version moves them together. The tag formats differ (`3.15-slim`, `3.15-bookworm` and plain `3.15`),
