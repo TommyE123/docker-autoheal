@@ -23,7 +23,7 @@ PLACEHOLDER_HTML = (
 # A browser opening an unknown /api/... URL sends ``Accept: text/html``, which the frontend
 # fallback would answer with index.html. Registered as a normal route so it wins, keeping
 # those URLs a plain 404 as they were before the frontend was served by ``FastAPI.frontend()``.
-@router.api_route("/api/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+@router.get("/api/{path:path}", include_in_schema=False)
 async def unknown_api_path(path: str) -> None:  # noqa: ARG001
     """Return 404 for any /api/ path that no API route matched."""
     raise HTTPException(status_code=404, detail="Not Found")

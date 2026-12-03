@@ -130,6 +130,12 @@ class TestBuiltFrontend:
 
         assert status == 405
 
+    async def test_head_on_a_get_only_api_route_is_405_not_404(self, ui_app):
+        # The /api/ 404 route is GET-only, so it must not shadow the method mismatch.
+        status, _, _ = await _request("HEAD", "/api/maintenance/status", target_app=ui_app)
+
+        assert status == 405
+
     @pytest.mark.parametrize("path", ["/docs", "/redoc"])
     async def test_legacy_docs_pages_are_ordinary_unknown_paths(self, ui_app, path):
         # No redirect and no docs: they get what any other unknown non-API path gets.
