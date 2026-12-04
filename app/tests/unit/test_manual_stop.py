@@ -61,7 +61,7 @@ class RunContainer(FakeContainer):
         self, container_id: str = ID, run: str | None = "run-1", *, running: bool | None = None
     ) -> None:
         super().__init__("web", container_id)
-        self.attrs = {"State": {"StartedAt": run}}
+        self.attrs: dict[str, dict[str, Any]] = {"State": {"StartedAt": run}}
         if running is not None:
             self.attrs["State"]["Running"] = running
 
