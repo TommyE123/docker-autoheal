@@ -57,21 +57,33 @@ def exited_container(
 class RunContainer(FakeContainer):
     """A container whose inspect reports ``StartedAt``, for ``RestartTracker.begin``."""
 
-    def __init__(self, container_id: str = ID, run: str | None = "run-1") -> None:
+    def __init__(
+        self, container_id: str = ID, run: str | None = "run-1", *, running: bool | None = None
+    ) -> None:
         super().__init__("web", container_id)
         self.attrs = {"State": {"StartedAt": run}}
+        if running is not None:
+            self.attrs["State"]["Running"] = running
 
     def reload(self) -> None:
         pass
 
 
-def run_container(container_id: str = ID, run: str | None = "run-1") -> Any:
-    return RunContainer(container_id, run)
+def run_container(
+    container_id: str = ID, run: str | None = "run-1", *, running: bool | None = None
+) -> Any:
+    return RunContainer(container_id, run, running=running)
 
 
-def keep_record(docker_client, container_id: str = ID, run: str | None = "run-1") -> None:
+def keep_record(
+    docker_client,
+    container_id: str = ID,
+    run: str | None = "run-1",
+    *,
+    running: bool | None = None,
+) -> None:
     """Leave a finished-but-unsettled restart record, as a failed restart does."""
-    container = run_container(container_id, run)
+    container = run_container(container_id, run, running=running)
     if run is None:
         container.reload = MagicMock(side_effect=docker.errors.APIError("down"))
     docker_client.restarts.begin(container)
@@ -362,6 +374,19 @@ class TestOwnRestartAttribution:
 
         assert docker_client.restart_calls == ["web"]
 
+    async def test_failed_restart_of_a_stopped_container_does_not_hide_the_user_stop(
+        self, engine, docker_client, no_backoff
+    ):
+        container = setup_container(docker_client, started_at="run-1")
+        await engine._handle_docker_event(stop_event())
+        # A restart of the exited container fails. It stopped nothing, so no stop of its own
+        # was made and the user's stop must still count.
+        keep_record(docker_client, run="run-1", running=False)
+
+        await engine._check_single_container(container)
+
+        assert docker_client.restart_calls == []
+
     async def test_replayed_start_does_not_clear_a_record(self, engine, docker_client, started):
         keep_record(docker_client)
 
@@ -461,11 +486,11 @@ class TestSkippedRestart:
         assert exc_info.value.status_code == 409
 
 
-def sdk_container(container_id: str = ID, run: str = "run-1") -> MagicMock:
+def sdk_container(container_id: str = ID, run: str = "run-1", *, running: bool = True) -> MagicMock:
     container = MagicMock()
     container.id = container_id
     container.name = "web"
-    container.attrs = {"State": {"StartedAt": run}}
+    container.attrs = {"State": {"StartedAt": run, "Running": running}}
     return container
 
 
@@ -503,6 +528,15 @@ class TestRestartGuard:
 
         assert wrapper.restart_record(ID) == (True, "run-7")
         wrapper.restart_container(sdk_container())  # not in flight, so a retry is allowed
+
+    @pytest.mark.parametrize("error", [docker.errors.APIError("500"), TimeoutError("slow")])
+    def test_failed_restart_of_a_stopped_container_keeps_no_record(self, wrapper, error):
+        container = sdk_container(running=False)
+        container.restart.side_effect = error
+
+        assert wrapper.restart_container(container) is False
+
+        assert wrapper.restart_record(ID) == (False, None)
 
     def test_unreadable_run_is_recorded_as_unknown(self, wrapper):
         container = sdk_container()

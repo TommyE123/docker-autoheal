@@ -105,6 +105,9 @@ class _RestartRecord:
     # equality only.
     run: str | None
     in_flight: bool
+    # Whether the container was running when the restart began. Only a restart of a running
+    # container stops it and so emits a ``stop`` of Autoheal's own. Assumed when it is unknown.
+    was_running: bool = True
 
 
 class RestartTracker:
@@ -139,16 +142,22 @@ class RestartTracker:
             record = self._records[container_id] = _RestartRecord(run=None, in_flight=True)
         try:
             container.reload()
-            record.run = container.attrs["State"]["StartedAt"]
+            state = container.attrs["State"]
+            record.run = state["StartedAt"]
+            record.was_running = state.get("Running", True)
         except Exception:
             logger.debug("Could not read the run of container %s before restart", container_id)
         return container_id
 
     def finish(self, container_id: str, *, keep: bool) -> None:
-        """End a restart; keep the record unless the container is restarted or definitely not there"""
+        """
+        End a restart; keep the record unless the container is restarted, definitely not there,
+        or was not running (so its restart stopped nothing and left no stop of Autoheal's own)
+        """
         with self._lock:
-            if keep and container_id in self._records:
-                self._records[container_id].in_flight = False
+            record = self._records.get(container_id)
+            if keep and record is not None and record.was_running:
+                record.in_flight = False
             else:
                 self._records.pop(container_id, None)
 
