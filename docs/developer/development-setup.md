@@ -131,9 +131,10 @@ they stop with the Dev Container and never appear on the host's daemon.
 The tasks that need shell globbing run under `bash`, so outside the Dev Container they
 need `bash` on `PATH` (Git Bash or WSL on Windows).
 
-**Autoheal: Run Megalinter Cupcake** runs the same pinned MegaLinter image CI uses. It
-mounts the current directory. Because the Dev Container has its own Docker daemon, the
-container path is the path that daemon sees.
+**Autoheal: Run Megalinter Cupcake** runs the same pinned MegaLinter image CI uses, with
+the same `.linter-rules/.mega-linter.yml` configuration. It mounts the current directory.
+Because the Dev Container has its own Docker daemon, the container path is the path that
+daemon sees.
 
 ### Ports
 
