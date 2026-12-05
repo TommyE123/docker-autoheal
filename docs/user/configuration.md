@@ -60,7 +60,7 @@ other form field return HTTP 400.
 | `cooldown_seconds`            | `60`         | Minimum time between restart attempts for the same container                                   |
 | `max_restarts`                | `3`          | Restarts allowed within the window below before quarantine                                     |
 | `max_restarts_window_seconds` | `600`        | Time window the restart threshold is measured over                                             |
-| `respect_manual_stop`         | `true`       | Don't restart a container that exited cleanly (exit code 0)                                    |
+| `respect_manual_stop`         | `true`       | Don't restart a container that exited with code 0 or was stopped through Docker's API          |
 | `backoff.enabled`             | `true`       | Apply exponential backoff between restart attempts                                             |
 | `backoff.initial_seconds`     | `10`         | Delay before the first backed-off restart                                                      |
 | `backoff.multiplier`          | `2.0`        | Multiplier applied to the delay after each restart                                             |

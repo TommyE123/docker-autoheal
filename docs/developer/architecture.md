@@ -76,10 +76,16 @@ database — all state is JSON files under `/data`.
    Docker calls, the persisted restart counts and quarantine, events, and notifications.
 
    In parallel, `AutoDiscovery.listen` (`app/monitor/auto_discovery.py`) subscribes to
-   Docker's container-start events (via a background thread feeding an asyncio queue) so
-   containers labelled `autoheal=true` are picked up the moment they start, without waiting
-   for the next polling cycle. The startup scan and the handling of each start event live in
-   the same class. The engine owns the listener task and starts and stops it.
+   Docker's container `start` and `stop` events (via a background thread feeding an asyncio
+   queue) so containers labelled `autoheal=true` are picked up the moment they start, without
+   waiting for the next polling cycle. The startup scan and the handling of each start event
+   live in the same class. The engine owns the listener task and starts and stops it, and
+   handles each event: `start` goes to `AutoDiscovery`, while `stop` only marks the container
+   as stopped through Docker's API. A mark is honoured (`respect_manual_stop`) when the
+   container is next found exited, unless the exit is that of Autoheal's own restart, which
+   `RestartTracker` (`app/docker_client/docker_client_wrapper.py`) identifies by the run's
+   `StartedAt`. The same tracker refuses a second concurrent restart of one container
+   (`RestartInProgressError`, `409` from the API). Marks are in memory.
 
 3. **REST API** (`app/api/api.py`, routes in `app/api/routes/`): a FastAPI app exposing
    `/api/*` endpoints for containers, configuration, health checks, maintenance mode,

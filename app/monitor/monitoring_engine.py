@@ -15,7 +15,7 @@ from app.config.config_manager import (
     PersistenceError,
     config_manager,
 )
-from app.docker_client.docker_client_wrapper import recovery_identifier
+from app.docker_client.docker_client_wrapper import RestartInProgressError, recovery_identifier
 from app.docker_client.identity import recovery_keys
 from app.monitor.auto_discovery import AutoDiscovery
 from app.monitor.health import HealthEvaluator
@@ -57,6 +57,14 @@ class DockerClient(Protocol):
     def get_container_info(self, container: Container, refresh: bool = ...) -> dict[str, Any]: ...
 
     def restart_container(self, container: Container, timeout: int = ...) -> bool: ...
+
+    def restart_record(self, container_id: str) -> tuple[bool, str | None]: ...
+
+    def settle_restart(
+        self, container_id: str, *, running: bool, started_at: str | None
+    ) -> None: ...
+
+    def forget_absent_restarts(self, listed_ids: set[str | None]) -> None: ...
 
     def check_http_health(
         self,
@@ -105,6 +113,9 @@ class MonitoringEngine:
             docker_client, uptime_kuma_monitor=uptime_kuma_monitor
         )
         self._auto_discovery = AutoDiscovery(docker_client, self._container_identifiers)
+        # Containers a Docker ``stop`` event was seen for since their last ``start``. Only the
+        # event loop and the monitor loop touch it, both on the event loop thread.
+        self._stop_marks: set[str] = set()
         # Containers selected for monitoring so far this cycle, or None once maintenance
         # mode has skipped a check, since the cycle then says nothing about the count
         self._cycle_monitored: int | None = 0
@@ -309,6 +320,10 @@ class MonitoringEngine:
                     logger.error("Failed to reconnect to Docker")
                     return
 
+            # A stop mark made while Docker is listing belongs to a container the listing may not
+            # show, so only the marks that existed before the call can be pruned afterwards
+            marks_before_listing = set(self._stop_marks)
+
             # Get ALL containers (including stopped) to detect failures
             containers = await asyncio.to_thread(
                 self.docker_client.list_containers, all_containers=True
@@ -321,6 +336,8 @@ class MonitoringEngine:
                 listed_ids = {container.id for container in containers}
                 self._recovery.forget_absent(listed_ids)
                 self._health_evaluator.forget_absent(listed_ids)
+                self._stop_marks.difference_update(marks_before_listing - listed_ids)
+                self.docker_client.forget_absent_restarts(listed_ids)
 
             self._cycle_monitored = 0
             self._cycle_monitored_ids = set()
@@ -353,6 +370,9 @@ class MonitoringEngine:
 
         config = config_manager.get_config()
 
+        # A stop event handled while Docker inspects the container is newer than the inspection
+        marked_before_inspect = container.id in self._stop_marks
+
         # Get container info
         info = await asyncio.to_thread(self.docker_client.get_container_info, container)
         if not info:
@@ -363,6 +383,7 @@ class MonitoringEngine:
                 self._cycle_monitored_ids.add(container.id)
             return
         self._cycle_inspected += 1
+        stop_requested = self._settle_stop_state(info, marked_before_inspect=marked_before_inspect)
         container_id = info.get("full_id")
         container_name = info.get("name")
 
@@ -403,7 +424,9 @@ class MonitoringEngine:
             return
 
         # Check if container needs healing
-        needs_restart, reason = await self._evaluate_container_health(container, info)
+        needs_restart, reason = await self._evaluate_container_health(
+            container, info, stop_requested=stop_requested
+        )
 
         if needs_restart:
             self._recovery.note_unhealthy(recovery_id)
@@ -412,6 +435,44 @@ class MonitoringEngine:
 
         running = info.get("state", {}).get("Status", "").lower() == "running"
         self._recovery.note_healthy(recovery_id, container_id, running, config.restart)
+
+    def _settle_stop_state(self, info: dict, *, marked_before_inspect: bool = True) -> bool:
+        """
+        Settle the stop mark and Autoheal's restart record against what Docker shows now, and
+        say whether a user stopped this exited container.
+
+        The mark is honoured only if the run that exited is not the run of Autoheal's own
+        restart: that restart emits its own ``stop``. A record of unknown run, or a missing
+        StartedAt, is not honoured, which is the behaviour without stop events.
+
+        A running container clears its mark (a missed ``start`` event), but only a mark that
+        existed before the inspection began: one made during it is newer than the snapshot.
+
+        Args:
+            info: Container information dict
+            marked_before_inspect: Whether the container was marked before it was inspected
+
+        Returns:
+            True if the container exited after a user's stop
+        """
+        container_id = info.get("full_id")
+        status = info.get("state", {}).get("Status", "").lower()
+        started_at = info.get("started_at")
+        if not container_id:
+            return False
+        if status == "running":
+            if marked_before_inspect:
+                self._stop_marks.discard(container_id)
+            self.docker_client.settle_restart(container_id, running=True, started_at=started_at)
+            return False
+        if status not in ("exited", "stopped", "dead"):
+            return False
+        stop_requested = False
+        if container_id in self._stop_marks and started_at is not None:
+            known, run = self.docker_client.restart_record(container_id)
+            stop_requested = not known or (run is not None and run != started_at)
+        self.docker_client.settle_restart(container_id, running=False, started_at=started_at)
+        return stop_requested
 
     async def _check_quarantined_container(
         self, container: Container, info: dict, quarantine_keys: list[str], recovery_id: str
@@ -473,18 +534,19 @@ class MonitoringEngine:
         return should_monitor(config_manager.get_config(), info, self.get_stable_identifier(info))
 
     async def _evaluate_container_health(
-        self, container: Container, info: dict
+        self, container: Container, info: dict, *, stop_requested: bool = False
     ) -> tuple[bool, str]:
         """
         Evaluate if container needs restart based on health checks
         Args:
             container: Container object
             info: Container information dict
+            stop_requested: Whether a user stopped the exited container (see ``_settle_stop_state``)
         Returns:
             Tuple of (needs_restart: bool, reason: str)
         """
         return await self._health_evaluator.evaluate(
-            container, info, self.get_stable_identifier(info)
+            container, info, self.get_stable_identifier(info), stop_requested=stop_requested
         )
 
     async def _auto_unquarantine_container(
@@ -635,14 +697,21 @@ class MonitoringEngine:
 
             return
 
-        # Apply backoff if enabled (using recovery_id)
+        # Apply backoff if enabled (using recovery_id). A restart that is skipped below must
+        # leave the delay as it was.
+        backoff_before = self._recovery.backoff_delays.get(recovery_id)
         if config.restart.backoff.enabled and not self._recovery.restart_wait_elapsed(
             recovery_id, container_id, container_name, config.restart
         ):
             return
 
         # The restart goes ahead now, so no wait is pending (backoff may also have been
-        # disabled while one was)
+        # disabled while one was). A restart that is skipped below gets the wait back.
+        wait_before = (
+            self._recovery.next_allowed_restart.get(recovery_id),
+            self._recovery.restart_wait_owner.get(recovery_id),
+            self._recovery.restart_wait_seen.get(recovery_id),
+        )
         self._recovery.clear_restart_wait(recovery_id)
 
         # Perform restart
@@ -652,7 +721,24 @@ class MonitoringEngine:
             recovery_id,
             reason,
         )
-        success = await asyncio.to_thread(self.docker_client.restart_container, container)
+        try:
+            success = await asyncio.to_thread(self.docker_client.restart_container, container)
+        except RestartInProgressError:
+            logger.info(
+                "Not restarting container %s (recovery_id: %s): a restart is already in progress",
+                container_name,
+                recovery_id,
+            )
+            if backoff_before is None:
+                self._recovery.backoff_delays.pop(recovery_id, None)
+            else:
+                self._recovery.backoff_delays[recovery_id] = backoff_before
+            next_allowed, owner, seen = wait_before
+            if next_allowed is not None and seen is not None:
+                self._recovery.next_allowed_restart[recovery_id] = next_allowed
+                self._recovery.restart_wait_owner[recovery_id] = owner
+                self._recovery.restart_wait_seen[recovery_id] = seen
+            return
         # Counted before the bookkeeping below, so a failure there cannot hide a real restart
         if success:
             container_restarts.labels(container_name=container_name).inc()
@@ -769,9 +855,31 @@ class MonitoringEngine:
         }
 
     async def _event_listener_loop(self, since: int | None = None) -> None:
-        """Listen for Docker container start events (see ``AutoDiscovery.listen``)"""
+        """Listen for Docker container start and stop events (see ``AutoDiscovery.listen``)"""
         await self._auto_discovery.listen(
             since,
             is_running=lambda: self.is_running,
-            handle_event=self._auto_discovery.process_start_event,
+            handle_event=self._handle_docker_event,
+            events=("start", "stop"),
         )
+
+    async def _handle_docker_event(self, event: dict) -> None:
+        """
+        Mark a stopped container, or clear its mark and auto-monitor a started one.
+
+        ``stop`` is emitted only for a stop through Docker's API, not for ``docker kill`` or a
+        crash. A ``stop`` never reaches the auto-monitor label check. An error is logged by
+        the listener, like any other event's.
+
+        Args:
+            event: Docker event dictionary
+        """
+        action = event.get("Action")
+        container_id = event.get("Actor", {}).get("ID")
+        if not isinstance(action, str) or not isinstance(container_id, str) or not container_id:
+            return
+        if action == "stop":
+            self._stop_marks.add(container_id)
+        elif action == "start":
+            self._stop_marks.discard(container_id)
+            await self._auto_discovery.process_start_event(event)
