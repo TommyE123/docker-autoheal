@@ -21,11 +21,14 @@ permissions: {}
 jobs:
   guard:
     name: Check review eligibility
-    # Humans only; ready (non-draft) pull requests; or an exact "/review" comment on a
-    # pull request from a trusted contributor. Nothing here touches the OpenRouter key.
+    # Humans only; ready (non-draft) pull requests, except release-please's, which it opens
+    # with a personal token so the sender is a User; or an exact "/review" comment on a pull
+    # request from a trusted contributor. Nothing here touches the OpenRouter key.
     if: >-
       github.event.sender.type != 'Bot' && (
-        (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+        (github.event_name == 'pull_request' &&
+          !github.event.pull_request.draft &&
+          !startsWith(github.event.pull_request.head.ref, 'release-please--')) ||
         (github.event_name == 'issue_comment' &&
           github.event.issue.pull_request &&
           github.event.comment.body == '/review' &&
