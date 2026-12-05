@@ -1,0 +1,87 @@
+name: PR-Agent Review
+
+# Advisory AI review with PR-Agent and OpenRouter's free models (issue #384).
+# PR-Agent reads .pr_agent.toml and REVIEW.md from the default branch, so a pull request
+# cannot change its own review settings or instructions. Comment events also run this
+# workflow from the default branch; pull_request events run the PR's copy, which only
+# same-repository branches (contributors with write access) reach with the secret.
+on: # yamllint disable-line rule:truthy
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - ready_for_review
+      - synchronize
+  issue_comment: # zizmor: ignore[dangerous-triggers] - the guard job allows only an exact /review from a trusted contributor on a same-repository PR.
+    types:
+      - created
+
+permissions: {}
+
+jobs:
+  guard:
+    name: Check review eligibility
+    # Humans only; ready (non-draft) pull requests; or an exact "/review" comment on a
+    # pull request from a trusted contributor. Nothing here touches the OpenRouter key.
+    if: >-
+      github.event.sender.type != 'Bot' && (
+        (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+        (github.event_name == 'issue_comment' &&
+          github.event.issue.pull_request &&
+          github.event.comment.body == '/review' &&
+          contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: ${{ github.workflow }}-guard-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
+    permissions:
+      pull-requests: read # Read the pull request's head repository and state
+    outputs:
+      same-repo: ${{ steps.check.outputs.same-repo }}
+    steps:
+      - name: Check the pull request comes from this repository
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          pr_info="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" \
+            --jq '[(.head.repo.full_name // ""), .state] | @tsv')"
+          IFS=$'\t' read -r head_repo pr_state <<< "${pr_info}"
+          if [[ "${head_repo}" == "${GITHUB_REPOSITORY}" && "${pr_state}" == "open" ]]; then
+            echo "same-repo=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::notice::Skipping PR-Agent: the pull request is from a fork or is not open."
+            echo "same-repo=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+  review:
+    name: PR-Agent review
+    needs: guard
+    if: needs.guard.outputs.same-repo == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The OpenRouter key is an environment secret, so only this job can read it, and only
+    # after the guard job has passed. deployment: false keeps runs off the PR timeline.
+    environment:
+      name: pr-agent
+      deployment: false
+    permissions:
+      contents: read # Read .pr_agent.toml, REVIEW.md and the diff
+      issues: write # Post review comments on the pull request conversation
+      pull-requests: write # Post the review and its inline comments
+    # Set on the job, not the workflow, so an unrelated comment cannot cancel a running review.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
+    steps:
+      # The v0.51.0 action (e34269a5faca6de7c5ef29b0a8eee417ee3019d0) only wraps the rolling
+      # pragent/pr-agent:github_action image, so the image is pinned by digest instead,
+      # as PR-Agent's SECURITY.md recommends.
+      - name: Run PR-Agent
+        uses: docker://pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd # 0.51.0-github_action
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENROUTER__KEY: ${{ secrets.OPENROUTER_API_KEY }}
