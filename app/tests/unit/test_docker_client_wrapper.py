@@ -127,7 +127,10 @@ class TestDaemonAddress:
     LOGGER = "app.docker_client.docker_client_wrapper"
 
     @pytest.fixture(autouse=True)
-    def _no_daemon(self):
+    def _no_daemon(self, monkeypatch):
+        # Inherited TLS settings would make the SDK pick HTTPS and load certificates.
+        monkeypatch.delenv("DOCKER_TLS_VERIFY", raising=False)
+        monkeypatch.delenv("DOCKER_CERT_PATH", raising=False)
         with (
             patch("docker.api.client.APIClient._retrieve_server_version", return_value="1.45"),
             patch.object(docker.DockerClient, "ping", return_value=True),
@@ -180,9 +183,58 @@ class TestDaemonAddress:
         assert wrapper._client.api.base_url == "http://second-proxy:2375"
         assert wrapper.base_url == "tcp://second-proxy:2375"
 
-    def test_reconnect_does_not_leak_credentials_from_a_changed_docker_host(
-        self, monkeypatch, caplog
-    ):
+    def test_padded_docker_host_is_trimmed_like_the_sdk_does(self, monkeypatch):
+        monkeypatch.setenv("DOCKER_HOST", "  tcp://socket-proxy:2375 ")
+
+        wrapper = DockerClientWrapper()
+
+        assert wrapper.base_url == "tcp://socket-proxy:2375"
+        assert wrapper._client is not None
+        assert wrapper._client.api.base_url == "http://socket-proxy:2375"
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "tcp://user:s3cret@socket-proxy:2375",
+            " tcp://user:s3cret@socket-proxy:2375 ",
+            "ssh://user:s3cret@socket-proxy",
+            "user:s3cret@socket-proxy:2375",
+            "tcp://socket-proxy:2375/?token=s3cret",
+            "tcp://user:s3cret@[bad:2375",
+        ],
+    )
+    def test_invalid_docker_host_is_refused_without_repeating_it(self, monkeypatch, caplog, value):
+        monkeypatch.setenv("DOCKER_HOST", value)
+        caplog.set_level(logging.INFO, logger=self.LOGGER)
+
+        with (
+            patch(self.SDK_CLIENT) as sdk_client_cls,
+            pytest.raises(docker.errors.DockerException, match="URL is not valid") as excinfo,
+        ):
+            DockerClientWrapper()
+
+        sdk_client_cls.from_env.assert_not_called()
+        for text in (str(excinfo.value), caplog.text):
+            assert "s3cret" not in text
+            assert "socket-proxy" not in text
+        # No original exception is chained or shown, so a traceback cannot carry the URL either.
+        assert excinfo.value.__cause__ is None
+        assert excinfo.value.__context__ is None or excinfo.value.__suppress_context__
+        assert "Failed to connect to Docker daemon" in caplog.text
+
+    def test_explicit_base_url_is_validated_too(self, caplog):
+        caplog.set_level(logging.INFO, logger=self.LOGGER)
+
+        with (
+            patch(self.SDK_CLIENT) as sdk_client_cls,
+            pytest.raises(docker.errors.DockerException, match="URL is not valid"),
+        ):
+            DockerClientWrapper(base_url="tcp://user:s3cret@socket-proxy:2375")
+
+        sdk_client_cls.assert_not_called()
+        assert "s3cret" not in caplog.text
+
+    def test_reconnect_refuses_a_docker_host_that_became_invalid(self, monkeypatch, caplog):
         monkeypatch.setenv("DOCKER_HOST", "tcp://socket-proxy:2375")
         wrapper = DockerClientWrapper()
         monkeypatch.setenv("DOCKER_HOST", "tcp://user:s3cret@second-proxy:2375")
@@ -190,43 +242,25 @@ class TestDaemonAddress:
 
         assert wrapper.reconnect() is False
 
-        assert "Failed to connect to Docker daemon" in caplog.text
-        assert "second-proxy:2375" in caplog.text
+        assert "URL is not valid" in caplog.text
         assert "s3cret" not in caplog.text
 
-    def test_credentials_in_the_daemon_url_are_masked_in_the_log(self, monkeypatch, caplog):
-        monkeypatch.setenv("DOCKER_HOST", "tcp://user:s3cret@socket-proxy:2375")
+    def test_empty_password_is_accepted_as_the_sdk_accepts_it(self, monkeypatch):
+        monkeypatch.setenv("DOCKER_HOST", "tcp://user:@socket-proxy:2375")
+
+        wrapper = DockerClientWrapper()
+
+        assert wrapper._client is not None
+
+    def test_user_name_without_a_password_is_masked_in_the_log(self, monkeypatch, caplog):
+        monkeypatch.setenv("DOCKER_HOST", "ssh://deploy@docker-host")
         caplog.set_level(logging.INFO, logger=self.LOGGER)
 
         with patch(self.SDK_CLIENT):
             DockerClientWrapper()
 
-        assert "Connected to Docker daemon at tcp://***@socket-proxy:2375" in caplog.text
-        assert "s3cret" not in caplog.text
-
-    def test_unparseable_daemon_url_is_not_logged(self, monkeypatch, caplog):
-        monkeypatch.setenv("DOCKER_HOST", "tcp://[bad:2375")
-        caplog.set_level(logging.INFO, logger=self.LOGGER)
-
-        with patch(self.SDK_CLIENT):
-            DockerClientWrapper()
-
-        assert "<unparseable daemon url>" in caplog.text
-        assert "bad:2375" not in caplog.text
-
-    def test_sdk_rejection_of_a_url_with_credentials_does_not_leak_them(self, monkeypatch, caplog):
-        # docker-py 7.2.0 rejects this URL and puts all of it in the exception message.
-        monkeypatch.setenv("DOCKER_HOST", "tcp://user:s3cret@socket-proxy:2375")
-        caplog.set_level(logging.INFO, logger=self.LOGGER)
-
-        with pytest.raises(docker.errors.DockerException) as excinfo:
-            DockerClientWrapper()
-
-        assert "socket-proxy:2375" in str(excinfo.value)
-        assert "s3cret" not in str(excinfo.value)
-        assert "s3cret" not in caplog.text
-        assert excinfo.value.__cause__ is None
-        assert excinfo.value.__suppress_context__ is True
+        assert "Connected to Docker daemon at ssh://***@docker-host" in caplog.text
+        assert "deploy" not in caplog.text
 
     def test_connection_errors_without_credentials_are_reraised_unchanged(self, monkeypatch):
         monkeypatch.setenv("DOCKER_HOST", "tcp://socket-proxy:2375")
