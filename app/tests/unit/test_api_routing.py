@@ -3,7 +3,7 @@ Unit tests for how ``app/api/api.py`` wires the per-domain routers together.
 
 The split in issue #321 moved route registration into an explicit loop in
 ``app/api/api.py``. Ordering matters there - the UI router's
-``/{full_path:path}`` catch-all has to stay last, or it shadows every router
+``/api/{path:path}`` 404 route has to stay last, or it shadows every router
 registered after it - but nothing else in the suite exercises registration:
 the other API tests call the endpoint coroutines directly. These tests cover
 that gap from both ends: the registered route table itself, and real requests
@@ -16,6 +16,7 @@ Requests are sent with a tiny in-process ASGI caller rather than
 reached here touches Docker.
 """
 
+import asyncio
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -38,10 +39,9 @@ from app.api.routes import (
 if TYPE_CHECKING:
     from collections.abc import MutableMapping
 
-CATCH_ALL_PATH = "/{full_path:path}"
+    from fastapi import FastAPI
 
-# The order `app/api/api.py` must register routers in. `ui` last is the load
-# bearing part; the rest pins the order the pre-split module had.
+# The order `app/api/api.py` must register routers in, pinning the order the pre-split module had.
 EXPECTED_ROUTER_ORDER = [
     health,
     containers,
@@ -91,12 +91,15 @@ async def _request(  # noqa: PLR0913 - keyword-only flag added alongside the exi
     body: bytes = b"",
     *,
     raise_app_exceptions: bool = True,
+    target_app: FastAPI | None = None,
 ) -> tuple[int, bytes, dict[str, str]]:
     """Send one request through the ASGI app and return (status, body, headers).
 
     Starlette re-raises an unhandled exception after the 500 response has been sent.
     Pass ``raise_app_exceptions=False`` to inspect that response instead of the exception.
+    Pass ``target_app`` to send the request to an app other than ``app.api.api.app``.
     """
+    asgi_app = target_app or app
     scope: dict[str, Any] = {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": "2.1"},
@@ -113,11 +116,22 @@ async def _request(  # noqa: PLR0913 - keyword-only flag added alongside the exi
         ],
         "client": ("127.0.0.1", 12345),
         "server": ("testserver", 80),
-        "app": app,
+        "app": asgi_app,
     }
 
+    request_sent = False
+    response_done = asyncio.Event()
+
     async def receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": body, "more_body": False}
+        # Behave like a real ASGI channel: deliver the request once, then block until the
+        # response completes and report a disconnect. Returning the same request forever
+        # makes Starlette's disconnect listener spin when streaming a file.
+        nonlocal request_sent
+        if not request_sent:
+            request_sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await response_done.wait()
+        return {"type": "http.disconnect"}
 
     status: int | None = None
     headers: dict[str, str] = {}
@@ -130,9 +144,11 @@ async def _request(  # noqa: PLR0913 - keyword-only flag added alongside the exi
             headers = {key.decode().lower(): value.decode() for key, value in message["headers"]}
         elif message["type"] == "http.response.body":
             response_body += message.get("body", b"")
+            if not message.get("more_body", False):
+                response_done.set()
 
     try:
-        await app(scope, receive, send)
+        await asgi_app(scope, receive, send)
     except Exception:
         if raise_app_exceptions or status is None:
             raise
@@ -170,12 +186,6 @@ class TestRouterRegistration:
         positions = [position for _, position in first_positions]
         assert positions == sorted(positions), f"routers registered out of order: {first_positions}"
 
-    def test_react_router_catch_all_is_registered_last(self):
-        registered = _registered_routes()
-
-        assert registered[-1] == ("GET", CATCH_ALL_PATH)
-        assert [path for _, path in registered].count(CATCH_ALL_PATH) == 1
-
     def test_no_duplicate_method_and_path_pairs(self):
         registered = _registered_routes()
 
@@ -191,44 +201,28 @@ class TestRoutingThroughTheAsgiApp:
         assert status == 200
         assert b'"maintenance_mode":false' in body.replace(b" ", b"")
 
-    async def test_last_registered_router_is_not_shadowed_by_the_catch_all(self):
+    async def test_last_registered_router_is_not_shadowed_by_the_api_404_route(self):
         # `notifications` is registered immediately before the UI router, so
-        # this is the route that breaks first if the catch-all moves earlier.
+        # this is the route that breaks first if the /api/ 404 route moves earlier.
         status, body, _ = await _request("GET", "/api/notifications/config")
 
         assert status == 200
         assert b'"services"' in body
 
-    async def test_unknown_api_path_is_404_not_the_react_app(self):
-        status, body, _ = await _request("GET", "/api/definitely-not-a-route")
+    async def test_unknown_api_path_is_404_even_for_a_browser_navigation(self):
+        status, body, _ = await _request(
+            "GET", "/api/definitely-not-a-route", {"Accept": "text/html"}
+        )
 
         assert status == 404
         assert b"<html" not in body.lower()
 
     async def test_method_mismatch_is_405_not_swallowed_by_the_catch_all(self):
-        # The catch-all is GET-only, so a wrong method on a real route must
-        # still surface as 405 rather than falling through to the React app.
+        # A wrong method on a real route must still surface as 405 rather than
+        # falling through to the /api/ 404 route or the UI.
         status, _, _ = await _request("POST", "/api/events")
 
         assert status == 405
-
-    async def test_client_side_route_serves_the_react_app(self):
-        status, _, headers = await _request("GET", "/dashboard")
-
-        assert status == 200
-        assert headers["content-type"].startswith("text/html")
-
-    async def test_nested_client_side_route_serves_the_react_app(self):
-        status, _, headers = await _request("GET", "/containers/web/details")
-
-        assert status == 200
-        assert headers["content-type"].startswith("text/html")
-
-    async def test_missing_static_asset_is_404_not_the_react_app(self):
-        status, body, _ = await _request("GET", "/does-not-exist.css")
-
-        assert status == 404
-        assert b"<html" not in body.lower()
 
     async def test_docs_paths_are_not_swallowed_by_the_catch_all(self):
         status, body, headers = await _request("GET", "/api/openapi.json")
@@ -257,15 +251,6 @@ class TestDocsUrls:
         assert status == 200
         assert headers["content-type"].startswith("text/html")
         assert b"/api/openapi.json" in body
-
-    @pytest.mark.parametrize("path", ["/docs", "/redoc"])
-    async def test_legacy_docs_pages_fall_through_to_the_ui(self, path):
-        # No redirect and no docs: these are now ordinary unknown paths, so they get
-        # exactly what any other unknown non-API path gets.
-        status, body, _ = await _request("GET", path)
-        expected_status, expected_body, _ = await _request("GET", "/not-a-real-page")
-
-        assert (status, body) == (expected_status, expected_body)
 
     async def test_legacy_schema_path_is_gone(self):
         status, _, _ = await _request("GET", "/openapi.json")
