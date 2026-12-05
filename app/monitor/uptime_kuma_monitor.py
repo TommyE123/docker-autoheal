@@ -71,7 +71,7 @@ class UptimeKumaMonitor:
                 logger.info(
                     "Uptime-Kuma monitoring will remain disabled until connection is successful"
                 )
-                await self._close_client()
+                await self._release_session()
                 return
 
             logger.info("Uptime-Kuma connection successful")
@@ -83,7 +83,7 @@ class UptimeKumaMonitor:
             self._running = True
             self._task = asyncio.create_task(self._monitoring_loop(), name="uptime-kuma-loop")
         except Exception as e:
-            await self._close_client()
+            await self._release_session()
             logger.warning("Failed to start Uptime-Kuma monitor: %s", e)
             logger.info(
                 "Uptime-Kuma integration is optional - the service will continue without it"
@@ -110,6 +110,20 @@ class UptimeKumaMonitor:
         self._container_status_mapping_cache.clear()
 
         logger.info("Uptime-Kuma monitoring stopped")
+
+    async def _release_session(self) -> None:
+        """Close the client's HTTP session but keep the client.
+
+        Used when startup fails. The health evaluator can still ask this monitor for a
+        restart decision, so the client must survive: its session is recreated on the
+        next request, which lets the integration recover once Uptime-Kuma is reachable.
+        """
+        if self.client is None:
+            return
+        try:
+            await self.client.close()
+        except Exception as e:
+            logger.warning("Error closing Uptime-Kuma client: %s", e)
 
     async def _close_client(self) -> None:
         """Close the client's shared HTTP session, tolerating a failing close."""
