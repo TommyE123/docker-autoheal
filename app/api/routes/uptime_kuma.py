@@ -33,21 +33,21 @@ async def test_uptime_kuma_connection(config_data: dict):
     from app.uptime_kuma.uptime_kuma_client import UptimeKumaClient
 
     try:
-        client = UptimeKumaClient(
+        async with UptimeKumaClient(
             _stripped(config_data.get("server_url")) or "",
             _stripped(config_data.get("api_token")) or "",  # password (API key or user password)
             _stripped(config_data.get("username", "")),  # username (optional, empty for API key)
-        )
-        success = await client.connect()
+        ) as client:
+            success = await client.connect()
 
-        if success:
-            # Fetch monitors to validate full access
-            monitors = await client.get_all_monitors() or []
-            return {
-                "success": True,
-                "message": "Connection successful",
-                "monitor_count": len(monitors),
-            }
+            if success:
+                # Fetch monitors to validate full access
+                monitors = await client.get_all_monitors() or []
+                return {
+                    "success": True,
+                    "message": "Connection successful",
+                    "monitor_count": len(monitors),
+                }
     except Exception as e:
         logger.error("Uptime-Kuma connection test failed: %s", e)
         return {"success": False, "message": f"Connection error: {e!s}"}
@@ -94,12 +94,12 @@ async def enable_uptime_kuma_integration(docker_client: DockerClientDep, integra
     monitoring_engine = state.monitoring_engine
 
     # Fetch monitors
-    client = UptimeKumaClient(
+    async with UptimeKumaClient(
         server_url,
         api_token,  # password (API key or user password)
         username,  # username (optional, empty for API key)
-    )
-    monitors = await client.get_all_monitors() or []
+    ) as client:
+        monitors = await client.get_all_monitors() or []
 
     # Perform auto-mapping
     containers = await asyncio.to_thread(docker_client.list_containers, all_containers=False)
@@ -171,12 +171,12 @@ async def get_uptime_kuma_monitors():
     if not config.uptime_kuma.enabled:
         raise HTTPException(status_code=400, detail="Uptime-Kuma integration not enabled")
 
-    client = UptimeKumaClient(
+    async with UptimeKumaClient(
         config.uptime_kuma.server_url,
         config.uptime_kuma.api_token,  # password (API key or user password)
         config.uptime_kuma.username,  # username (optional, empty for API key)
-    )
-    monitors = await client.get_all_monitors() or []
+    ) as client:
+        monitors = await client.get_all_monitors() or []
     return {"monitors": monitors}
 
 
