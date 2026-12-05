@@ -41,6 +41,7 @@ from app.config.config_manager import (
 )
 from app.docker_client.docker_client_wrapper import (
     DockerClientWrapper,
+    RestartTracker,
     recovery_identifier,
 )
 from app.monitor.monitoring_engine import MonitoringEngine
@@ -193,6 +194,10 @@ class FakeDockerClient:
         self.list_containers_error: Exception | None = None
         self.events: Any = []
         self.events_since: list[Any] = []
+        self.events_filters: list[Any] = []
+        # Autoheal's own restarts; tests seed it with ``restarts.begin``/``finish``
+        self.restarts = RestartTracker()
+        self.restart_error: Exception | None = None
         self.health_results: dict[str, bool | None] = {}
         self.native_health: dict[str, str | None] = {}
         self.health_check_error: Exception | None = None
@@ -254,7 +259,18 @@ class FakeDockerClient:
 
     def restart_container(self, container: Any, timeout: int = 10) -> bool:
         self.restart_calls.append(container.name)
+        if self.restart_error is not None:
+            raise self.restart_error
         return self.restart_results.get(container.name, True)
+
+    def restart_record(self, container_id: str) -> tuple[bool, str | None]:
+        return self.restarts.snapshot(container_id)
+
+    def settle_restart(self, container_id: str, *, running: bool, started_at: str | None) -> None:
+        self.restarts.settle(container_id, running=running, started_at=started_at)
+
+    def forget_absent_restarts(self, listed_ids: set[str | None]) -> None:
+        self.restarts.forget_absent(listed_ids)
 
     def check_http_health(
         self, container: Any, endpoint: str, expected_status: int = 200, timeout: int = 5
@@ -280,6 +296,7 @@ class FakeDockerClient:
 
     def get_events(self, decode: bool = True, filters: Any = None, since: Any = None) -> Any:
         self.events_since.append(since)
+        self.events_filters.append(filters)
         if callable(self.events):
             return self.events()
         return self.events

@@ -152,7 +152,12 @@ class HealthEvaluator:
         self._skipped_checks: dict[str, str] = {}
 
     async def evaluate(
-        self, container: Container, info: dict, stable_id: str | None
+        self,
+        container: Container,
+        info: dict,
+        stable_id: str | None,
+        *,
+        stop_requested: bool = False,
     ) -> tuple[bool, str]:
         """
         Evaluate if container needs restart based on health checks
@@ -160,6 +165,7 @@ class HealthEvaluator:
             container: Container object
             info: Container information dict
             stable_id: The container's stable identifier
+            stop_requested: Whether Docker's ``stop`` event says a user stopped the exited container
         Returns:
             Tuple of (needs_restart: bool, reason: str)
         """
@@ -175,7 +181,9 @@ class HealthEvaluator:
             return False, "Container is starting"
 
         if status in ["exited", "stopped", "dead"]:
-            stopped_result = self._stopped_container_result(config, info, state)
+            stopped_result = self._stopped_container_result(
+                config, info, state, stop_requested=stop_requested
+            )
             if stopped_result is not None:
                 return stopped_result
 
@@ -196,7 +204,7 @@ class HealthEvaluator:
 
     @staticmethod
     def _stopped_container_result(
-        config: AutoHealConfig, info: dict, state: dict
+        config: AutoHealConfig, info: dict, state: dict, *, stop_requested: bool = False
     ) -> tuple[bool, str] | None:
         """
         Restart decision for an exited container, or None when exit codes alone decide nothing
@@ -204,6 +212,7 @@ class HealthEvaluator:
             config: Current configuration
             info: Container information dict
             state: The container's state from ``info``
+            stop_requested: Whether a user stopped the container through Docker's API
         Returns:
             Tuple of (needs_restart: bool, reason: str), or None
         """
@@ -216,6 +225,14 @@ class HealthEvaluator:
                 info.get("name"),
             )
             return False, "Manual stop (exit 0)"
+
+        # A stop through Docker's API exits non-zero (143, or 137 after the grace period)
+        if stop_requested and config.restart.respect_manual_stop:
+            logger.debug(
+                "Container %s was stopped through Docker, respecting manual stop",
+                info.get("name"),
+            )
+            return False, "Manual stop (stop requested)"
 
         # The remaining exit-code restarts apply only to these modes
         if config.restart.mode not in ["on-failure", "both"]:
