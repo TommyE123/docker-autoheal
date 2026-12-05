@@ -58,7 +58,7 @@ resources present.
 pytest app/tests/integration
 
 # Only the tests that need Docker but not a running service
-pytest app/tests/integration/test_container_recreation.py app/tests/integration/test_restart_count.py
+pytest app/tests/integration/test_container_recreation.py app/tests/integration/test_restart_count.py app/tests/integration/test_manual_stop.py
 
 # Only the tests that need a running service (start the dev stack first)
 pytest app/tests/integration/test_service_smoke.py app/tests/integration/test_auto_monitor.py
@@ -72,6 +72,7 @@ includes both suites.
 |----------------------------------------------------------------|--------------------------------|
 | Container-ID-vs-stable-ID tracking across real recreation      | `test_container_recreation.py` |
 | Native restart count after a policy-triggered restart          | `test_restart_count.py`        |
+| Manual stop (`stop` event), kill, crash and own restart        | `test_manual_stop.py`          |
 | Auto-discovery of containers with the service's monitor label  | `test_auto_monitor.py`         |
 | `/health`, `/api/status`, the React UI, and Prometheus metrics | `test_service_smoke.py`        |
 
