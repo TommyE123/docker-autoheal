@@ -58,7 +58,7 @@ jobs:
           fi
 
   review:
-    name: PR-Agent review
+    name: OpenRouter
     needs: guard
     if: needs.guard.outputs.same-repo == 'true'
     runs-on: ubuntu-latest
