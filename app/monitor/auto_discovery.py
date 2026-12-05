@@ -41,8 +41,10 @@ class _DockerEventReader:
         loop: asyncio.AbstractEventLoop,
         event_queue: asyncio.Queue[dict | None],
         since: int,
+        events: tuple[str, ...] = ("start",),
     ) -> None:
         self._docker_client = docker_client
+        self._events = events
         self._loop = loop
         self._queue = event_queue
         self._last_event_time = since
@@ -78,7 +80,7 @@ class _DockerEventReader:
         logger.debug("Starting Docker event listener thread...")
         events = self._docker_client.get_events(
             decode=True,
-            filters={"type": "container", "event": "start"},
+            filters={"type": "container", "event": list(self._events)},
             since=self._last_event_time,
         )
         if not events:
@@ -261,6 +263,7 @@ class AutoDiscovery:
         *,
         is_running: Callable[[], bool],
         handle_event: Callable[[dict], Awaitable[None]],
+        events: tuple[str, ...] = ("start",),
     ) -> None:
         """
         Listen for Docker events and auto-add containers with the configured monitoring label
@@ -276,7 +279,8 @@ class AutoDiscovery:
             since: Unix time to replay events from on the first connect. Defaults to now;
                 ``start()`` passes a time taken before the startup scan.
             is_running: Whether the engine is running; the loop ends once it is false
-            handle_event: Coroutine function that processes one start event
+            handle_event: Coroutine function that processes one event
+            events: Container event names to subscribe to; defaults to ``("start",)``
         """
         event_queue: asyncio.Queue[dict | None] = asyncio.Queue()
         reader = _DockerEventReader(
@@ -284,6 +288,7 @@ class AutoDiscovery:
             asyncio.get_running_loop(),
             event_queue,
             int(time.time()) if since is None else since,
+            events,
         )
         thread = threading.Thread(target=reader.run, daemon=True, name="docker-events")
         thread.start()

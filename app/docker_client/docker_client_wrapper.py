@@ -7,6 +7,7 @@ import logging
 import os
 import socket
 import threading
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -109,6 +110,113 @@ def recovery_identifier[S](stable_id: S, labels: dict) -> S | str:
     return stable_id
 
 
+class RestartInProgressError(Exception):
+    """A restart of this container is already running"""
+
+
+@dataclass
+class _RestartRecord:
+    # StartedAt of the run being restarted, or None when it could not be read. Compared for
+    # equality only.
+    run: str | None
+    in_flight: bool
+    # Whether the container was running when the restart began. Only a restart of a running
+    # container stops it and so emits a ``stop`` of Autoheal's own. Assumed when it is unknown.
+    was_running: bool = True
+
+
+class RestartTracker:
+    """
+    Autoheal's own restarts, per container, so the engine can tell its restart's stop from a
+    user's, and so one container is never restarted twice at once.
+
+    The lock covers dict operations only, never a Docker call.
+    """
+
+    def __init__(self) -> None:
+        self._records: dict[str, _RestartRecord] = {}
+        self._lock = threading.Lock()
+
+    def begin(self, container: Container) -> str | None:
+        """
+        Claim the container for a restart and note the run it is on.
+
+        Returns:
+            The container's ID, or None when it has none (nothing is tracked then)
+
+        Raises:
+            RestartInProgressError: A restart of this container is already running
+        """
+        container_id = container.id
+        if container_id is None:
+            return None
+        with self._lock:
+            previous = self._records.get(container_id)
+            if previous is not None and previous.in_flight:
+                raise RestartInProgressError(container_id)
+            record = self._records[container_id] = _RestartRecord(run=None, in_flight=True)
+        try:
+            container.reload()
+            state = container.attrs["State"]
+            record.run = state["StartedAt"]
+            # A retry of a run an earlier restart already stopped leaves that stop attributed
+            # to Autoheal, even though this attempt stops nothing
+            retry_of_stopped_run = (
+                previous is not None and previous.was_running and previous.run in (None, record.run)
+            )
+            record.was_running = state.get("Running", True) or retry_of_stopped_run
+        except Exception:
+            logger.debug("Could not read the run of container %s before restart", container_id)
+        return container_id
+
+    def finish(self, container_id: str, *, keep: bool) -> None:
+        """
+        End a restart; keep the record unless the container is restarted, definitely not there,
+        or was not running (so its restart stopped nothing and left no stop of Autoheal's own)
+        """
+        with self._lock:
+            record = self._records.get(container_id)
+            if keep and record is not None and record.was_running:
+                record.in_flight = False
+            else:
+                self._records.pop(container_id, None)
+
+    def snapshot(self, container_id: str) -> tuple[bool, str | None]:
+        """Whether there is a record for the container, and the run it was made on"""
+        with self._lock:
+            record = self._records.get(container_id)
+            return (record is not None, record.run if record else None)
+
+    def settle(self, container_id: str, *, running: bool, started_at: str | None) -> None:
+        """
+        Drop a finished restart's record once the container shows a different run or is running.
+
+        A record that is still in flight, or whose run is unknown, is never dropped on an exit.
+        """
+        with self._lock:
+            record = self._records.get(container_id)
+            if record is None or record.in_flight:
+                return
+            if running or (
+                record.run is not None and started_at is not None and started_at != record.run
+            ):
+                del self._records[container_id]
+
+    def forget_absent(self, listed_ids: set[str | None]) -> None:
+        """
+        Drop the finished records of containers Docker no longer lists.
+
+        Only call this with a non-empty listing: an empty one may be a failed call.
+        """
+        with self._lock:
+            for container_id in [
+                cid
+                for cid, record in self._records.items()
+                if cid not in listed_ids and not record.in_flight
+            ]:
+                del self._records[container_id]
+
+
 class DockerClientWrapper:
     """Wrapper around Docker SDK client with retry logic"""
 
@@ -126,6 +234,7 @@ class DockerClientWrapper:
         # Exec checks whose worker is still running, keyed by (container id, command).
         self._exec_in_flight: dict[tuple[str, tuple[str, ...]], threading.Thread] = {}
         self._exec_lock = threading.Lock()
+        self._restarts = RestartTracker()
         self._connect()
 
     def _connect(self) -> None:
@@ -336,7 +445,11 @@ class DockerClientWrapper:
             timeout: Timeout in seconds
         Returns:
             True if restart successful, False otherwise
+        Raises:
+            RestartInProgressError: A restart of this container is already running
         """
+        tracked_id = self._restarts.begin(container)
+        keep = True  # the daemon may have acted unless it said the container is not there
         try:
             logger.info(
                 "Restarting container %s (%s)",
@@ -345,10 +458,28 @@ class DockerClientWrapper:
             )
             container.restart(timeout=timeout)
         except Exception as e:
+            keep = not isinstance(e, (docker.errors.NotFound, docker.errors.NullResource))
             logger.error("Failed to restart container %s: %s", container.name, e)
             return False
         else:
+            keep = False
             return True
+        finally:
+            # In the worker thread, so the guard frees even if the awaiting caller was cancelled
+            if tracked_id is not None:
+                self._restarts.finish(tracked_id, keep=keep)
+
+    def restart_record(self, container_id: str) -> tuple[bool, str | None]:
+        """Whether Autoheal has an unsettled restart of the container, and the run it was on"""
+        return self._restarts.snapshot(container_id)
+
+    def settle_restart(self, container_id: str, *, running: bool, started_at: str | None) -> None:
+        """See ``RestartTracker.settle``"""
+        self._restarts.settle(container_id, running=running, started_at=started_at)
+
+    def forget_absent_restarts(self, listed_ids: set[str | None]) -> None:
+        """See ``RestartTracker.forget_absent``"""
+        self._restarts.forget_absent(listed_ids)
 
     def stop_container(self, container: Container, timeout: int = 10) -> bool:
         """

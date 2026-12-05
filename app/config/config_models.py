@@ -46,7 +46,8 @@ class RestartConfig(BaseModel):
     )
     backoff: BackoffConfig = Field(default_factory=BackoffConfig)
     respect_manual_stop: bool = Field(
-        default=True, description="Respect manual container stops (exit code 0)"
+        default=True,
+        description="Respect manual container stops (exit code 0, or a stop through Docker)",
     )
 
 
