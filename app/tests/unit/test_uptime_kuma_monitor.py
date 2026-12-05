@@ -138,10 +138,10 @@ class TestStart:
         async def _connect_a():
             # While A is connecting, another request stops and starts the monitor
             await monitor.stop()
-            monitor.client = client_b
+            monitor.client = cast("UptimeKumaClient", client_b)
             return False
 
-        client_a.connect = _connect_a  # type: ignore[method-assign]
+        client_a.connect = _connect_a
         monkeypatch.setattr(
             uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: client_a
         )
