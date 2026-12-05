@@ -81,7 +81,7 @@ jobs:
       # pragent/pr-agent:github_action image, so the image is pinned by digest instead,
       # as PR-Agent's SECURITY.md recommends.
       - name: Run PR-Agent
-        uses: docker://pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd # 0.51.0-github_action
+        uses: docker://pragent/pr-agent@sha256:efc0620032694a336ab3d66720fed59507f5098c0a403244e200b1d976538007 # 0.51.0-github_action
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENROUTER__KEY: ${{ secrets.OPENROUTER_API_KEY }}
