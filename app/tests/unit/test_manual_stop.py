@@ -387,6 +387,20 @@ class TestOwnRestartAttribution:
 
         assert docker_client.restart_calls == []
 
+    async def test_failed_retry_of_a_run_the_first_attempt_stopped_is_still_recovered(
+        self, engine, docker_client, update_config, no_backoff
+    ):
+        update_config(lambda config: setattr(config.restart, "cooldown_seconds", 0))
+        container = setup_container(docker_client, started_at="run-1")
+        await engine._handle_docker_event(stop_event())  # the first attempt's own stop
+        keep_record(docker_client, run="run-1")  # attempt 1 stopped it, then failed to start it
+        keep_record(docker_client, run="run-1", running=False)  # attempt 2 retried it and failed
+
+        await engine._check_single_container(container)
+
+        # The mark is still Autoheal's own, not a user's stop, so recovery carries on
+        assert docker_client.restart_calls == ["web"]
+
     async def test_replayed_start_does_not_clear_a_record(self, engine, docker_client, started):
         keep_record(docker_client)
 
@@ -419,22 +433,25 @@ class TestOwnRestartAttribution:
         assert docker_client.restart_record(OTHER_ID) == (False, None)
         assert gone.id == OTHER_ID
 
-    @pytest.mark.parametrize("flow", ["quarantined", "excluded", "maintenance"])
-    async def test_marked_container_stays_out_of_restarts(
+    @pytest.mark.parametrize("flow", ["none", "quarantined", "excluded", "maintenance"])
+    async def test_quarantine_exclusion_and_maintenance_stay_authoritative(
         self, engine, docker_client, update_config, no_backoff, flow
     ):
+        # The mark is ignored here, so only the gate under test can keep the container down.
+        # "none" is the control: with no gate, the same container is restarted.
+        update_config(lambda config: setattr(config.restart, "respect_manual_stop", False))
         container = setup_container(docker_client)
         await engine._handle_docker_event(stop_event())
         if flow == "quarantined":
             config_manager.quarantine_container("web")
         elif flow == "excluded":
             update_config(lambda config: config.containers.excluded.append("web"))
-        else:
+        elif flow == "maintenance":
             config_manager.enable_maintenance_mode()
 
         await engine._check_single_container(container)
 
-        assert docker_client.restart_calls == []
+        assert docker_client.restart_calls == (["web"] if flow == "none" else [])
 
 
 @pytest.mark.asyncio
@@ -461,6 +478,12 @@ class TestSkippedRestart:
         mock_notification_manager.send_event_notification.assert_not_awaited()
         assert container_restarts.labels(container_name="web")._value.get() == restarts
 
+        # The wait that was already due is back, so the next poll restarts at once instead of
+        # starting a second wait
+        docker_client.restart_error = None
+        await engine._handle_container_restart(container, info, "exited")
+        assert docker_client.restart_calls == ["web", "web"]
+
     async def test_skipped_first_attempt_leaves_no_backoff_entry(self, engine, docker_client):
         container, info = exited_container(exit_code=1)
         docker_client.add_container(container, info)
@@ -473,6 +496,18 @@ class TestSkippedRestart:
 
         assert docker_client.restart_calls == ["web"]
         assert "web" not in engine._recovery.backoff_delays
+
+    async def test_skipped_attempt_with_no_pending_wait_leaves_none(
+        self, engine, docker_client, no_backoff
+    ):
+        container, info = exited_container(exit_code=1)
+        docker_client.add_container(container, info)
+        docker_client.restart_error = RestartInProgressError(ID)
+
+        await engine._handle_container_restart(container, info, "exited")
+
+        assert docker_client.restart_calls == ["web"]
+        assert engine._recovery.next_allowed_restart == {}
 
     async def test_api_restart_in_progress_returns_409(self, monkeypatch, docker_client, engine):
         monkeypatch.setattr("app.api.state.docker_client", docker_client)
@@ -537,6 +572,17 @@ class TestRestartGuard:
         assert wrapper.restart_container(container) is False
 
         assert wrapper.restart_record(ID) == (False, None)
+
+    def test_failed_retry_of_a_run_an_earlier_restart_stopped_keeps_the_record(self, wrapper):
+        first = sdk_container()  # running: the restart stops it, then fails to start it
+        first.restart.side_effect = docker.errors.APIError("500")
+        wrapper.restart_container(first)
+        retry = sdk_container(running=False)  # the same run, now exited
+        retry.restart.side_effect = docker.errors.APIError("500")
+
+        assert wrapper.restart_container(retry) is False
+
+        assert wrapper.restart_record(ID) == (True, "run-1")
 
     def test_unreadable_run_is_recorded_as_unknown(self, wrapper):
         container = sdk_container()

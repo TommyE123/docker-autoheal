@@ -706,7 +706,12 @@ class MonitoringEngine:
             return
 
         # The restart goes ahead now, so no wait is pending (backoff may also have been
-        # disabled while one was)
+        # disabled while one was). A restart that is skipped below gets the wait back.
+        wait_before = (
+            self._recovery.next_allowed_restart.get(recovery_id),
+            self._recovery.restart_wait_owner.get(recovery_id),
+            self._recovery.restart_wait_seen.get(recovery_id),
+        )
         self._recovery.clear_restart_wait(recovery_id)
 
         # Perform restart
@@ -728,6 +733,11 @@ class MonitoringEngine:
                 self._recovery.backoff_delays.pop(recovery_id, None)
             else:
                 self._recovery.backoff_delays[recovery_id] = backoff_before
+            next_allowed, owner, seen = wait_before
+            if next_allowed is not None and seen is not None:
+                self._recovery.next_allowed_restart[recovery_id] = next_allowed
+                self._recovery.restart_wait_owner[recovery_id] = owner
+                self._recovery.restart_wait_seen[recovery_id] = seen
             return
         # Counted before the bookkeeping below, so a failure there cannot hide a real restart
         if success:

@@ -165,10 +165,14 @@ async def test_crash_exiting_143_is_restarted(engine, listener, restarted, monit
     assert container.id not in engine._stop_marks
     container.reload()
     assert container.attrs["State"]["ExitCode"] == 143
+    crashed_run = container.attrs["State"]["StartedAt"]
 
     await engine._check_single_container(container)
 
     assert restarted == [container.name]
+    # The restart took effect: the container is on a new run, not just asked to restart
+    container.reload()
+    assert container.attrs["State"]["StartedAt"] != crashed_run
     assert "stop" not in event_history(container, since)
 
 

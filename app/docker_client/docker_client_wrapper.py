@@ -136,15 +136,20 @@ class RestartTracker:
         if container_id is None:
             return None
         with self._lock:
-            record = self._records.get(container_id)
-            if record is not None and record.in_flight:
+            previous = self._records.get(container_id)
+            if previous is not None and previous.in_flight:
                 raise RestartInProgressError(container_id)
             record = self._records[container_id] = _RestartRecord(run=None, in_flight=True)
         try:
             container.reload()
             state = container.attrs["State"]
             record.run = state["StartedAt"]
-            record.was_running = state.get("Running", True)
+            # A retry of a run an earlier restart already stopped leaves that stop attributed
+            # to Autoheal, even though this attempt stops nothing
+            retry_of_stopped_run = (
+                previous is not None and previous.was_running and previous.run in (None, record.run)
+            )
+            record.was_running = state.get("Running", True) or retry_of_stopped_run
         except Exception:
             logger.debug("Could not read the run of container %s before restart", container_id)
         return container_id

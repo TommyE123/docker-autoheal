@@ -29,6 +29,8 @@ This is a change: a container that exits `143` after `docker stop` used to be re
 - With `restart.backoff.enabled` set to `false`, a container found exited before Docker
   Autoheal has processed its stop event can be restarted. The default backoff delays the
   first restart by one check, which looks again.
+- A stop that arrives while a custom health check is running is not seen until the next
+  check, so a container whose check fails in that window can be restarted once.
 - A stop is only misread if the container's next `start` event is lost or not yet processed
   and the container exits again first.
 
