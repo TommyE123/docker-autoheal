@@ -128,6 +128,30 @@ class TestStart:
 
         assert await monitor.should_restart_from_uptime_kuma("web") is True
 
+    async def test_failed_start_does_not_close_a_newer_startups_client(self, monkeypatch):
+        """An overlapping stop()/start() must not have its client closed by an older failure."""
+        _enable_uptime_kuma()
+        client_a = FakeUptimeKumaClient(connect_result=False)
+        client_b = FakeUptimeKumaClient(connect_result=True)
+        monitor = UptimeKumaMonitor()
+
+        async def _connect_a():
+            # While A is connecting, another request stops and starts the monitor
+            await monitor.stop()
+            monitor.client = client_b
+            return False
+
+        client_a.connect = _connect_a  # type: ignore[method-assign]
+        monkeypatch.setattr(
+            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: client_a
+        )
+
+        await monitor.start()
+
+        assert client_a.close_calls == 2  # closed by stop() and by its own failed start
+        assert client_b.close_calls == 0
+        assert monitor.client is client_b
+
     async def test_failed_connect_tolerates_error_closing_the_session(self, monkeypatch):
         _enable_uptime_kuma()
         fake_client = FakeUptimeKumaClient(connect_result=False)

@@ -42,6 +42,7 @@ class UptimeKumaMonitor:
 
     async def start(self) -> None:
         """Start Uptime-Kuma monitoring"""
+        client: UptimeKumaClient | None = None
         try:
             config = config_manager.get_config()
 
@@ -55,23 +56,24 @@ class UptimeKumaMonitor:
                 )
                 return
 
-            self.client = UptimeKumaClient(
+            client = UptimeKumaClient(
                 config.uptime_kuma.server_url,
                 config.uptime_kuma.api_token,  # password (API key or user password)
                 config.uptime_kuma.username,  # username (optional, empty for API key)
             )
+            self.client = client
 
             # Test connection
             logger.info(
                 "Testing connection to Uptime-Kuma at %s...",
                 config.uptime_kuma.server_url,
             )
-            if not await self.client.connect():
+            if not await client.connect():
                 logger.warning("Cannot connect to Uptime-Kuma at %s", config.uptime_kuma.server_url)
                 logger.info(
                     "Uptime-Kuma monitoring will remain disabled until connection is successful"
                 )
-                await self._release_session()
+                await self._release_session(client)
                 return
 
             logger.info("Uptime-Kuma connection successful")
@@ -83,7 +85,7 @@ class UptimeKumaMonitor:
             self._running = True
             self._task = asyncio.create_task(self._monitoring_loop(), name="uptime-kuma-loop")
         except Exception as e:
-            await self._release_session()
+            await self._release_session(client)
             logger.warning("Failed to start Uptime-Kuma monitor: %s", e)
             logger.info(
                 "Uptime-Kuma integration is optional - the service will continue without it"
@@ -111,17 +113,20 @@ class UptimeKumaMonitor:
 
         logger.info("Uptime-Kuma monitoring stopped")
 
-    async def _release_session(self) -> None:
-        """Close the client's HTTP session but keep the client.
+    async def _release_session(self, client: UptimeKumaClient | None) -> None:
+        """Close the given client's HTTP session but keep ``self.client`` in place.
+
+        Takes the client this startup created, so an overlapping stop()/start() that has
+        since installed another client is not closed by mistake.
 
         Used when startup fails. The health evaluator can still ask this monitor for a
         restart decision, so the client must survive: its session is recreated on the
         next request, which lets the integration recover once Uptime-Kuma is reachable.
         """
-        if self.client is None:
+        if client is None:
             return
         try:
-            await self.client.close()
+            await client.close()
         except Exception as e:
             logger.warning("Error closing Uptime-Kuma client: %s", e)
 
