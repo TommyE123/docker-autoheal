@@ -6,7 +6,8 @@
   probe; older engines use the 30-second interval.
 - Building from source needs BuildKit, the default in current Docker releases. The legacy builder
   (`DOCKER_BUILDKIT=0`) does not accept the Dockerfile's `RUN --mount`.
-- Access to `/var/run/docker.sock` (or your platform's equivalent)
+- Access to `/var/run/docker.sock` (or your platform's equivalent), or a daemon reachable through
+  `DOCKER_HOST` (see [Docker socket proxy](#docker-socket-proxy-or-remote-daemon))
 - Ports `3131` (web UI + API) and `9090` (Prometheus metrics) available on the host, or
   remapped to ports of your choosing
 
@@ -50,6 +51,35 @@ docker run -d \
 
 Images are also published to GitHub Container Registry as
 `ghcr.io/tommye123/docker-autoheal:latest`.
+
+## Docker socket proxy or remote daemon
+
+Mounting the socket gives Autoheal full control of the host's Docker daemon; `:ro` does not limit
+API calls. Autoheal reads the standard Docker client variables, so it can talk to a
+[socket proxy](https://github.com/Tecnativa/docker-socket-proxy) or a remote daemon instead:
+
+| Variable            | Purpose                                                                        |
+|---------------------|--------------------------------------------------------------------------------|
+| `DOCKER_HOST`       | Daemon address, for example `tcp://socket-proxy:2375`. Unset: the local socket |
+| `DOCKER_TLS_VERIFY` | Set to `1` to verify the daemon's TLS certificate                              |
+| `DOCKER_CERT_PATH`  | Directory with `ca.pem`, `cert.pem` and `key.pem`                              |
+
+A Docker CLI context is not read; only these variables are. A `DOCKER_HOST` the Docker SDK cannot
+read is refused at startup, for example one with a password, and the error never repeats the
+value. Use `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH` to secure the connection instead. A user name
+without a password, as in `ssh://user@host`, is masked in the startup log.
+
+A proxy must allow these API sections: container list and inspect, image inspect (`IMAGES` on
+Tecnativa's proxy), events, restart and stop (`POST`), exec create, start and inspect (for exec
+health checks), and ping and version. Check the flag names in your proxy's README.
+
+```yaml
+services:
+  autoheal:
+    image: tommye123/docker-autoheal:latest
+    environment:
+      DOCKER_HOST: tcp://socket-proxy:2375
+```
 
 ## Verify it's running
 
