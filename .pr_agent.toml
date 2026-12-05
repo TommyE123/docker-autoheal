@@ -11,6 +11,14 @@ output_run_details = true
 # Repository review guidance, read from the default branch only.
 repo_context_files = ["REVIEW.md"]
 repo_context_from_default_branch = true
+# Free models that reason can spend their whole output allowance before answering and
+# return nothing (finish_reason "length"). Retry once instead of failing at once: the retry
+# goes back through the free router, so it may reach a different model.
+retry_same_model_on_length = true
+
+[openrouter]
+# Ask reasoning models to think less, leaving room in the output allowance for the review.
+reasoning_effort = "low"
 
 [github_action_config]
 auto_review = true

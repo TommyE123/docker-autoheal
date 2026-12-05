@@ -21,11 +21,14 @@ permissions: {}
 jobs:
   guard:
     name: Check review eligibility
-    # Humans only; ready (non-draft) pull requests; or an exact "/review" comment on a
-    # pull request from a trusted contributor. Nothing here touches the OpenRouter key.
+    # Humans only; ready (non-draft) pull requests, except release-please's, which it opens
+    # with a personal token so the sender is a User; or an exact "/review" comment on a pull
+    # request from a trusted contributor. Nothing here touches the OpenRouter key.
     if: >-
       github.event.sender.type != 'Bot' && (
-        (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+        (github.event_name == 'pull_request' &&
+          !github.event.pull_request.draft &&
+          !startsWith(github.event.pull_request.head.ref, 'release-please--')) ||
         (github.event_name == 'issue_comment' &&
           github.event.issue.pull_request &&
           github.event.comment.body == '/review' &&
@@ -79,9 +82,10 @@ jobs:
     steps:
       # The v0.51.0 action (e34269a5faca6de7c5ef29b0a8eee417ee3019d0) only wraps the rolling
       # pragent/pr-agent:github_action image, so the image is pinned by digest instead,
-      # as PR-Agent's SECURITY.md recommends.
+      # as PR-Agent's SECURITY.md recommends. Keep the tag next to the digest: without it,
+      # Renovate treats the image as "latest", the CLI image, which can't run as an action.
       - name: Run PR-Agent
-        uses: docker://pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd # 0.51.0-github_action
+        uses: docker://pragent/pr-agent:0.51.0-github_action@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENROUTER__KEY: ${{ secrets.OPENROUTER_API_KEY }}
