@@ -1,6 +1,6 @@
 aiohttp==3.14.5
 docker==7.2.0
-fastapi==0.165.1
+fastapi==0.165.2
 httptools==0.9.0
 # FastAPI 0.165.x calls opentelemetry._logs.get_logger positionally, which 1.46.0 rejects.
 # Temporary cap, remove once FastAPI is fixed: see issue 380.
