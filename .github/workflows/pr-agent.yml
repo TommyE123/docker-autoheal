@@ -161,7 +161,7 @@ jobs:
           # The container runs as root and writes review.md as a private root-owned file, which
           # the upload step could not read. Do not remove.
           sudo chown -R "$(id -u):$(id -g)" out
-          head_after="$(pr_head)"
+          head_after="$(pr_head)" || head_after="unknown"
           jq -n --arg role "${ROLE}" --arg model "${MODEL}" --arg guard "${GUARD_SHA}" \
             --arg before "${head_before}" --arg after "${head_after}" \
             --argjson code "${exit_code}" --argjson secs "$((SECONDS - started))" \

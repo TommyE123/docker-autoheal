@@ -333,6 +333,15 @@ def test_no_security_concern_adds_no_finding(value):
     assert cpr.parse_findings({"key_issues_to_review": [], "security_concerns": value}) == []
 
 
+@pytest.mark.parametrize(
+    "value",
+    ["Non-constant-time token comparison", "Not validated: path reaches open()", "No-op guard"],
+)
+def test_a_concern_that_merely_starts_with_no_is_kept(value):
+    found = cpr.parse_findings({"key_issues_to_review": [], "security_concerns": value})
+    assert len(found) == 1
+
+
 def test_a_reported_security_concern_is_kept_and_escaped():
     found = cpr.parse_findings(
         {"key_issues_to_review": [], "security_concerns": "Yes, token leaks <b>@owner</b>"}
@@ -377,12 +386,15 @@ def test_replay_without_publish_never_calls_github(tmp_path):
     assert (tmp_path / "out" / "consolidated.md").exists()
 
 
-def test_comment_is_capped_below_githubs_limit():
+def test_comment_is_capped_below_githubs_limit(monkeypatch):
+    monkeypatch.setattr(cpr, "MAX_COMMENT", 5000)
     long_findings = [finding(file=f"f{i}.py", content="word " * 200) for i in range(10)]
     result = {"role": "primary", "model": "m", "status": "ok", "reason": "", "findings": long_findings,
               "usage": {}, "latency": 1}  # fmt: skip
     other = {**result, "role": "secondary", "findings": long_findings * 5}
-    assert len(cpr.render([result, other], SHA)) <= cpr.MAX_COMMENT
+    body = cpr.render([result, other], SHA)
+    assert len(body) == 5000
+    assert body.startswith(cpr.MARKER)
 
 
 def test_fetch_pricing_reads_the_named_model(monkeypatch):

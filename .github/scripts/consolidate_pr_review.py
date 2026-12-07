@@ -73,7 +73,7 @@ def parse_findings(review: object) -> list[dict[str, Any]]:
     if (
         isinstance(concern, str)
         and concern.strip()
-        and not concern.strip().lower().startswith("no")
+        and not re.match(r"no\b(?!-)", concern.strip(), re.IGNORECASE)
     ):
         findings.append(
             {
