@@ -131,7 +131,7 @@ jobs:
     env:
       # The CLI image, not the github_action one: it is the variant that can write a review
       # to a file without publishing it. Its entrypoint uses a relative path, so it runs with
-      # docker run, not as a `uses: docker://` step. Update the digest by hand.
+      # docker run, not as a `uses: docker://` step. Renovate tracks the pin (see renovate.json).
       PR_AGENT_IMAGE: pragent/pr-agent:0.51.0@sha256:efc0620032694a336ab3d66720fed59507f5098c0a403244e200b1d976538007
     steps:
       # PR-Agent cannot pin a commit: it reviews whatever the PR head is when it fetches the
@@ -203,6 +203,12 @@ jobs:
       group: ${{ github.workflow }}-consolidate-${{ inputs.pr_number && github.run_id || github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: false
     steps:
+      # No ref: pull_request events check out the PR's merge commit, so a pull request runs its
+      # own copy of the script. It already controls this workflow file on those events and its
+      # author has write access, so pinning the script to the default branch would add no
+      # isolation, and it would fail until the script exists there. /review comments run the
+      # default branch's workflow and script. .pr_agent.toml and REVIEW.md, which steer the
+      # models, do come from the default branch.
       - name: Check out the consolidation script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

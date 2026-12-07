@@ -51,6 +51,15 @@ def clean(value: object, limit: int = MAX_FIELD) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
+def code_span(value: object) -> str:
+    """A model slug or SHA for a Markdown code span, which does not process backslash escapes.
+
+    Keeps the characters an OpenRouter slug can contain, so `vendor/my_model` shows as written,
+    and replaces anything else, which also rules out a backtick closing the span.
+    """
+    return re.sub(r"[^A-Za-z0-9._:/-]", "?", str(value))[:MAX_FIELD]
+
+
 def _int(value: object) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
@@ -202,8 +211,8 @@ def render(results: list[dict[str, Any]], sha: str) -> str:
         MARKER,
         "## Two-model PR review",
         "",
-        f"Commit `{sha[:12]}` · primary `{clean(prim['model'])}` · secondary "
-        f"`{clean(sec['model'])}`. Advisory only.",
+        f"Commit `{code_span(sha[:12])}` · primary `{code_span(prim['model'])}` · secondary "
+        f"`{code_span(sec['model'])}`. Advisory only.",
         "",
     ]
     if any(r["status"] != "ok" for r in results):

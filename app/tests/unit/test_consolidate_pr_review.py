@@ -405,3 +405,27 @@ def test_findings_whose_text_normalises_to_nothing_are_not_merged():
     empty = finding(header="!!", content="???")
     shared, _only_p, _only_s = cpr.dedupe([empty], [finding(header="!!", content="???")])
     assert shared == []
+
+
+def test_model_slugs_are_shown_as_configured_including_underscores(tmp_path):
+    write_run(tmp_path, "primary")
+    write_run(tmp_path, "secondary")
+    results = [
+        cpr.load_result(tmp_path, "primary", "vendor/my_model-1.5:free", SHA),
+        cpr.load_result(tmp_path, "secondary", "other/model", SHA),
+    ]
+    assert "`vendor/my_model-1.5:free`" in cpr.render(results, SHA)
+
+
+def test_a_hostile_model_name_cannot_break_out_of_its_code_span(tmp_path):
+    write_run(tmp_path, "primary")
+    write_run(tmp_path, "secondary")
+    hostile = "x` @owner <b>[l](http://e.test)"
+    results = [
+        cpr.load_result(tmp_path, "primary", hostile, SHA),
+        cpr.load_result(tmp_path, "secondary", "other/model", SHA),
+    ]
+    header = cpr.render(results, SHA).splitlines()[3]
+    assert header.count("`") == 6
+    for bad in ("@", "<", "[", "("):
+        assert bad not in header
