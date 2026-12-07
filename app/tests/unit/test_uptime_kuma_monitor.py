@@ -245,7 +245,23 @@ class TestStop:
         assert monitor._running is False
         assert task.cancelled() or task.done()
         assert fake_client.close_calls == 1
-        assert monitor.client is None
+        assert monitor.client is fake_client
+
+    async def test_restart_still_works_after_stop_without_start(self, monkeypatch):
+        """After stop(), with no start() (re-enabled via config alone), restarts must still work."""
+        _enable_uptime_kuma()
+        _add_mapping("web", "Web")
+        fake_client = FakeUptimeKumaClient(
+            connect_result=True, monitors=[{"friendly_name": "Web", "status": 0}]
+        )
+        monkeypatch.setattr(
+            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: fake_client
+        )
+        monitor = UptimeKumaMonitor()
+        await monitor.start()
+        await monitor.stop()
+
+        assert await monitor.should_restart_from_uptime_kuma("web") is True
 
     async def test_stop_swallows_error_closing_the_client(self):
         monitor = UptimeKumaMonitor()
@@ -259,7 +275,7 @@ class TestStop:
 
         await monitor.stop()  # must not raise
 
-        assert monitor.client is None
+        assert monitor.client is fake_client
 
     async def test_stop_logs_and_swallows_unexpected_task_error(self):
         monitor = UptimeKumaMonitor()

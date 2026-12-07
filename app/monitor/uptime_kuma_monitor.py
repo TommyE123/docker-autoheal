@@ -105,7 +105,9 @@ class UptimeKumaMonitor:
             except Exception as e:
                 logger.warning("Error stopping Uptime-Kuma task: %s", e)
 
-        await self._close_client()
+        # Keep the client: the integration can be re-enabled through config alone (no start()),
+        # and the session is recreated on the next request.
+        await self._release_session(self.client)
 
         # Drop cached statuses so a stale DOWN can never drive a restart after stopping
         self._container_status_cache.clear()
@@ -116,23 +118,12 @@ class UptimeKumaMonitor:
     async def _release_session(self, client: UptimeKumaClient | None) -> None:
         """Close the given client's HTTP session but keep ``self.client`` in place.
 
-        Takes the client this startup created, so an overlapping stop()/start() that has
-        since installed another client is not closed by mistake.
-
-        Used when startup fails. The health evaluator can still ask this monitor for a
-        restart decision, so the client must survive: its session is recreated on the
-        next request, which lets the integration recover once Uptime-Kuma is reachable.
+        Used by stop() and when startup fails. The health evaluator can still ask this
+        monitor for a restart decision, and the integration can be re-enabled through
+        config alone, so the client must survive: its session is recreated on the next
+        request. start() passes the client it created, so an overlapping stop()/start()
+        that has since installed another client is not closed by mistake.
         """
-        if client is None:
-            return
-        try:
-            await client.close()
-        except Exception as e:
-            logger.warning("Error closing Uptime-Kuma client: %s", e)
-
-    async def _close_client(self) -> None:
-        """Close the client's shared HTTP session, tolerating a failing close."""
-        client, self.client = self.client, None
         if client is None:
             return
         try:
