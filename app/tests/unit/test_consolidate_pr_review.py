@@ -16,6 +16,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 _spec = importlib.util.spec_from_file_location(
     "consolidate_pr_review", REPO_ROOT / ".github" / "scripts" / "consolidate_pr_review.py"
 )
+assert _spec is not None
+assert _spec.loader is not None
 cpr = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cpr)
 
