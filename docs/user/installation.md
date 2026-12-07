@@ -73,12 +73,27 @@ A proxy must allow these API sections: container list and inspect, image inspect
 Tecnativa's proxy), events, restart and stop (`POST`), exec create, start and inspect (for exec
 health checks), and ping and version. Check the flag names in your proxy's README.
 
+This Compose file runs the proxy and Autoheal together. Autoheal reaches the proxy by its service
+name on the shared Compose network, so the proxy publishes no port. The flags are Tecnativa's:
+
 ```yaml
 services:
+  socket-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    environment:
+      CONTAINERS: 1
+      IMAGES: 1
+      EXEC: 1
+      POST: 1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
   autoheal:
     image: tommye123/docker-autoheal:latest
     environment:
       DOCKER_HOST: tcp://socket-proxy:2375
+    depends_on:
+      - socket-proxy
 ```
 
 ## Verify it's running

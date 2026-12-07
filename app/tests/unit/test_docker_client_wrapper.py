@@ -24,6 +24,17 @@ from app.docker_client.docker_client_wrapper import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _clean_docker_environment(monkeypatch):
+    """Keep the developer's Docker settings out of every test in this module.
+
+    A default wrapper reads DOCKER_HOST, so an inherited value, a rejected one especially,
+    would stop the mocked-connection tests before they reach the behaviour they check.
+    """
+    for name in ("DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def sdk_client() -> MagicMock:
     """A mock Docker SDK client."""
