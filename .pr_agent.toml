@@ -14,7 +14,13 @@ output_run_cost = true
 # Repository review guidance, read from the default branch only.
 repo_context_files = ["REVIEW.md"]
 repo_context_from_default_branch = true
-# Reasoning effort and the length retry are set per run in .github/workflows/pr-agent.yml.
+# DeepSeek spent about nine minutes reasoning at effort "low", returned nothing, and was then
+# retried with the same result. Turn reasoning off, and do not retry a length-truncated reply:
+# a failed review is reported in the consolidated comment. PR-Agent accepts openrouter.* only
+# from this file, not from command-line arguments, and reads it from the default branch, so
+# this takes effect once merged.
+reasoning_effort = "none"
+retry_same_model_on_length = false
 
 [pr_reviewer]
 # Match REVIEW.md's cap of five findings (PR-Agent's default is six).
