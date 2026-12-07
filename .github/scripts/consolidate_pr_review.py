@@ -100,8 +100,10 @@ def load_result(results_dir: Path, role: str, model: str, guard_sha: str) -> dic
     if meta.get("head_before") != guard_sha or meta.get("head_after") != guard_sha:
         return {**result, "status": "stale", "reason": "the PR head moved during the review"}
     data = _read_json(run_dir / "review.json")
-    if meta.get("exit_code") != 0 or not isinstance(data, dict):
-        code = meta.get("exit_code")
+    code = meta.get("exit_code")
+    # PR-Agent can write review.json for a degraded review (some chunks failed) and still
+    # exit non-zero, so a usable file wins over the exit code.
+    if not isinstance(data, dict) or not isinstance(data.get("review"), dict):
         reason = "it timed out" if code == TIMEOUT_EXIT_CODE else f"PR-Agent exited with {code}"
         return {**result, "reason": reason}
     coverage = data.get("coverage") if isinstance(data.get("coverage"), dict) else {}
@@ -113,21 +115,30 @@ def load_result(results_dir: Path, role: str, model: str, guard_sha: str) -> dic
         findings=parse_findings(data.get("review")),
         usage=tokens if any(tokens.values()) else {},
     )
-    if coverage.get("failed_chunks") or coverage.get("files_not_reviewed"):
+    if code != 0:
+        result.update(status="partial", reason=f"PR-Agent exited with {code} after partial output")
+    elif any(
+        coverage.get(k) for k in ("failed_chunks", "files_not_reviewed", "files_partially_reviewed")
+    ):
         result.update(status="partial", reason="some of the diff was not reviewed")
     return result
 
 
 def _words(finding: dict[str, Any]) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", f"{finding['header']} {finding['content']}".lower()).strip()
+    # Unicode-aware: an ASCII-only pattern would erase non-English text entirely.
+    return re.sub(r"[\W_]+", " ", f"{finding['header']} {finding['content']}".lower()).strip()
 
 
 def _same(a: dict[str, Any], b: dict[str, Any]) -> bool:
     if not a["file"] or a["file"] != b["file"]:
         return False
-    if a["start"] and b["start"] and (a["start"] > b["end"] or b["start"] > a["end"]):
+    # Both locations must be known and overlap; an unknown location is an uncertain match.
+    if not (a["start"] and b["start"]) or a["start"] > b["end"] or b["start"] > a["end"]:
         return False
-    return difflib.SequenceMatcher(None, _words(a), _words(b)).ratio() >= SIMILARITY
+    words_a, words_b = _words(a), _words(b)
+    if not words_a or not words_b:
+        return False
+    return difflib.SequenceMatcher(None, words_a, words_b).ratio() >= SIMILARITY
 
 
 def dedupe(primary: list[dict], secondary: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:
@@ -245,15 +256,17 @@ def run_gh(args: list[str], stdin: str | None = None) -> str:
 
 def upsert_comment(repo: str, pr: int, body: str, gh: Gh = run_gh) -> str:
     """Update the bot's marker comment, or create it. Returns "updated" or "created"."""
-    ids = gh(
+    # One tab-separated line per comment: id, author, whether it starts with the marker.
+    rows = gh(
         [
             "--paginate",
             f"repos/{repo}/issues/{pr}/comments",
             "--jq",
-            f'.[] | select(.user.login == "{BOT_LOGIN}" and (.body | startswith("{MARKER}"))) | .id',
+            f'.[] | [.id, .user.login, (.body | startswith("{MARKER}"))] | @tsv',
         ],
         None,
-    ).split()
+    ).splitlines()
+    ids = [row.split("\t")[0] for row in rows if row.split("\t")[1:] == [BOT_LOGIN, "true"]]
     payload = json.dumps({"body": body})
     if ids:
         gh(["-X", "PATCH", f"repos/{repo}/issues/comments/{ids[0]}", "--input", "-"], payload)

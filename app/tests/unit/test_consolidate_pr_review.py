@@ -244,17 +244,26 @@ def test_comment_is_created_when_none_exists():
 
 
 def test_existing_marker_comment_is_updated_not_duplicated():
-    gh = FakeGh("77\n")
+    gh = FakeGh(f"77\t{cpr.BOT_LOGIN}\ttrue\n")
     assert cpr.upsert_comment("o/r", 5, "body", gh) == "updated"
     assert gh.calls[-1][0][:3] == ["-X", "PATCH", "repos/o/r/issues/comments/77"]
 
 
-def test_lookup_only_matches_the_bot_and_the_marker():
-    gh = FakeGh()
-    cpr.upsert_comment("o/r", 5, "body", gh)
-    query = gh.calls[0][0][-1]
-    assert cpr.BOT_LOGIN in query
-    assert cpr.MARKER in query
+def test_only_the_bots_own_marker_comment_is_updated():
+    rows = (
+        f"10\t{cpr.BOT_LOGIN}\tfalse\n"  # the bot's other comments
+        "11\tsomeone-else\ttrue\n"  # another user quoting the marker
+        f"12\t{cpr.BOT_LOGIN}\ttrue\n"
+    )
+    gh = FakeGh(rows)
+    assert cpr.upsert_comment("o/r", 5, "body", gh) == "updated"
+    assert "issues/comments/12" in gh.calls[-1][0][2]
+
+
+@pytest.mark.parametrize("rows", ["", f"10\t{cpr.BOT_LOGIN}\tfalse\n", "11\tsomeone\ttrue\n"])
+def test_a_new_comment_is_created_when_no_bot_marker_comment_exists(rows):
+    gh = FakeGh(rows)
+    assert cpr.upsert_comment("o/r", 5, "body", gh) == "created"
 
 
 def run_main(tmp_path, gh, *extra):
@@ -361,3 +370,38 @@ def test_timed_out_review_is_reported_as_failed_with_the_reason(tmp_path):
     result = load(tmp_path)
     assert result["status"] == "failed"
     assert "timed out" in result["reason"]
+
+
+def test_partial_json_is_kept_when_the_cli_exits_with_an_error(tmp_path):
+    write_run(tmp_path, "primary", [issue()], exit_code=1)
+    path = tmp_path / "pr-review-primary" / "review.json"
+    path.write_text(json.dumps({"review": {"key_issues_to_review": [issue()]}}))
+    result = load(tmp_path)
+    assert result["status"] == "partial"
+    assert len(result["findings"]) == 1
+
+
+def test_partially_reviewed_files_alone_make_a_review_partial(tmp_path):
+    write_run(tmp_path, "primary", [issue()], coverage={"files_partially_reviewed": ["big.py"]})
+    assert load(tmp_path)["status"] == "partial"
+
+
+def test_findings_without_a_known_location_are_never_merged():
+    unknown = finding(start=0, end=0)
+    shared, only_p, only_s = cpr.dedupe([unknown], [finding()])
+    assert (shared, len(only_p), len(only_s)) == ([], 1, 1)
+
+
+def test_non_english_findings_are_compared_by_their_text():
+    a = finding(header="缺陷", content="空输入时程序会崩溃")
+    same = finding(header="缺陷", content="空输入时程序会崩溃")
+    other = finding(header="安全", content="数据库连接在超时后没有关闭")
+    assert len(cpr.dedupe([a], [same])[0]) == 1
+    shared, only_p, only_s = cpr.dedupe([a], [other])
+    assert (shared, len(only_p), len(only_s)) == ([], 1, 1)
+
+
+def test_findings_whose_text_normalises_to_nothing_are_not_merged():
+    empty = finding(header="!!", content="???")
+    shared, _only_p, _only_s = cpr.dedupe([empty], [finding(header="!!", content="???")])
+    assert shared == []

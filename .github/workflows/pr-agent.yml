@@ -197,7 +197,8 @@ jobs:
     needs: [guard, review]
     # Runs after a failed or cancelled model job too, so the comment can say the review is
     # incomplete. It never sees the OpenRouter key.
-    if: ${{ !cancelled() && needs.guard.outputs.same-repo == 'true' }}
+    # Not after a cancelled review: a newer run replaced it and will publish its own result.
+    if: ${{ !cancelled() && needs.guard.outputs.same-repo == 'true' && needs.review.result != 'cancelled' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -214,12 +215,22 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/scripts
 
-      - name: Download the raw reviews
+      # One step per model, by name and into its own directory. A pattern download extracts a
+      # single match straight into the target, which would hide the surviving review when the
+      # other model's artifact is missing.
+      - name: Download the primary review
         continue-on-error: true # A missing review is reported in the comment, not here.
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: pr-review-*
-          path: results
+          name: pr-review-primary
+          path: results/pr-review-primary
+
+      - name: Download the secondary review
+        continue-on-error: true # A missing review is reported in the comment, not here.
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pr-review-secondary
+          path: results/pr-review-secondary
 
       - name: Consolidate and publish
         env:
