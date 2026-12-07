@@ -1076,8 +1076,22 @@ _RUNNER_SCRIPT = textwrap.dedent(
 
             await anyio.to_thread.run_sync(lambda: None)
             return 3
-        task = asyncio.create_task(asyncio.to_thread(threading.Event().wait, worker_seconds))
-        await asyncio.sleep(0.1)
+        started = threading.Event()
+
+        def worker():
+            started.set()
+            threading.Event().wait(worker_seconds)
+            print("WORKER_DONE", flush=True)
+
+        task = asyncio.create_task(asyncio.to_thread(worker))
+        # Cancel only once the worker is running: cancelling a work item that is still queued
+        # skips it, and the test would not exercise a running worker.
+        for _ in range(1000):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        else:
+            raise SystemExit("worker never started")
         task.cancel()
         try:
             await task
@@ -1137,6 +1151,7 @@ class TestProcessExitWithBlockedWorker:
 
         assert result.returncode == 3, result.stderr
         assert "Forcing exit" not in result.stdout
+        assert "WORKER_DONE" in result.stdout  # the worker ran and finished inside the bound
 
 
 class TestUiUrl:
