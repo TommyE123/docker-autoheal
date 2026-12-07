@@ -26,7 +26,8 @@ from typing import Any
 MARKER = "<!-- autoheal-pr-review -->"
 BOT_LOGIN = "github-actions[bot]"
 ROLES = ("primary", "secondary")
-TIMEOUT_EXIT_CODE = 124  # coreutils `timeout`
+# coreutils `timeout`: 124 after SIGTERM, 137 when --kill-after had to SIGKILL the run
+TIMEOUT_EXIT_CODES = (124, 137)
 MAX_FINDINGS = 10  # per model; PR-Agent is configured for 5
 MAX_FIELD = 600
 MAX_COMMENT = 60000  # GitHub's limit is 65536
@@ -113,7 +114,7 @@ def load_result(results_dir: Path, role: str, model: str, guard_sha: str) -> dic
     # PR-Agent can write review.json for a degraded review (some chunks failed) and still
     # exit non-zero, so a usable file wins over the exit code.
     if not isinstance(data, dict) or not isinstance(data.get("review"), dict):
-        reason = "it timed out" if code == TIMEOUT_EXIT_CODE else f"PR-Agent exited with {code}"
+        reason = "it timed out" if code in TIMEOUT_EXIT_CODES else f"PR-Agent exited with {code}"
         return {**result, "reason": reason}
     coverage = data.get("coverage") if isinstance(data.get("coverage"), dict) else {}
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}

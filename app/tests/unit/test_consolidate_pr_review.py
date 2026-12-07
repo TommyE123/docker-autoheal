@@ -365,8 +365,9 @@ def test_clean_cannot_be_used_to_unescape_a_link_with_a_backslash():
         assert slashes % 2 == 1, "a bracket would render as live Markdown"
 
 
-def test_timed_out_review_is_reported_as_failed_with_the_reason(tmp_path):
-    write_run(tmp_path, "primary", exit_code=124)
+@pytest.mark.parametrize("code", [124, 137])
+def test_timed_out_review_is_reported_as_failed_with_the_reason(tmp_path, code):
+    write_run(tmp_path, "primary", exit_code=code)
     result = load(tmp_path)
     assert result["status"] == "failed"
     assert "timed out" in result["reason"]
