@@ -3,16 +3,39 @@ Uses the /metrics endpoint with Basic Authentication
 """
 
 import logging
-import re
+import math
 from http import HTTPStatus
+from typing import TYPE_CHECKING
 
 import aiohttp
+from prometheus_client.parser import text_string_to_metric_families
+
+if TYPE_CHECKING:
+    from prometheus_client.samples import Sample
 
 logger = logging.getLogger(__name__)
 
-# A genuine Uptime-Kuma sample: monitor_status or app_version at the start of a line,
-# followed by its label set. app_version is present even when no monitors exist.
-_METRICS_SAMPLE_PATTERN = re.compile(r"^(?:monitor_status|app_version)\{", re.MULTILINE)
+# Metric names that identify a genuine Uptime-Kuma response. app_version is present even
+# when no monitors exist.
+_KUMA_METRIC_NAMES = frozenset({"monitor_status", "app_version"})
+
+
+def _parse_samples(metrics_text: str) -> list[Sample]:
+    """Parse Prometheus text exposition into its samples.
+
+    Raises ValueError when the text is not valid exposition format (for example an
+    HTML login page served by a proxy).
+    """
+    return [
+        sample
+        for family in text_string_to_metric_families(metrics_text)
+        for sample in family.samples
+    ]
+
+
+def _is_kuma_metrics(samples: list[Sample]) -> bool:
+    """True when the samples include a monitor_status or app_version metric."""
+    return any(sample.name in _KUMA_METRIC_NAMES for sample in samples)
 
 
 class UptimeKumaClient:
@@ -48,7 +71,7 @@ class UptimeKumaClient:
                 if response.status == HTTPStatus.OK:
                     text = await response.text()
                     # Check if we got valid metrics data
-                    has_metrics = bool(_METRICS_SAMPLE_PATTERN.search(text))
+                    has_metrics = _is_kuma_metrics(_parse_samples(text))
                     logger.debug("Has metrics data: %s", has_metrics)
                     return has_metrics
                 logger.warning("Unexpected response status: %s", response.status)
@@ -79,14 +102,15 @@ class UptimeKumaClient:
 
                 text = await response.text()
                 # A 200 that is not Uptime-Kuma metrics (e.g. a proxy login page) is
-                # a failed fetch, not an empty monitor list. Require a real metrics
-                # sample at the start of a line, not just the marker text, so a page
-                # that merely mentions "app_version" is rejected.
-                if not _METRICS_SAMPLE_PATTERN.search(text):
+                # a failed fetch, not an empty monitor list. A body that does not parse
+                # as Prometheus metrics raises ValueError, which the handler below
+                # reports as a failed fetch.
+                samples = _parse_samples(text)
+                if not _is_kuma_metrics(samples):
                     logger.error("Failed to fetch monitors: response is not Uptime-Kuma metrics")
                     return None
 
-                monitors = self._parse_monitors_from_metrics(text)
+                monitors = self._monitors_from_samples(samples)
                 logger.debug("Parsed %s monitors from metrics", len(monitors))
                 return monitors
         except Exception as e:
@@ -94,38 +118,33 @@ class UptimeKumaClient:
             return None
 
     def _parse_monitors_from_metrics(self, metrics_text: str) -> list[dict]:
-        """Parse monitor data from Prometheus metrics format"""
+        """Parse monitor data from Prometheus metrics format.
+
+        Raises ValueError when the text is not valid Prometheus exposition format.
+        """
+        return self._monitors_from_samples(_parse_samples(metrics_text))
+
+    @staticmethod
+    def _monitors_from_samples(samples: list[Sample]) -> list[dict]:
+        """Build monitor dicts from the monitor_status samples."""
         # Uptime-Kuma allows two monitors to share a friendly name. Keeping both
         # lets the auto-mapper see the ambiguity and refuse to guess; collapsing
         # them here would silently bind a container to whichever one came last.
         monitors = []
 
-        # Parse monitor_status lines
-        # Uptime-Kuma emits monitor_id (and any custom tags) before monitor_name, e.g.:
-        # monitor_status{monitor_id="5",monitor_name="My Monitor",monitor_url="https://example.com",monitor_hostname="",monitor_port=""} 1
-        # so monitor_name must be matched anywhere within the label set, not just as the first
-        # label. The optional "preceded by { or ," group anchors monitor_name to a full label
-        # key so a custom tag like custom_monitor_name isn't matched as a substring.
-        status_pattern = (
-            r'monitor_status\{(?:[^}]*,)?monitor_name="((?:\\.|[^"\\])*)"[^}]*\}\s+(\d+)'
-        )
+        for sample in samples:
+            if sample.name != "monitor_status" or "monitor_name" not in sample.labels:
+                continue
+            if not math.isfinite(sample.value):
+                continue
 
-        for match in re.finditer(status_pattern, metrics_text):
-            monitor_name = re.sub(
-                r'\\([\\n"])',
-                lambda escape: {"\\": "\\", "n": "\n", '"': '"'}[escape.group(1)],
-                match.group(1),
-            )
-            status = int(match.group(2))
-
-            # Generate a simple ID based on the name (since metrics don't provide IDs)
-            monitor_id = abs(hash(monitor_name)) % (10**8)
-
+            # Uptime-Kuma emits the real monitor_id label; None when it is absent.
+            raw_id = sample.labels.get("monitor_id", "")
             monitors.append(
                 {
-                    "id": monitor_id,
-                    "friendly_name": monitor_name,
-                    "status": status,  # 0=down, 1=up, 2=pending, 3=maintenance
+                    "id": int(raw_id) if raw_id.isdecimal() else None,
+                    "friendly_name": sample.labels["monitor_name"],
+                    "status": int(sample.value),  # 0=down, 1=up, 2=pending, 3=maintenance
                 }
             )
 
@@ -133,7 +152,7 @@ class UptimeKumaClient:
 
     async def get_monitor_status(self, monitor_id: int) -> int | None:
         """Get status of a specific monitor by ID"""
-        # Since we use hashed IDs, we need to fetch all monitors and find the matching one
+        # Metrics have no per-monitor lookup, so fetch all monitors and find the matching one
         monitors = await self.get_all_monitors() or []
         for monitor in monitors:
             if monitor["id"] == monitor_id:
