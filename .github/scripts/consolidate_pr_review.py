@@ -124,7 +124,13 @@ def load_result(results_dir: Path, role: str, model: str, guard_sha: str) -> dic
         return result
     result["latency"] = meta.get("latency_seconds")
     if meta.get("head_before") != guard_sha or meta.get("head_after") != guard_sha:
-        return {**result, "status": "stale", "reason": "the PR head moved during the review"}
+        unchecked = "unknown" in (meta.get("head_before"), meta.get("head_after"))
+        reason = (
+            "the PR head could not be checked after the review"
+            if unchecked
+            else "the PR head moved during the review"
+        )
+        return {**result, "status": "stale", "reason": reason}
     data = _read_json(run_dir / "review.json")
     code = meta.get("exit_code")
     # PR-Agent can write review.json for a degraded review (some chunks failed) and still
@@ -247,8 +253,8 @@ def render(results: list[dict[str, Any]], sha: str, moved: bool = False) -> str:
         ]
     if moved or any(r["status"] == "stale" for r in results):
         out += [
-            "> **Out of date.** The PR head moved while this review ran. Comment `/review` to "
-            "review the latest commit.",
+            "> **Out of date.** The PR head moved, or could not be checked, while this review ran. "
+            "Comment `/review` to review the latest commit.",
             "",
         ]
     for title, items, suffix in (

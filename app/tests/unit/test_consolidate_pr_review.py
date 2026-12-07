@@ -319,6 +319,13 @@ def test_main_marks_the_comment_out_of_date_when_the_head_moved_since_the_review
     assert "Out of date" in body
 
 
+def test_a_failed_head_lookup_is_stale_with_its_own_reason(tmp_path):
+    write_run(tmp_path, "primary", [issue()], after="unknown")
+    result = load(tmp_path)
+    assert result["status"] == "stale"
+    assert "could not be checked" in result["reason"]
+
+
 def test_an_up_to_date_comment_has_no_out_of_date_notice(tmp_path):
     write_run(tmp_path, "primary", [issue()])
     write_run(tmp_path, "secondary", [issue()])
