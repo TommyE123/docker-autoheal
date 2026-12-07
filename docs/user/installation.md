@@ -70,31 +70,57 @@ value. Use `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH` to secure the connection i
 without a password, as in `tcp://user@host:2375`, is masked in the startup log.
 
 A proxy must allow these API sections: container list and inspect, image inspect (`IMAGES` on
-Tecnativa's proxy), events, restart and stop (`POST`), exec create, start and inspect (for exec
-health checks), and ping and version. Check the flag names in your proxy's README.
+Tecnativa's proxy), events, restart and stop, and ping and version. Exec health checks also need
+exec create, start and inspect. The flag names below are Tecnativa's; check your proxy's README.
+
+A proxy narrows the API, but it is not a sandbox. Allowing exec needs `POST`, which also lets
+whoever reaches the proxy create containers, including privileged ones, so treat `EXEC` plus `POST`
+as root on the host. The example below leaves them out and allows only restarts and stops
+(`ALLOW_RESTARTS`), so it cannot run `exec` health checks. Add `EXEC: 1` and `POST: 1` only if you
+use them, and keep the proxy on a network that nothing else shares.
 
 This Compose file runs the proxy and Autoheal together. Autoheal reaches the proxy by its service
-name on the shared Compose network, so the proxy publishes no port. The flags are Tecnativa's:
+name on a private network, so the proxy publishes no port:
 
 ```yaml
 services:
   socket-proxy:
     image: tecnativa/docker-socket-proxy:latest
+    restart: unless-stopped
     environment:
       CONTAINERS: 1
       IMAGES: 1
-      EXEC: 1
-      POST: 1
+      ALLOW_RESTARTS: 1
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - docker-api
 
   autoheal:
     image: tommye123/docker-autoheal:latest
+    restart: unless-stopped
     environment:
       DOCKER_HOST: tcp://socket-proxy:2375
+    volumes:
+      - ./data:/data
+    ports:
+      - "3131:3131"
+      - "9090:9090"
+    labels:
+      - "autoheal=false"
     depends_on:
       - socket-proxy
+    networks:
+      - docker-api
+      - default
+
+networks:
+  docker-api:
+    internal: true
 ```
+
+`depends_on` only orders the start. If Autoheal starts before the proxy accepts connections it
+stops with a startup error, and `restart: unless-stopped` starts it again.
 
 ## Verify it's running
 

@@ -166,6 +166,21 @@ class TestDaemonAddress:
         assert wrapper._client is not None
         assert wrapper._client.api.base_url == "http://socket-proxy:2375"
 
+    def test_tls_settings_are_honoured(self, monkeypatch, tmp_path):
+        for name in ("ca.pem", "cert.pem", "key.pem"):
+            (tmp_path / name).write_text("not a real certificate")
+        monkeypatch.setenv("DOCKER_HOST", "tcp://socket-proxy:2376")
+        monkeypatch.setenv("DOCKER_TLS_VERIFY", "1")
+        monkeypatch.setenv("DOCKER_CERT_PATH", str(tmp_path))
+
+        wrapper = DockerClientWrapper()
+
+        assert wrapper._client is not None
+        api = wrapper._client.api
+        assert api.base_url == "https://socket-proxy:2376"
+        assert api.verify == str(tmp_path / "ca.pem")
+        assert api.cert == (str(tmp_path / "cert.pem"), str(tmp_path / "key.pem"))
+
     def test_empty_docker_host_is_treated_as_unset(self, monkeypatch):
         monkeypatch.setenv("DOCKER_HOST", "")
 
