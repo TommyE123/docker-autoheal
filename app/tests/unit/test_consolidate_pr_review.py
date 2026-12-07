@@ -256,8 +256,9 @@ def test_lookup_only_matches_the_bot_and_the_marker():
 
 
 def run_main(tmp_path, gh, *extra):
+    # main reads and writes fixed directories; point them at the test's temporary directory.
     argv = [
-        "--results-dir", str(tmp_path), "--out-dir", str(tmp_path / "out"), "--guard-sha", SHA,
+        "--guard-sha", SHA,
         "--primary-model", "vendor/primary", "--secondary-model", "vendor/secondary",
         "--repo", "o/r", "--pr", "5", *extra,
     ]  # fmt: skip
@@ -265,7 +266,9 @@ def run_main(tmp_path, gh, *extra):
 
 
 @pytest.fixture(autouse=True)
-def _no_network(monkeypatch):
+def _isolate(monkeypatch, tmp_path):
+    monkeypatch.setattr(cpr, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(cpr, "OUT_DIR", tmp_path / "out")
     monkeypatch.setattr(cpr, "fetch_pricing", lambda _model: {"prompt": 1e-6, "completion": 1e-6})
 
 

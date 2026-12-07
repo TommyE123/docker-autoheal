@@ -222,7 +222,7 @@ jobs:
           publish=(--publish)
           # A replay writes artifacts only.
           if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then publish=(); fi
-          python3 .github/scripts/consolidate_pr_review.py --results-dir results --out-dir consolidated \
+          python3 .github/scripts/consolidate_pr_review.py \
             --guard-sha "${GUARD_SHA}" --primary-model "${PRIMARY}" --secondary-model "${SECONDARY}" \
             --repo "${GITHUB_REPOSITORY}" --pr "${PR_NUMBER}" "${publish[@]}"
 

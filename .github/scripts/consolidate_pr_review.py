@@ -30,6 +30,9 @@ MAX_FINDINGS = 10  # per model; PR-Agent is configured for 5
 MAX_FIELD = 600
 MAX_COMMENT = 60000  # GitHub's limit is 65536
 SIMILARITY = 0.75
+# Fixed locations, relative to the workflow's working directory: no path comes from an argument.
+RESULTS_DIR = Path("results")
+OUT_DIR = Path("consolidated")
 PRICING_URL = "https://openrouter.ai/api/v1/models"
 
 # A tuple, not `except A, B`: the py315 formatter rewrites the latter into syntax that
@@ -258,8 +261,6 @@ def upsert_comment(repo: str, pr: int, body: str, gh: Gh = run_gh) -> str:
 
 def main(argv: list[str] | None = None, gh: Gh = run_gh) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--results-dir", type=Path, required=True)
-    parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--guard-sha", required=True)
     parser.add_argument("--primary-model", required=True)
     parser.add_argument("--secondary-model", required=True)
@@ -270,7 +271,7 @@ def main(argv: list[str] | None = None, gh: Gh = run_gh) -> int:
 
     models = (args.primary_model, args.secondary_model)
     results = [
-        load_result(args.results_dir, role, model, args.guard_sha)
+        load_result(RESULTS_DIR, role, model, args.guard_sha)
         for role, model in zip(ROLES, models, strict=True)
     ]
     for r in results:
@@ -278,9 +279,9 @@ def main(argv: list[str] | None = None, gh: Gh = run_gh) -> int:
             r["usage"], fetch_pricing(r["model"]) if r["usage"] else None
         )
     body = render(results, args.guard_sha)
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    (args.out_dir / "consolidated.md").write_text(body, encoding="utf-8")
-    (args.out_dir / "consolidated.json").write_text(
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (OUT_DIR / "consolidated.md").write_text(body, encoding="utf-8")
+    (OUT_DIR / "consolidated.json").write_text(
         json.dumps({"sha": args.guard_sha, "results": results}, indent=2), encoding="utf-8"
     )
 
