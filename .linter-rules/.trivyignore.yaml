@@ -3,7 +3,7 @@ misconfigurations:
     paths:
       - Dockerfile
       - .devcontainer/Dockerfile
-    statement: "Non-root user deferred, see issue #2"
+    statement: "Accepted exception: runs as root for socket and /data access, see closed issue #2"
 
   - id: DS-0026
     paths:
