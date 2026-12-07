@@ -3,17 +3,11 @@ name: PR-Agent Review
 # Advisory AI review: two paid OpenRouter models run PR-Agent independently on the same pull
 # request, and one consolidated comment is published (issues #384 and #397). The models come
 # from the repository variables PR_REVIEW_MODEL_PRIMARY and PR_REVIEW_MODEL_SECONDARY.
-# PR-Agent reads .pr_agent.toml and REVIEW.md from the default branch, so a pull request
-# cannot change its own review settings or instructions. Comment events also run this
-# workflow from the default branch; pull_request events run the PR's copy, which only
-# same-repository branches (contributors with write access) reach with the secret.
+# Opt-in: nothing runs on push. A trusted contributor comments "/review" on a pull request, or
+# starts the workflow manually. Both events run this workflow, the consolidation script,
+# .pr_agent.toml and REVIEW.md from the default branch, so a pull request cannot change how
+# it is reviewed. Each review run bills OpenRouter, which is why it is not automatic.
 on: # yamllint disable-line rule:truthy
-  pull_request:
-    types:
-      - opened
-      - reopened
-      - ready_for_review
-      - synchronize
   workflow_dispatch:
     inputs:
       pr_number:
@@ -29,16 +23,11 @@ permissions: {}
 jobs:
   guard:
     name: Check review eligibility
-    # Humans only; ready (non-draft) pull requests, except release-please's, which it opens
-    # with a personal token so the sender is a User; an exact "/review" comment on a pull
-    # request from a trusted contributor; or a manual replay. Nothing here touches the
-    # OpenRouter key.
+    # Humans only: an exact "/review" comment on a pull request from a trusted contributor, or
+    # a manual replay. Nothing here touches the OpenRouter key.
     if: >-
       github.event.sender.type != 'Bot' && (
         github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'pull_request' &&
-          !github.event.pull_request.draft &&
-          !startsWith(github.event.pull_request.head.ref, 'release-please--')) ||
         (github.event_name == 'issue_comment' &&
           github.event.issue.pull_request &&
           github.event.comment.body == '/review' &&
@@ -47,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
-      group: ${{ github.workflow }}-guard-${{ inputs.pr_number && github.run_id || github.event.pull_request.number || github.event.issue.number }}
+      group: ${{ github.workflow }}-guard-${{ inputs.pr_number && github.run_id || github.event.issue.number }}
       cancel-in-progress: true
     permissions:
       pull-requests: read # Read the pull request's head repository, state and head SHA
@@ -84,7 +73,7 @@ jobs:
         id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
+          PR_NUMBER: ${{ github.event.issue.number || inputs.pr_number }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           pr_info="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" \
@@ -126,7 +115,7 @@ jobs:
     # review. The role keeps the two matrix jobs from cancelling each other, and a replay
     # gets its own group so it never cancels, or is cancelled by, the live review.
     concurrency:
-      group: ${{ github.workflow }}-${{ matrix.role }}-${{ inputs.pr_number && github.run_id || github.event.pull_request.number || github.event.issue.number }}
+      group: ${{ github.workflow }}-${{ matrix.role }}-${{ inputs.pr_number && github.run_id || github.event.issue.number }}
       cancel-in-progress: true
     env:
       # The CLI image, not the github_action one: it is the variant that can write a review
@@ -142,7 +131,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB__USER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENROUTER__KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
+          PR_NUMBER: ${{ github.event.issue.number || inputs.pr_number }}
           GUARD_SHA: ${{ needs.guard.outputs.head-sha }}
           ROLE: ${{ matrix.role }}
           MODEL: ${{ matrix.model }}
@@ -200,15 +189,11 @@ jobs:
       pull-requests: write # Create or update the one review comment
     # Queue rather than cancel, so a running update is never cut off halfway.
     concurrency:
-      group: ${{ github.workflow }}-consolidate-${{ inputs.pr_number && github.run_id || github.event.pull_request.number || github.event.issue.number }}
+      group: ${{ github.workflow }}-consolidate-${{ inputs.pr_number && github.run_id || github.event.issue.number }}
       cancel-in-progress: false
     steps:
-      # No ref: pull_request events check out the PR's merge commit, so a pull request runs its
-      # own copy of the script. It already controls this workflow file on those events and its
-      # author has write access, so pinning the script to the default branch would add no
-      # isolation, and it would fail until the script exists there. /review comments run the
-      # default branch's workflow and script. .pr_agent.toml and REVIEW.md, which steer the
-      # models, do come from the default branch.
+      # No ref: both triggers run from the default branch, so this checks out the default
+      # branch's copy of the script. A pull request cannot change what gets published.
       - name: Check out the consolidation script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -235,7 +220,7 @@ jobs:
       - name: Consolidate and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
+          PR_NUMBER: ${{ github.event.issue.number || inputs.pr_number }}
           GUARD_SHA: ${{ needs.guard.outputs.head-sha }}
           PRIMARY: ${{ needs.guard.outputs.primary-model }}
           SECONDARY: ${{ needs.guard.outputs.secondary-model }}

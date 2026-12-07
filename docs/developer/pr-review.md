@@ -1,12 +1,20 @@
 # Two-model pull request review
 
-`.github/workflows/pr-agent.yml` reviews each eligible pull request with two OpenRouter models
-and posts one consolidated comment. The review is advisory: it adds no approval, blocking or
-merge behaviour. Issue #397 has the background.
+`.github/workflows/pr-agent.yml` reviews a pull request with two OpenRouter models and posts
+one consolidated comment. The review is advisory: it adds no approval, blocking or merge
+behaviour. Issue #397 has the background.
+
+## Running a review
+
+Reviews are opt-in because every run bills OpenRouter. Nothing runs when a pull request is
+opened or pushed to. Comment exactly `/review` on a pull request (owners, members and
+collaborators only) to review its current head, and comment again after new commits to refresh
+it. Both triggers run the workflow and script from the default branch, so a pull request cannot
+change how it is reviewed, and a change to the workflow only takes effect once it is merged.
 
 ## How it works
 
-1. **guard** checks eligibility (not a draft, bot or release-please branch; same-repository
+1. **guard** checks eligibility (human sender, trusted commenter; same-repository open
    pull request, which excludes forks), reads the head SHA, and validates the model slugs.
 2. **review** runs once per model, as a matrix. Each job runs PR-Agent's CLI image with a
    read-only token and `--output`/`--json-output`, so PR-Agent writes files and posts nothing.
@@ -31,7 +39,7 @@ can change without a code change. If unset, the defaults in the guard job apply.
 
 The values must be OpenRouter slugs (`vendor/model`) and must differ. An invalid value fails
 the guard job. There is no fallback model. The key is the `OPENROUTER_API_KEY` secret of the
-`pr-agent` environment. `/review` from a trusted contributor reruns the review.
+`pr-agent` environment.
 
 ## Failures and stale results
 
