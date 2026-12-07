@@ -253,13 +253,13 @@ class TestDaemonAddress:
         assert wrapper._client is not None
 
     def test_user_name_without_a_password_is_masked_in_the_log(self, monkeypatch, caplog):
-        monkeypatch.setenv("DOCKER_HOST", "ssh://deploy@docker-host")
+        monkeypatch.setenv("DOCKER_HOST", "tcp://deploy@docker-host:2375")
         caplog.set_level(logging.INFO, logger=self.LOGGER)
 
         with patch(self.SDK_CLIENT):
             DockerClientWrapper()
 
-        assert "Connected to Docker daemon at ssh://***@docker-host" in caplog.text
+        assert "Connected to Docker daemon at tcp://***@docker-host:2375" in caplog.text
         assert "deploy" not in caplog.text
 
     def test_connection_errors_without_credentials_are_reraised_unchanged(self, monkeypatch):

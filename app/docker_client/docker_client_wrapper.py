@@ -43,13 +43,13 @@ def _validate_daemon_url(url: str) -> None:
     except Exception:
         raise docker.errors.DockerException(
             "The Docker daemon URL is not valid. It must be a unix://, tcp://, http://, "
-            "https:// or ssh:// address without a password. Use DOCKER_TLS_VERIFY and "
+            "or https:// address without a password. Use DOCKER_TLS_VERIFY and "
             "DOCKER_CERT_PATH for TLS."
         ) from None
 
 
 def _mask_user(url: str) -> str:
-    """Hide the user name in a daemon URL such as ``ssh://user@host`` before it is logged"""
+    """Hide the user name in a daemon URL such as ``tcp://user@host`` before it is logged"""
     parts = urlsplit(url)
     if "@" not in parts.netloc:
         return url
