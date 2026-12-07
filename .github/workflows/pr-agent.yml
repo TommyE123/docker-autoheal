@@ -146,6 +146,9 @@ jobs:
           GUARD_SHA: ${{ needs.guard.outputs.head-sha }}
           ROLE: ${{ matrix.role }}
           MODEL: ${{ matrix.model }}
+          # Seconds. Below the job timeout, so a stuck model still leaves a meta.json that
+          # the comment reports, instead of the job being killed with no result.
+          REVIEW_TIMEOUT: 720
         run: |
           mkdir -p out
           pr_head() { gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .head.sha; }
@@ -154,12 +157,14 @@ jobs:
           started="${SECONDS}"
           if [[ "${head_before}" == "${GUARD_SHA}" ]]; then
             exit_code=0
-            docker run --rm -e GITHUB__USER_TOKEN -e OPENROUTER__KEY -v "${PWD}/out:/out" \
+            timeout --kill-after=30 "${REVIEW_TIMEOUT}" docker run --rm --name "pr-review-${ROLE}" \
+              -e GITHUB__USER_TOKEN -e OPENROUTER__KEY -v "${PWD}/out:/out" \
               "${PR_AGENT_IMAGE}" \
               "--pr_url=https://github.com/${GITHUB_REPOSITORY}/pull/${PR_NUMBER}" \
               --output=/out/review.md --json-output=/out/review.json \
               review "--config.model=openrouter/${MODEL}" --config.output_run_cost=true \
               || exit_code=$?
+            docker rm -f "pr-review-${ROLE}" > /dev/null 2>&1 || true
           fi
           # The container runs as root and writes review.md as a private root-owned file, which
           # the upload step could not read. Do not remove.
