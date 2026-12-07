@@ -148,11 +148,9 @@ class NotificationManager:
     def __init__(self) -> None:
         """Initialize notification manager"""
         self._session: _HttpSession | None = None
-        self._notification_queue: asyncio.Queue = asyncio.Queue()
+        self._notification_queue: asyncio.Queue[AutoHealEvent] = asyncio.Queue()
         self._worker_task: asyncio.Task | None = None
         self._running = False
-        # True once stop() has begun; new events are refused until start().
-        self._stopping = False
         self._in_flight = False
 
     async def start(self) -> None:
@@ -162,10 +160,14 @@ class NotificationManager:
             return
 
         self._running = True
-        self._stopping = False
+        if self._worker_task is not None:
+            # A queue that has been shut down cannot be reopened. Starting again
+            # after stop() uses a new one, so nothing queued before the restart is
+            # sent after it. (Events queued before the very first start are kept.)
+            self._notification_queue = asyncio.Queue()
         self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
         self._worker_task = asyncio.create_task(
-            self._notification_worker(), name="notification-worker"
+            self._notification_worker(self._notification_queue), name="notification-worker"
         )
         logger.info("Notification manager started")
 
@@ -174,32 +176,33 @@ class NotificationManager:
         if not self._running:
             return
 
-        # Refuse new events, then give the worker a bounded time to deliver
-        # what is already queued (including a notification mid-send).
-        self._stopping = True
+        # Refuse new events (put() now raises QueueShutDown), then give the worker
+        # a bounded time to deliver what is already queued, including a
+        # notification mid-send. This is stop()'s first step before any await.
+        queue = self._notification_queue
+        queue.shutdown()
 
         try:
             with suppress(TimeoutError):
-                await asyncio.wait_for(
-                    self._notification_queue.join(),
-                    timeout=self.SHUTDOWN_DRAIN_TIMEOUT_SECONDS,
-                )
+                async with asyncio.timeout(self.SHUTDOWN_DRAIN_TIMEOUT_SECONDS):
+                    await queue.join()
         finally:
             self._running = False
             # Anything still queued or mid-send now (drain timed out, or stop()
-            # was cancelled) will not be delivered. Count it before cancelling.
-            dropped = self._notification_queue.qsize() + int(self._in_flight)
+            # was cancelled) will not be delivered. Count it before discarding.
+            dropped = queue.qsize() + int(self._in_flight)
+
+            # Discard what is left so it is not sent after a later start(); the
+            # items are marked done so the unfinished-task count stays consistent.
+            queue.shutdown(immediate=True)
 
             if self._worker_task:
                 self._worker_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await self._worker_task
-
-            # Discard what is left so it is not sent after a later start() and
-            # the queue's unfinished-task count stays consistent.
-            while not self._notification_queue.empty():
-                self._notification_queue.get_nowait()
-                self._notification_queue.task_done()
+                # Not suppress(CancelledError) around the task: that would also
+                # swallow a cancellation of stop() itself (#286). wait() returns
+                # when the worker ends, however it ended, and still raises if
+                # the caller is cancelled.
+                await asyncio.wait({self._worker_task})
 
             if dropped:
                 logger.warning(
@@ -291,15 +294,15 @@ class NotificationManager:
             logger.debug("Event type '%s' filtered out, skipping notification", event.event_type)
             return
 
-        if self._stopping:
+        # Queue the notification
+        try:
+            await self._notification_queue.put(event)
+        except asyncio.QueueShutDown:
             logger.warning(
                 "Notification manager is stopped; dropping notification for event: %s",
                 event.event_type,
             )
             return
-
-        # Queue the notification
-        await self._notification_queue.put(event)
         logger.debug("Queued notification for event: %s", event.event_type)
 
     def _should_notify_for_event(self, event: AutoHealEvent) -> bool:
@@ -322,28 +325,33 @@ class NotificationManager:
         # Check if event type matches any filter
         return event.event_type in event_filters
 
-    async def _notification_worker(self) -> None:
-        """Background worker that processes notification queue"""
-        while self._running:
+    async def _notification_worker(self, queue: asyncio.Queue[AutoHealEvent] | None = None) -> None:
+        """Background worker that processes the notification queue.
+
+        Runs until the queue is shut down and empty. ``queue`` is the queue
+        this worker serves; start() replaces the manager's queue on a restart.
+        """
+        if queue is None:
+            queue = self._notification_queue
+        while True:
             try:
-                # Wait for notification with timeout to allow checking _running flag
-                try:
-                    event = await asyncio.wait_for(self._notification_queue.get(), timeout=1.0)
-                except TimeoutError:
-                    continue
+                event = await queue.get()
+            except asyncio.QueueShutDown:
+                return
 
-                # Process the notification
-                self._in_flight = True
-                try:
-                    await self._process_notification(event)
-                finally:
-                    self._in_flight = False
-                    self._notification_queue.task_done()
-
-            except asyncio.CancelledError:
-                break
+            failed = False
+            self._in_flight = True
+            try:
+                await self._process_notification(event)
             except Exception as e:
                 logger.exception("Error in notification worker: %s", e)
+                failed = True
+            finally:
+                self._in_flight = False
+                queue.task_done()
+
+            if failed:
+                # Back off after the item is marked done, so a drain never waits on it
                 await asyncio.sleep(1)
 
     def _senders(self) -> dict[str, Any]:

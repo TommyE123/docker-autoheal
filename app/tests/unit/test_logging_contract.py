@@ -233,10 +233,10 @@ class TestErrorsLoggedWithTraceback:
     @pytest.mark.asyncio
     async def test_notification_worker_error(self, caplog, monkeypatch):
         manager = NotificationManager()
-        manager._running = True
 
         async def failing_process(event):
-            manager._running = False
+            # Ends the worker once this event is handled
+            manager._notification_queue.shutdown()
             raise RuntimeError("cannot notify")
 
         monkeypatch.setattr(manager, "_process_notification", failing_process)
