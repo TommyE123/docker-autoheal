@@ -242,7 +242,7 @@ class TestErrorsLoggedWithTraceback:
         monkeypatch.setattr(manager, "_process_notification", failing_process)
         await manager._notification_queue.put(_make_event("restart"))
 
-        await manager._notification_worker()
+        await manager._notification_worker(manager._notification_queue)
 
         assert_error_with_traceback(
             caplog, "Error in notification worker: cannot notify", RuntimeError

@@ -331,33 +331,28 @@ class NotificationManager:
         # Check if event type matches any filter
         return event.event_type in event_filters
 
-    async def _notification_worker(self, queue: asyncio.Queue[AutoHealEvent] | None = None) -> None:
+    async def _notification_worker(self, queue: asyncio.Queue[AutoHealEvent]) -> None:
         """Background worker that processes the notification queue.
 
         Runs until the queue is shut down and empty. ``queue`` is the queue
         this worker serves; start() replaces the manager's queue on a restart.
         """
-        if queue is None:
-            queue = self._notification_queue
         while True:
             try:
                 event = await queue.get()
             except asyncio.QueueShutDown:
                 return
 
-            failed = False
             self._in_flight = True
             try:
-                await self._process_notification(event)
+                try:
+                    await self._process_notification(event)
+                finally:
+                    # Marked done before any back-off below, so a drain never waits on it
+                    self._in_flight = False
+                    queue.task_done()
             except Exception as e:
                 logger.exception("Error in notification worker: %s", e)
-                failed = True
-            finally:
-                self._in_flight = False
-                queue.task_done()
-
-            if failed:
-                # Back off after the item is marked done, so a drain never waits on it
                 await asyncio.sleep(1)
 
     def _senders(self) -> dict[str, Any]:

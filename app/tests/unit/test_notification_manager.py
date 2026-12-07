@@ -808,7 +808,7 @@ async def test_notification_worker_recovers_after_processing_error(
     manager._running = True
     await manager._notification_queue.put(_make_event("restart"))
     await manager._notification_queue.put(_make_event("restart"))
-    worker = asyncio.create_task(manager._notification_worker())
+    worker = asyncio.create_task(manager._notification_worker(manager._notification_queue))
 
     for _ in range(200):
         if len(fake_session(manager).calls) >= 1:
@@ -1190,6 +1190,62 @@ async def test_restart_uses_a_fresh_queue_and_the_old_worker_is_gone(
 
 
 @pytest.mark.asyncio
+async def test_queue_shutdown_flag_tracks_start_stop_and_restart(
+    monkeypatch, isolated_config_manager
+):
+    """The flag is False while the queue is open, True once stop() shut it down,
+    and False again after a restart gave the manager a new queue."""
+    session = _GatedSession()
+    session.release.set()
+    instance = await _started_manager(monkeypatch, isolated_config_manager, session)
+    assert instance._queue_shutdown is False
+
+    await asyncio.wait_for(instance.stop(), timeout=5)
+    assert instance._queue_shutdown is True
+
+    await instance.start()
+    assert instance._queue_shutdown is False
+    await asyncio.wait_for(instance.stop(), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_worker_backs_off_one_second_after_a_failure_once_the_item_is_done(
+    monkeypatch, manager
+):
+    """A failed notification is marked done first, then the worker waits 1 s, once.
+    The worker keeps going and delivers the next event."""
+    sleeps: list[tuple[float | None, bool]] = []
+    real_sleep = asyncio.sleep
+
+    async def recording_sleep(delay, *args):
+        sleeps.append((delay, manager._in_flight))
+        await real_sleep(0)
+
+    monkeypatch.setattr("app.notifications.notification_manager.asyncio.sleep", recording_sleep)
+
+    processed: list[str] = []
+
+    async def flaky_process(event):
+        processed.append(event.container_name)
+        if len(processed) == 1:
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(manager, "_process_notification", flaky_process)
+
+    queue = manager._notification_queue
+    await queue.put(_named_event("first"))
+    await queue.put(_named_event("second"))
+    worker = asyncio.create_task(manager._notification_worker(queue))
+    queue.shutdown()
+    await asyncio.wait_for(worker, timeout=5)
+
+    assert processed == ["first", "second"]
+    # (delay, was an item still in flight when the worker backed off)
+    assert [entry for entry in sleeps if entry[0] == 1] == [(1, False)]
+    assert queue.empty()
+
+
+@pytest.mark.asyncio
 async def test_start_after_stop_without_a_worker_gets_a_working_queue(
     monkeypatch, isolated_config_manager
 ):
@@ -1212,19 +1268,6 @@ async def test_start_after_stop_without_a_worker_gets_a_working_queue(
     await asyncio.wait_for(instance.stop(), timeout=5)
 
     assert session.completed == ["after-restart"]
-
-
-@pytest.mark.asyncio
-async def test_worker_without_an_argument_serves_the_managers_queue(
-    isolated_config_manager, manager
-):
-    _configure_webhook(isolated_config_manager)
-    await manager._notification_queue.put(_make_event("restart"))
-    manager._notification_queue.shutdown()
-
-    await asyncio.wait_for(manager._notification_worker(), timeout=5)
-
-    assert len(fake_session(manager).calls) == 1
 
 
 @pytest.mark.asyncio
