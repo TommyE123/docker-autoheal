@@ -82,8 +82,7 @@ excludes `.devcontainer/package.json` from analysis (`sonar.exclusions`).
 ## Version pinning policy
 
 * **Python**: exact versions (`==`) are used throughout `requirements.txt`
-  and `requirements-dev.txt`. The one exception is the temporary cap
-  `opentelemetry-api<1.46`, a workaround for FastAPI 0.165.x. Issue #380 tracks its removal.
+  and `requirements-dev.txt`.
 
   The packages that previously used `~=` (`pydantic`, `aiohttp`) were switched
   to `==` at their already-installed versions rather than being upgraded. Every subsequent
