@@ -1,3 +1,4 @@
 skip-check:
-  # Non-root user deferred, see issue #19.
+  # Accepted exception: the container runs as root because it needs Docker socket access and
+  # writable /data. Not planned, see closed issue #2.
   - CKV_DOCKER_3
