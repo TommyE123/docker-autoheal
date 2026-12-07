@@ -1,34 +1,28 @@
-# PR-Agent configuration (issue #384). PR-Agent reads this file from the default branch,
+# PR-Agent configuration (issues #384 and #397). PR-Agent reads this file from the default branch,
 # so a pull request cannot change the settings used to review it.
 # Reference: https://github.com/The-PR-Agent/pr-agent/blob/v0.51.0/pr_agent/settings/configuration.toml
 
 [config]
-# OpenRouter's free router. Free models only: no paid fallback.
-model = "openrouter/free"
+# The model is not set here: .github/workflows/pr-agent.yml passes it per run
+# (--config.model) from the PR_REVIEW_MODEL_PRIMARY and PR_REVIEW_MODEL_SECONDARY variables.
+# No fallback model: a failed review is reported, never silently rerun on another model.
 fallback_models = []
-# Show the model, tokens and time taken at the end of each review comment.
+# Keep model, tokens and time in each unpublished review, and PR-Agent's own cost figure
+# (rounded to cents), for the workflow artifacts.
 output_run_details = true
+output_run_cost = true
 # Repository review guidance, read from the default branch only.
 repo_context_files = ["REVIEW.md"]
 repo_context_from_default_branch = true
-# Free models that reason can spend their whole output allowance before answering and
-# return nothing (finish_reason "length"). Retry once instead of failing at once: the retry
-# goes back through the free router, so it may reach a different model.
+# Reasoning models can spend their whole output allowance before answering and return
+# nothing (finish_reason "length"). Retry once on the same model instead of failing at once.
 retry_same_model_on_length = true
 
 [openrouter]
 # Ask reasoning models to think less, leaving room in the output allowance for the review.
 reasoning_effort = "low"
 
-[github_action_config]
-auto_review = true
-# Advisory only: never rewrite the PR description or push code suggestions.
-auto_describe = false
-auto_improve = false
-pr_actions = ["opened", "reopened", "ready_for_review", "synchronize"]
-
 [pr_reviewer]
-persistent_finding_state = true
 # Match REVIEW.md's cap of five findings (PR-Agent's default is six).
 num_max_findings = 5
 # Keep the tests and security sections; drop the effort estimate.

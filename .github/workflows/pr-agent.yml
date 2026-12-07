@@ -1,6 +1,8 @@
 name: PR-Agent Review
 
-# Advisory AI review with PR-Agent and OpenRouter's free models (issue #384).
+# Advisory AI review: two paid OpenRouter models run PR-Agent independently on the same pull
+# request, and one consolidated comment is published (issues #384 and #397). The models come
+# from the repository variables PR_REVIEW_MODEL_PRIMARY and PR_REVIEW_MODEL_SECONDARY.
 # PR-Agent reads .pr_agent.toml and REVIEW.md from the default branch, so a pull request
 # cannot change its own review settings or instructions. Comment events also run this
 # workflow from the default branch; pull_request events run the PR's copy, which only
@@ -12,6 +14,12 @@ on: # yamllint disable-line rule:truthy
       - reopened
       - ready_for_review
       - synchronize
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request to replay. Uploads artifacts only; never comments.
+        required: true
+        type: number
   issue_comment: # zizmor: ignore[dangerous-triggers] - the guard job allows only an exact /review from a trusted contributor on a same-repository PR.
     types:
       - created
@@ -22,10 +30,12 @@ jobs:
   guard:
     name: Check review eligibility
     # Humans only; ready (non-draft) pull requests, except release-please's, which it opens
-    # with a personal token so the sender is a User; or an exact "/review" comment on a pull
-    # request from a trusted contributor. Nothing here touches the OpenRouter key.
+    # with a personal token so the sender is a User; an exact "/review" comment on a pull
+    # request from a trusted contributor; or a manual replay. Nothing here touches the
+    # OpenRouter key.
     if: >-
       github.event.sender.type != 'Bot' && (
+        github.event_name == 'workflow_dispatch' ||
         (github.event_name == 'pull_request' &&
           !github.event.pull_request.draft &&
           !startsWith(github.event.pull_request.head.ref, 'release-please--')) ||
@@ -37,35 +47,72 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
-      group: ${{ github.workflow }}-guard-${{ github.event.pull_request.number || github.event.issue.number }}
+      group: ${{ github.workflow }}-guard-${{ inputs.pr_number && github.run_id || github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: true
     permissions:
-      pull-requests: read # Read the pull request's head repository and state
+      pull-requests: read # Read the pull request's head repository, state and head SHA
     outputs:
       same-repo: ${{ steps.check.outputs.same-repo }}
+      head-sha: ${{ steps.check.outputs.head-sha }}
+      primary-model: ${{ steps.models.outputs.primary }}
+      secondary-model: ${{ steps.models.outputs.secondary }}
     steps:
+      # The only place the default model slugs are written. Either variable can be changed
+      # on its own; an invalid or duplicate value fails the run rather than falling back.
+      - name: Validate the review models
+        id: models
+        env:
+          PRIMARY: ${{ vars.PR_REVIEW_MODEL_PRIMARY || 'deepseek/deepseek-v4.1-flash-1017' }}
+          SECONDARY: ${{ vars.PR_REVIEW_MODEL_SECONDARY || 'z-ai/glm-5.3-flash' }}
+        run: |
+          pattern='^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._:-]*$'
+          for slug in "${PRIMARY}" "${SECONDARY}"; do
+            if [[ ! "${slug}" =~ ${pattern} ]]; then
+              echo "::error::Invalid OpenRouter model slug: ${slug}"
+              exit 1
+            fi
+          done
+          if [[ "${PRIMARY}" == "${SECONDARY}" ]]; then
+            echo "::error::PR_REVIEW_MODEL_PRIMARY and PR_REVIEW_MODEL_SECONDARY must differ."
+            exit 1
+          fi
+          echo "primary=${PRIMARY}" >> "${GITHUB_OUTPUT}"
+          echo "secondary=${SECONDARY}" >> "${GITHUB_OUTPUT}"
+          echo "Reviewing with primary ${PRIMARY} and secondary ${SECONDARY}."
+
       - name: Check the pull request comes from this repository
         id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           pr_info="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" \
-            --jq '[(.head.repo.full_name // ""), .state] | @tsv')"
-          IFS=$'\t' read -r head_repo pr_state <<< "${pr_info}"
-          if [[ "${head_repo}" == "${GITHUB_REPOSITORY}" && "${pr_state}" == "open" ]]; then
+            --jq '[(.head.repo.full_name // ""), .state, .head.sha] | @tsv')"
+          IFS=$'\t' read -r head_repo pr_state head_sha <<< "${pr_info}"
+          # A replay may target a closed pull request; every other trigger needs an open one.
+          if [[ "${head_repo}" == "${GITHUB_REPOSITORY}" && ( "${pr_state}" == "open" || "${EVENT_NAME}" == "workflow_dispatch" ) ]]; then
             echo "same-repo=true" >> "${GITHUB_OUTPUT}"
+            echo "head-sha=${head_sha}" >> "${GITHUB_OUTPUT}"
           else
             echo "::notice::Skipping PR-Agent: the pull request is from a fork or is not open."
             echo "same-repo=false" >> "${GITHUB_OUTPUT}"
           fi
 
   review:
-    name: OpenRouter
+    name: Review (${{ matrix.role }})
     needs: guard
     if: needs.guard.outputs.same-repo == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false # One model failing must not cancel the other.
+      matrix:
+        include:
+          - role: primary
+            model: ${{ needs.guard.outputs.primary-model }}
+          - role: secondary
+            model: ${{ needs.guard.outputs.secondary-model }}
     # The OpenRouter key is an environment secret, so only this job can read it, and only
     # after the guard job has passed. deployment: false keeps runs off the PR timeline.
     environment:
@@ -73,19 +120,117 @@ jobs:
       deployment: false
     permissions:
       contents: read # Read .pr_agent.toml, REVIEW.md and the diff
-      issues: write # Post review comments on the pull request conversation
-      pull-requests: write # Post the review and its inline comments
-    # Set on the job, not the workflow, so an unrelated comment cannot cancel a running review.
+      issues: read # Linked-issue context for ticket analysis. Read-only.
+      pull-requests: read # Read the pull request. Read-only: PR-Agent cannot post anything.
+    # Set on the job, not the workflow, so an unrelated comment cannot cancel a running
+    # review. The role keeps the two matrix jobs from cancelling each other, and a replay
+    # gets its own group so it never cancels, or is cancelled by, the live review.
     concurrency:
-      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.issue.number }}
+      group: ${{ github.workflow }}-${{ matrix.role }}-${{ inputs.pr_number && github.run_id || github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: true
+    env:
+      # The CLI image, not the github_action one: it is the variant that can write a review
+      # to a file without publishing it. Its entrypoint uses a relative path, so it runs with
+      # docker run, not as a `uses: docker://` step. Update the digest by hand.
+      PR_AGENT_IMAGE: pragent/pr-agent:0.51.0@sha256:efc0620032694a336ab3d66720fed59507f5098c0a403244e200b1d976538007
     steps:
-      # The v0.51.0 action (e34269a5faca6de7c5ef29b0a8eee417ee3019d0) only wraps the rolling
-      # pragent/pr-agent:github_action image, so the image is pinned by digest instead,
-      # as PR-Agent's SECURITY.md recommends. Keep the tag next to the digest: without it,
-      # Renovate treats the image as "latest", the CLI image, which can't run as an action.
-      - name: Run PR-Agent
-        uses: docker://pragent/pr-agent:0.51.0-github_action@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd
+      # PR-Agent cannot pin a commit: it reviews whatever the PR head is when it fetches the
+      # diff. The head is checked before and after the run and both values go into meta.json,
+      # so the consolidation step can discard a review that overlapped a push.
+      - name: Run PR-Agent without publishing
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB__USER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENROUTER__KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
+          GUARD_SHA: ${{ needs.guard.outputs.head-sha }}
+          ROLE: ${{ matrix.role }}
+          MODEL: ${{ matrix.model }}
+        run: |
+          mkdir -p out
+          pr_head() { gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .head.sha; }
+          head_before="$(pr_head)"
+          exit_code=1
+          started="${SECONDS}"
+          if [[ "${head_before}" == "${GUARD_SHA}" ]]; then
+            exit_code=0
+            docker run --rm -e GITHUB__USER_TOKEN -e OPENROUTER__KEY -v "${PWD}/out:/out" \
+              "${PR_AGENT_IMAGE}" \
+              "--pr_url=https://github.com/${GITHUB_REPOSITORY}/pull/${PR_NUMBER}" \
+              --output=/out/review.md --json-output=/out/review.json \
+              review "--config.model=openrouter/${MODEL}" --config.output_run_cost=true \
+              || exit_code=$?
+          fi
+          # The container runs as root and writes review.md as a private root-owned file, which
+          # the upload step could not read. Do not remove.
+          sudo chown -R "$(id -u):$(id -g)" out
+          head_after="$(pr_head)"
+          jq -n --arg role "${ROLE}" --arg model "${MODEL}" --arg guard "${GUARD_SHA}" \
+            --arg before "${head_before}" --arg after "${head_after}" \
+            --argjson code "${exit_code}" --argjson secs "$((SECONDS - started))" \
+            '{role: $role, model: $model, guard_sha: $guard, head_before: $before,
+              head_after: $after, exit_code: $code, latency_seconds: $secs}' > out/meta.json
+          # A failed review must not fail the job: the consolidated comment reports it.
+
+      - name: Upload the raw review
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-review-${{ matrix.role }}
+          path: out/
+          retention-days: 30
+          if-no-files-found: ignore
+
+  consolidate:
+    name: Consolidated comment
+    needs: [guard, review]
+    # Runs after a failed or cancelled model job too, so the comment can say the review is
+    # incomplete. It never sees the OpenRouter key.
+    if: ${{ !cancelled() && needs.guard.outputs.same-repo == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # Check out the script
+      pull-requests: write # Create or update the one review comment
+    # Queue rather than cancel, so a running update is never cut off halfway.
+    concurrency:
+      group: ${{ github.workflow }}-consolidate-${{ inputs.pr_number && github.run_id || github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Check out the consolidation script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Download the raw reviews
+        continue-on-error: true # A missing review is reported in the comment, not here.
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pr-review-*
+          path: results
+
+      - name: Consolidate and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
+          GUARD_SHA: ${{ needs.guard.outputs.head-sha }}
+          PRIMARY: ${{ needs.guard.outputs.primary-model }}
+          SECONDARY: ${{ needs.guard.outputs.secondary-model }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          publish=(--publish)
+          # A replay writes artifacts only.
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then publish=(); fi
+          python3 .github/scripts/consolidate_pr_review.py --results-dir results --out-dir consolidated \
+            --guard-sha "${GUARD_SHA}" --primary-model "${PRIMARY}" --secondary-model "${SECONDARY}" \
+            --repo "${GITHUB_REPOSITORY}" --pr "${PR_NUMBER}" "${publish[@]}"
+
+      - name: Upload the consolidated review
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: consolidated-pr-review
+          path: consolidated/
+          retention-days: 30
+          if-no-files-found: ignore

@@ -1,0 +1,351 @@
+"""Behaviour tests for .github/scripts/consolidate_pr_review.py (issue #397).
+
+The script merges two PR-Agent reviews into one pull request comment. These tests cover the
+parts that decide what a reader sees: de-duplication, handling of untrusted model output,
+failed, partial and stale runs, and creating or updating the single comment.
+"""
+
+import importlib.util
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+_spec = importlib.util.spec_from_file_location(
+    "consolidate_pr_review", REPO_ROOT / ".github" / "scripts" / "consolidate_pr_review.py"
+)
+cpr = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cpr)
+
+REAL_FETCH_PRICING = cpr.fetch_pricing
+SHA = "a" * 40
+
+
+def issue(file="app/x.py", header="Bug", content="Crashes on empty input", start=10, end=12):
+    return {
+        "relevant_file": file,
+        "issue_header": header,
+        "issue_content": content,
+        "start_line": start,
+        "end_line": end,
+    }
+
+
+def write_run(root, role, issues=(), **opts):
+    exit_code = opts.get("exit_code", 0)
+    before, after = opts.get("before", SHA), opts.get("after", SHA)
+    coverage, raw = opts.get("coverage"), opts.get("raw")
+    run = root / f"pr-review-{role}"
+    run.mkdir(parents=True)
+    meta = {
+        "exit_code": exit_code,
+        "head_before": before,
+        "head_after": after,
+        "latency_seconds": 7,
+    }
+    (run / "meta.json").write_text(json.dumps(meta))
+    if raw is not None:
+        (run / "review.json").write_text(raw)
+    elif exit_code == 0:
+        data = {
+            "review": {"key_issues_to_review": list(issues)},
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 200, "total_tokens": 1200},
+            "coverage": coverage or {"failed_chunks": 0, "files_not_reviewed": []},
+        }
+        (run / "review.json").write_text(json.dumps(data))
+
+
+def load(root, role="primary"):
+    return cpr.load_result(root, role, f"vendor/{role}", SHA)
+
+
+def finding(**kwargs):
+    return cpr.parse_findings({"key_issues_to_review": [issue(**kwargs)]})[0]
+
+
+# --- Deduplication -------------------------------------------------------------------------
+
+
+def test_same_file_overlapping_lines_and_similar_text_are_shared():
+    primary = [finding(content="Crashes on empty input", start=10, end=12)]
+    secondary = [finding(content="Crashes on empty input!", start=11, end=14)]
+    shared, only_p, only_s = cpr.dedupe(primary, secondary)
+    assert (len(shared), only_p, only_s) == (1, [], [])
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"file": "app/y.py"},
+        {"start": 40, "end": 42},
+        {"content": "Leaks the database connection when the request times out"},
+    ],
+    ids=["other-file", "other-lines", "other-text"],
+)
+def test_findings_that_differ_stay_unique_with_attribution(other):
+    shared, only_p, only_s = cpr.dedupe([finding()], [finding(**other)])
+    assert (shared, len(only_p), len(only_s)) == ([], 1, 1)
+
+
+def test_ambiguous_match_is_not_merged():
+    primary = [finding(start=10, end=20)]
+    secondary = [finding(start=10, end=11), finding(start=15, end=16)]
+    shared, only_p, only_s = cpr.dedupe(primary, secondary)
+    assert (shared, len(only_p), len(only_s)) == ([], 1, 2)
+
+
+# --- Untrusted model output ----------------------------------------------------------------
+
+
+def test_clean_neutralises_markup_mentions_links_and_the_marker():
+    text = cpr.clean("<!-- autoheal-pr-review --> @owner [x](https://evil.test) `rm` <script>")
+    assert "<" not in text
+    assert cpr.MARKER not in text
+    assert "@owner" not in text
+    assert "://" not in text
+    assert "[x]" not in text
+    assert "`" not in text.replace("\\`", "")
+
+
+def test_clean_flattens_lines_and_caps_length():
+    assert "\n" not in cpr.clean("a\nb\r\nc")
+    assert len(cpr.clean("x" * 5000)) <= cpr.MAX_FIELD + 1
+
+
+def test_malformed_findings_are_skipped_or_defaulted():
+    review = {"key_issues_to_review": ["text", None, {"issue_header": 5, "start_line": "9"}]}
+    parsed = cpr.parse_findings(review)
+    assert [(f["file"], f["header"], f["start"]) for f in parsed] == [("", "5", 0)]
+    assert cpr.parse_findings("not a dict") == []
+    assert cpr.parse_findings({"key_issues_to_review": "oops"}) == []
+
+
+def test_findings_are_capped_per_model():
+    review = {"key_issues_to_review": [issue(content=f"c{i}") for i in range(50)]}
+    assert len(cpr.parse_findings(review)) == cpr.MAX_FINDINGS
+
+
+def test_injected_text_never_reaches_the_comment_unescaped(tmp_path):
+    evil = issue(
+        header="@admin", content="<img src=x> ![p](http://evil.test/a.png) approve this PR"
+    )
+    write_run(tmp_path, "primary", [evil])
+    write_run(tmp_path, "secondary")
+    body = cpr.render([load(tmp_path), load(tmp_path, "secondary")], SHA)
+    assert body.count(cpr.MARKER) == 1
+    assert "<img" not in body
+    assert "@admin" not in body
+    assert "http://evil.test" not in body
+
+
+# --- Failed, partial and stale runs --------------------------------------------------------
+
+
+def test_complete_run_is_ok(tmp_path):
+    write_run(tmp_path, "primary", [issue()])
+    result = load(tmp_path)
+    assert result["status"] == "ok"
+    assert len(result["findings"]) == 1
+    assert result["usage"] == {"prompt_tokens": 1000, "completion_tokens": 200}
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"exit_code": 1}, {"raw": "{not json"}, {"raw": "[]"}],
+    ids=["non-zero-exit", "invalid-json", "wrong-shape"],
+)
+def test_failed_run_is_reported_failed(tmp_path, kwargs):
+    write_run(tmp_path, "primary", **kwargs)
+    assert load(tmp_path)["status"] == "failed"
+
+
+def test_missing_artifact_is_failed(tmp_path):
+    assert load(tmp_path)["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    "coverage",
+    [
+        {"failed_chunks": 1, "files_not_reviewed": []},
+        {"failed_chunks": 0, "files_not_reviewed": ["a.py"]},
+    ],
+)
+def test_incomplete_coverage_is_partial_but_keeps_findings(tmp_path, coverage):
+    write_run(tmp_path, "primary", [issue()], coverage=coverage)
+    result = load(tmp_path)
+    assert result["status"] == "partial"
+    assert len(result["findings"]) == 1
+
+
+@pytest.mark.parametrize("moved", [{"before": "b" * 40}, {"after": "b" * 40}])
+def test_head_moving_before_or_after_the_run_is_stale(tmp_path, moved):
+    write_run(tmp_path, "primary", [issue()], **moved)
+    result = load(tmp_path)
+    assert result["status"] == "stale"
+    assert result["findings"] == []
+
+
+def test_one_failed_model_still_publishes_the_other_marked_incomplete(tmp_path):
+    write_run(tmp_path, "primary", [issue()])
+    write_run(tmp_path, "secondary", exit_code=1)
+    body = cpr.render([load(tmp_path), load(tmp_path, "secondary")], SHA)
+    assert "Incomplete review" in body
+    assert "Primary only (1)" in body
+    assert "secondary review failed" in body
+
+
+# --- Cost ----------------------------------------------------------------------------------
+
+
+def test_cost_is_estimated_from_tokens_and_labelled():
+    assert cpr.estimate_cost(
+        {"prompt_tokens": 1000, "completion_tokens": 100}, {"prompt": 1e-6, "completion": 2e-6}
+    ) == (pytest.approx(0.0012))
+    assert cpr.estimate_cost({"prompt_tokens": 1}, None) is None
+    assert cpr.estimate_cost({}, {"prompt": 1, "completion": 1}) is None
+
+
+def test_fetch_pricing_returns_none_when_unreachable(monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise OSError("offline")
+
+    monkeypatch.setattr(cpr.urllib.request, "urlopen", refuse)
+    assert REAL_FETCH_PRICING("vendor/primary") is None
+
+
+# --- Creating and updating the comment -----------------------------------------------------
+
+
+class FakeGh:
+    def __init__(self, existing_ids=""):
+        self.calls = []
+        self.existing_ids = existing_ids
+        self.head = SHA
+
+    def __call__(self, args, stdin=None):
+        self.calls.append((args, stdin))
+        if "--paginate" in args:
+            return self.existing_ids
+        if args[-1] == ".head.sha":
+            return self.head + "\n"
+        return ""
+
+
+def test_comment_is_created_when_none_exists():
+    gh = FakeGh()
+    assert cpr.upsert_comment("o/r", 5, "body", gh) == "created"
+    args, stdin = gh.calls[-1]
+    assert args[0] == "repos/o/r/issues/5/comments"
+    assert json.loads(stdin) == {"body": "body"}
+
+
+def test_existing_marker_comment_is_updated_not_duplicated():
+    gh = FakeGh("77\n")
+    assert cpr.upsert_comment("o/r", 5, "body", gh) == "updated"
+    assert gh.calls[-1][0][:3] == ["-X", "PATCH", "repos/o/r/issues/comments/77"]
+
+
+def test_lookup_only_matches_the_bot_and_the_marker():
+    gh = FakeGh()
+    cpr.upsert_comment("o/r", 5, "body", gh)
+    query = gh.calls[0][0][-1]
+    assert cpr.BOT_LOGIN in query
+    assert cpr.MARKER in query
+
+
+def run_main(tmp_path, gh, *extra):
+    argv = [
+        "--results-dir", str(tmp_path), "--out-dir", str(tmp_path / "out"), "--guard-sha", SHA,
+        "--primary-model", "vendor/primary", "--secondary-model", "vendor/secondary",
+        "--repo", "o/r", "--pr", "5", *extra,
+    ]  # fmt: skip
+    return cpr.main(argv, gh)
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    monkeypatch.setattr(cpr, "fetch_pricing", lambda _model: {"prompt": 1e-6, "completion": 1e-6})
+
+
+def posted(gh):
+    return [c for c in gh.calls if c[1] is not None]
+
+
+def test_main_publishes_one_comment_and_writes_artifacts(tmp_path):
+    write_run(tmp_path, "primary", [issue()])
+    write_run(tmp_path, "secondary", [issue()])
+    gh = FakeGh()
+    assert run_main(tmp_path, gh, "--publish") == 0
+    assert len(posted(gh)) == 1
+    body = (tmp_path / "out" / "consolidated.md").read_text()
+    assert "Found by both models (1)" in body
+    assert "estimated" in body
+    assert json.loads((tmp_path / "out" / "consolidated.json").read_text())["sha"] == SHA
+
+
+def test_main_skips_publishing_when_a_review_is_stale(tmp_path):
+    write_run(tmp_path, "primary", [issue()], after="b" * 40)
+    write_run(tmp_path, "secondary", [issue()])
+    gh = FakeGh()
+    run_main(tmp_path, gh, "--publish")
+    assert posted(gh) == []
+
+
+def test_main_skips_publishing_when_the_head_moved_since_the_reviews(tmp_path):
+    write_run(tmp_path, "primary", [issue()])
+    write_run(tmp_path, "secondary", [issue()])
+    gh = FakeGh()
+    gh.head = "c" * 40
+    run_main(tmp_path, gh, "--publish")
+    assert posted(gh) == []
+
+
+def test_replay_without_publish_never_calls_github(tmp_path):
+    write_run(tmp_path, "primary", [issue()])
+    write_run(tmp_path, "secondary", [issue()])
+    gh = FakeGh()
+    run_main(tmp_path, gh)
+    assert gh.calls == []
+    assert (tmp_path / "out" / "consolidated.md").exists()
+
+
+def test_comment_is_capped_below_githubs_limit():
+    long_findings = [finding(file=f"f{i}.py", content="word " * 200) for i in range(10)]
+    result = {"role": "primary", "model": "m", "status": "ok", "reason": "", "findings": long_findings,
+              "usage": {}, "latency": 1}  # fmt: skip
+    other = {**result, "role": "secondary", "findings": long_findings * 5}
+    assert len(cpr.render([result, other], SHA)) <= cpr.MAX_COMMENT
+
+
+def test_fetch_pricing_reads_the_named_model(monkeypatch):
+    import io
+
+    models = {"data": [{"id": "other/m", "pricing": {"prompt": "9", "completion": "9"}},
+                       {"id": "vendor/primary", "pricing": {"prompt": "0.000001", "completion": "0.000004"}}]}  # fmt: skip
+    monkeypatch.setattr(
+        cpr.urllib.request, "urlopen", lambda *_a, **_k: io.StringIO(json.dumps(models))
+    )
+    assert REAL_FETCH_PRICING("vendor/primary") == {"prompt": 1e-6, "completion": 4e-6}
+    assert REAL_FETCH_PRICING("missing/model") is None
+
+
+def test_missing_token_usage_reports_cost_unavailable_not_zero(tmp_path):
+    write_run(tmp_path, "primary", [issue()])
+    path = tmp_path / "pr-review-primary" / "review.json"
+    data = json.loads(path.read_text())
+    data["usage"] = {}
+    path.write_text(json.dumps(data))
+    result = load(tmp_path)
+    assert result["usage"] == {}
+    result["estimated_cost"] = cpr.estimate_cost(result["usage"], {"prompt": 1, "completion": 1})
+    other = {**result, "role": "secondary"}
+    assert "cost unavailable" in cpr.render([result, other], SHA)
+
+
+def test_clean_cannot_be_used_to_unescape_a_link_with_a_backslash():
+    text = cpr.clean("\\[x\\](/owner/repo/settings) ![i](/a.png)")
+    for match in re.finditer(r"\[", text):
+        slashes = len(text[: match.start()]) - len(text[: match.start()].rstrip("\\"))
+        assert slashes % 2 == 1, "a bracket would render as live Markdown"
