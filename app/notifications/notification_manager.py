@@ -151,6 +151,8 @@ class NotificationManager:
         self._notification_queue: asyncio.Queue[AutoHealEvent] = asyncio.Queue()
         self._worker_task: asyncio.Task | None = None
         self._running = False
+        # True once stop() has shut the queue down; start() then needs a new one.
+        self._queue_shutdown = False
         self._in_flight = False
 
     async def start(self) -> None:
@@ -160,11 +162,12 @@ class NotificationManager:
             return
 
         self._running = True
-        if self._worker_task is not None:
+        if self._queue_shutdown:
             # A queue that has been shut down cannot be reopened. Starting again
             # after stop() uses a new one, so nothing queued before the restart is
             # sent after it. (Events queued before the very first start are kept.)
             self._notification_queue = asyncio.Queue()
+            self._queue_shutdown = False
         self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
         self._worker_task = asyncio.create_task(
             self._notification_worker(self._notification_queue), name="notification-worker"
@@ -181,6 +184,7 @@ class NotificationManager:
         # notification mid-send. This is stop()'s first step before any await.
         queue = self._notification_queue
         queue.shutdown()
+        self._queue_shutdown = True
 
         try:
             with suppress(TimeoutError):

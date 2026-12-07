@@ -1009,7 +1009,7 @@ async def test_send_event_notification_during_drain_is_dropped_and_logged(
 
     stop_task = asyncio.create_task(instance.stop())
     # stop() shuts the queue before its first await
-    await _wait_until(lambda: instance._notification_queue._is_shutdown)
+    await _wait_until(lambda: instance._queue_shutdown)
     assert not stop_task.done()
 
     with caplog.at_level(logging.WARNING):
@@ -1177,6 +1177,31 @@ async def test_restart_uses_a_fresh_queue_and_the_old_worker_is_gone(
     await instance.start()
     assert instance._notification_queue is not first_queue
 
+    await instance.send_event_notification(_named_event("after-restart"))
+    await _wait_until(lambda: session.completed)
+    await asyncio.wait_for(instance.stop(), timeout=5)
+
+    assert session.completed == ["after-restart"]
+
+
+@pytest.mark.asyncio
+async def test_start_after_stop_without_a_worker_gets_a_working_queue(
+    monkeypatch, isolated_config_manager
+):
+    """stop() shuts the queue even when no worker was ever created; start() must replace it."""
+    session = _GatedSession()
+    session.release.set()
+    monkeypatch.setattr(
+        "app.notifications.notification_manager.aiohttp.ClientSession",
+        lambda *args, **kwargs: session,
+    )
+    _configure_webhook(isolated_config_manager)
+    instance = NotificationManager()
+    instance._running = True
+    assert instance._worker_task is None
+
+    await asyncio.wait_for(instance.stop(), timeout=5)
+    await instance.start()
     await instance.send_event_notification(_named_event("after-restart"))
     await _wait_until(lambda: session.completed)
     await asyncio.wait_for(instance.stop(), timeout=5)
