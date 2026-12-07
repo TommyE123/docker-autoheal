@@ -14,13 +14,7 @@ output_run_cost = true
 # Repository review guidance, read from the default branch only.
 repo_context_files = ["REVIEW.md"]
 repo_context_from_default_branch = true
-# Reasoning models can spend their whole output allowance before answering and return
-# nothing (finish_reason "length"). Retry once on the same model instead of failing at once.
-retry_same_model_on_length = true
-
-[openrouter]
-# Ask reasoning models to think less, leaving room in the output allowance for the review.
-reasoning_effort = "low"
+# Reasoning effort and the length retry are set per run in .github/workflows/pr-agent.yml.
 
 [pr_reviewer]
 # Match REVIEW.md's cap of five findings (PR-Agent's default is six).

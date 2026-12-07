@@ -134,6 +134,11 @@ jobs:
       # docker run, not as a `uses: docker://` step. Update the digest by hand.
       PR_AGENT_IMAGE: pragent/pr-agent:0.51.0@sha256:efc0620032694a336ab3d66720fed59507f5098c0a403244e200b1d976538007
     steps:
+      # Reasoning is off and a length-truncated reply is not retried: DeepSeek spent about nine
+      # minutes reasoning at effort "low", returned nothing, and then did it again. These are
+      # arguments, not .pr_agent.toml settings, because the workflow is what the pull request
+      # under test controls (the toml is read from the default branch).
+      #
       # PR-Agent cannot pin a commit: it reviews whatever the PR head is when it fetches the
       # diff. The head is checked before and after the run and both values go into meta.json,
       # so the consolidation step can discard a review that overlapped a push.
@@ -163,6 +168,7 @@ jobs:
               "--pr_url=https://github.com/${GITHUB_REPOSITORY}/pull/${PR_NUMBER}" \
               --output=/out/review.md --json-output=/out/review.json \
               review "--config.model=openrouter/${MODEL}" --config.output_run_cost=true \
+              --openrouter.reasoning_effort=none --config.retry_same_model_on_length=false \
               || exit_code=$?
             docker rm -f "pr-review-${ROLE}" > /dev/null 2>&1 || true
           fi
