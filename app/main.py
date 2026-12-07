@@ -3,13 +3,16 @@ Main entry point for Docker Autoheal
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 import signal
 import sys
+import threading
+import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 
 import uvicorn
 from prometheus_client import start_http_server
@@ -68,8 +71,67 @@ STARTUP_STOP_GRACE_SECONDS = 1.0
 # notification drain overlap, each with its own 5s timeout, and a busy worker pool can delay the
 # thread wait) has to fit inside Docker's default 10 second stop timeout. That is an estimate,
 # not a guarantee. A stop that arrives during startup adds up to STARTUP_STOP_GRACE_SECONDS
-# more (about 9s in total).
+# more (about 9s in total). Stuck worker threads add EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS and
+# EXIT_THREAD_GRACE_SECONDS at the very end, after which `_exit_bounded` abandons them (about
+# 9.7s in total).
 UVICORN_GRACEFUL_SHUTDOWN_SECONDS = 3  # uvicorn types this setting as an int
+
+
+# How long the event loop waits for its default executor (`asyncio.to_thread` workers) at exit.
+# `asyncio.run()` otherwise waits up to 300s, and the interpreter joins non-daemon executor
+# threads at exit anyway, so a worker stuck in a Docker call would keep the process alive past
+# Docker's stop timeout. Whatever is still running after this is abandoned by `_exit_bounded`,
+# which adds this bound to the worst-case shutdown estimate above.
+EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS = 0.5
+
+# Threads that were told to stop (idle AnyIO workers started by Starlette) may not have ended yet
+# when `asyncio.run()` returns. `_exit_bounded` gives them this long, shared, before it treats
+# them as stuck.
+EXIT_THREAD_GRACE_SECONDS = 0.1
+
+
+class BoundedExecutorShutdownLoop(asyncio.SelectorEventLoop):
+    """Event loop whose default executor shutdown waits at most the bound above.
+
+    `asyncio.Runner.close()` calls `shutdown_default_executor()` with a 300s timeout, so the
+    cap has to be applied on the loop itself.
+    """
+
+    # The signature must match the stdlib method that `asyncio.Runner` calls.
+    async def shutdown_default_executor(self, timeout: float | None = None) -> None:  # noqa: ASYNC109
+        bound = EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS
+        await super().shutdown_default_executor(bound if timeout is None else min(timeout, bound))
+
+
+def _exit_bounded(exit_code: int) -> NoReturn:
+    """Exit with `exit_code`, without waiting for non-daemon threads that are still running.
+
+    A normal `sys.exit` is used unless threads outlived the loop's bounded executor shutdown.
+    Those would block interpreter exit, so log them, flush, and exit immediately. Docker's
+    restart is not cancelled by us dropping the connection, but its outcome is no longer
+    recorded here.
+    """
+    candidates = [
+        thread
+        for thread in threading.enumerate()
+        if thread is not threading.main_thread() and not thread.daemon and thread.is_alive()
+    ]
+    deadline = time.monotonic() + EXIT_THREAD_GRACE_SECONDS
+    for thread in candidates:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    stuck = sorted(thread.name for thread in candidates if thread.is_alive())
+    if stuck:
+        logger.warning(
+            "Forcing exit with code %s; threads still running at exit: %s",
+            exit_code,
+            ", ".join(stuck),
+        )
+        logging.shutdown()
+        for stream in (sys.stdout, sys.stderr):
+            with contextlib.suppress(Exception):  # a broken stream must not stop the exit
+                stream.flush()
+        os._exit(exit_code)
+    sys.exit(exit_code)
 
 
 class CancelledErrorFilter(logging.Filter):
@@ -450,4 +512,4 @@ async def main() -> int:
 
 if __name__ == "__main__":
     # Run the service
-    sys.exit(asyncio.run(main()))
+    _exit_bounded(asyncio.run(main(), loop_factory=BoundedExecutorShutdownLoop))

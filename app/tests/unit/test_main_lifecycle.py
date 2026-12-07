@@ -12,8 +12,14 @@ import asyncio
 import io
 import json
 import logging
+import os
 import signal
+import subprocess
+import sys
+import textwrap
+import time
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -21,10 +27,14 @@ import pytest
 import app.main as main_module
 from app.config.config_manager import AutoHealEvent
 from app.main import (
+    EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS,
+    EXIT_THREAD_GRACE_SECONDS,
     STARTUP_STOP_GRACE_SECONDS,
     UVICORN_GRACEFUL_SHUTDOWN_SECONDS,
     AutoHealService,
+    BoundedExecutorShutdownLoop,
     CancelledErrorFilter,
+    _exit_bounded,
     get_public_port,
     get_ui_url,
     signal_handler,
@@ -908,8 +918,225 @@ class TestShutdownBudget:
         cleanup = max(
             EVENT_THREAD_JOIN_TIMEOUT_SECONDS, NotificationManager.SHUTDOWN_DRAIN_TIMEOUT_SECONDS
         )
-        worst_case = 0.1 + UVICORN_GRACEFUL_SHUTDOWN_SECONDS + STARTUP_STOP_GRACE_SECONDS + cleanup
+        worst_case = (
+            0.1
+            + UVICORN_GRACEFUL_SHUTDOWN_SECONDS
+            + STARTUP_STOP_GRACE_SECONDS
+            + cleanup
+            + EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS
+            + EXIT_THREAD_GRACE_SECONDS
+        )
         assert worst_case < 10
+
+
+class TestBoundedExecutorShutdownLoop:
+    @pytest.mark.parametrize(
+        ("requested", "expected"),
+        [
+            (None, EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS),
+            (300, EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS),
+            (0.1, 0.1),
+        ],
+    )
+    def test_caps_the_executor_shutdown_timeout(self, requested, expected):
+        loop = BoundedExecutorShutdownLoop()
+        try:
+            with patch.object(
+                asyncio.SelectorEventLoop, "shutdown_default_executor", new_callable=AsyncMock
+            ) as base:
+                loop.run_until_complete(loop.shutdown_default_executor(requested))
+        finally:
+            loop.close()
+
+        base.assert_awaited_once_with(expected)
+
+
+class _ExitedError(Exception):
+    """Raised by the patched exit functions so `_exit_bounded` stops where the real one would."""
+
+
+def _fake_thread(name, *, daemon=False, alive=True):
+    thread = MagicMock()
+    thread.name = name
+    thread.daemon = daemon
+    thread.is_alive.return_value = alive
+    return thread
+
+
+class TestExitBounded:
+    @staticmethod
+    def _run(threads, caplog):
+        calls = MagicMock()
+        calls.os_exit.side_effect = _ExitedError
+        calls.sys_exit.side_effect = _ExitedError
+        with (
+            patch.object(main_module.threading, "enumerate", return_value=threads),
+            patch.object(main_module.threading, "main_thread", return_value=threads[0]),
+            patch.object(main_module.os, "_exit", calls.os_exit),
+            patch.object(main_module.sys, "exit", calls.sys_exit),
+            patch.object(main_module.logging, "shutdown", calls.logging_shutdown),
+            patch.object(main_module.sys, "stdout", calls.stdout),
+            patch.object(main_module.sys, "stderr", calls.stderr),
+            caplog.at_level("WARNING", logger=main_module.logger.name),
+            pytest.raises(_ExitedError),
+        ):
+            _exit_bounded(3)
+        return calls
+
+    def test_live_non_daemon_threads_force_exit_after_flushing(self, caplog):
+        main = _fake_thread("MainThread")
+        threads = [main, _fake_thread("asyncio_0"), _fake_thread("docker-events", daemon=True)]
+
+        calls = self._run(threads, caplog)
+
+        calls.os_exit.assert_called_once_with(3)
+        calls.sys_exit.assert_not_called()
+        names = [c[0] for c in calls.mock_calls]
+        assert names.index("logging_shutdown") < names.index("os_exit")
+        assert names.index("stdout.flush") < names.index("os_exit")
+        assert names.index("stderr.flush") < names.index("os_exit")
+        assert "Forcing exit with code 3" in caplog.text
+        assert "asyncio_0" in caplog.text
+        assert "docker-events" not in caplog.text
+
+    def test_only_main_and_daemon_threads_exit_normally(self, caplog):
+        main = _fake_thread("MainThread")
+        threads = [
+            main,
+            _fake_thread("docker-events", daemon=True),
+            _fake_thread("done", alive=False),
+        ]
+
+        calls = self._run(threads, caplog)
+
+        calls.sys_exit.assert_called_once_with(3)
+        calls.os_exit.assert_not_called()
+        calls.logging_shutdown.assert_not_called()
+        assert "Forcing exit" not in caplog.text
+
+    def test_thread_ending_within_the_grace_does_not_force_exit(self, caplog):
+        main = _fake_thread("MainThread")
+        stopping = _fake_thread("AnyIO worker thread")
+        stopping.is_alive.side_effect = [True, False]  # alive when listed, ended after the join
+
+        calls = self._run([main, stopping], caplog)
+
+        stopping.join.assert_called_once()
+        calls.sys_exit.assert_called_once_with(3)
+        calls.os_exit.assert_not_called()
+        assert "Forcing exit" not in caplog.text
+
+    def test_broken_stream_does_not_prevent_forced_exit(self, caplog):
+        main = _fake_thread("MainThread")
+        threads = [main, _fake_thread("asyncio_0")]
+        broken = MagicMock()
+        broken.flush.side_effect = ValueError("I/O operation on closed file")
+        calls = MagicMock()
+        calls.os_exit.side_effect = _ExitedError
+        with (
+            patch.object(main_module.threading, "enumerate", return_value=threads),
+            patch.object(main_module.threading, "main_thread", return_value=main),
+            patch.object(main_module.os, "_exit", calls.os_exit),
+            patch.object(main_module.logging, "shutdown"),
+            patch.object(main_module.sys, "stdout", broken),
+            patch.object(main_module.sys, "stderr", broken),
+            pytest.raises(_ExitedError),
+        ):
+            _exit_bounded(1)
+
+        calls.os_exit.assert_called_once_with(1)
+
+
+# Runs the production runner (`app.main` loop class and `_exit_bounded`) in a fresh interpreter,
+# with a to_thread worker that is cancelled while still running. Importing `app.main` creates
+# /data/logs and the module-level ConfigManager, so /data is made unwritable (their fallback
+# is ./data) and the working directory is a temporary one.
+_RUNNER_SCRIPT = textwrap.dedent(
+    """
+    import asyncio, pathlib, sys, threading, time
+
+    _mkdir = pathlib.Path.mkdir
+
+    def _mkdir_without_data(self, *args, **kwargs):
+        if str(self).startswith("/data"):
+            raise PermissionError(str(self))
+        return _mkdir(self, *args, **kwargs)
+
+    pathlib.Path.mkdir = _mkdir_without_data
+
+    import app.main as main_module
+
+    mode = sys.argv[1]
+    worker_seconds = None if mode in ("block", "anyio") else float(mode)
+
+    async def run():
+        if mode == "anyio":
+            # Starlette's idle AnyIO worker threads are non-daemon and end just after the loop.
+            import anyio.to_thread
+
+            await anyio.to_thread.run_sync(lambda: None)
+            return 3
+        task = asyncio.create_task(asyncio.to_thread(threading.Event().wait, worker_seconds))
+        await asyncio.sleep(0.1)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        return 3
+
+    print("START", time.monotonic(), flush=True)
+    main_module._exit_bounded(
+        asyncio.run(run(), loop_factory=main_module.BoundedExecutorShutdownLoop)
+    )
+    """
+)
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+class TestProcessExitWithBlockedWorker:
+    @staticmethod
+    def _run_child(worker: str, tmp_path):
+        # PYTHONPATH makes `import app.main` work from the temporary working directory.
+        env = {**os.environ, "PYTHONPATH": str(_REPO_ROOT)}
+        result = subprocess.run(  # noqa: S603 - fixed argv, sys.executable
+            [sys.executable, "-c", _RUNNER_SCRIPT, worker],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,  # a regression blocks forever; the run is killed and the test fails
+            check=False,
+        )
+        ended = time.monotonic()
+        started = next(
+            float(line.split()[1])
+            for line in result.stdout.splitlines()
+            if line.startswith("START ")
+        )
+        return result, ended - started
+
+    def test_blocked_worker_cannot_hold_process_exit(self, tmp_path):
+        result, elapsed = self._run_child("block", tmp_path)
+
+        assert result.returncode == 3, result.stderr
+        # The bound plus generous slack for a slow runner; the worker never finishes by itself.
+        assert elapsed < EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS + 4
+        assert "Forcing exit with code 3" in result.stdout
+        assert "asyncio_0" in result.stdout  # the blocked worker is named in the diagnostics
+
+    def test_idle_anyio_worker_does_not_force_exit(self, tmp_path):
+        result, _ = self._run_child("anyio", tmp_path)
+
+        assert result.returncode == 3, result.stderr
+        assert "Forcing exit" not in result.stdout
+
+    def test_worker_finishing_within_the_bound_exits_normally(self, tmp_path):
+        result, _ = self._run_child("0.2", tmp_path)
+
+        assert result.returncode == 3, result.stderr
+        assert "Forcing exit" not in result.stdout
 
 
 class TestUiUrl:
