@@ -367,7 +367,7 @@ class TestParseMonitorsFromMetrics:
     def test_non_metrics_body_raises_value_error(self):
         client = UptimeKumaClient("http://kuma.example", "token")
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="metric"):
             client._parse_monitors_from_metrics("<html>Please log in</html>")
 
     def test_duplicate_monitor_names_are_both_preserved(self):
