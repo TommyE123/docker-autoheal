@@ -200,23 +200,25 @@ class NotificationManager:
             # items are marked done so the unfinished-task count stays consistent.
             queue.shutdown(immediate=True)
 
-            if self._worker_task:
-                self._worker_task.cancel()
-                # Not suppress(CancelledError) around the task: that would also
-                # swallow a cancellation of stop() itself (#286). wait() returns
-                # when the worker ends, however it ended, and still raises if
-                # the caller is cancelled.
-                await asyncio.wait({self._worker_task})
+            try:
+                if self._worker_task:
+                    self._worker_task.cancel()
+                    # Not suppress(CancelledError) around the task: that would also
+                    # swallow a cancellation of stop() itself (#286). wait() returns
+                    # when the worker ends, however it ended, and still raises if
+                    # the caller is cancelled.
+                    await asyncio.wait({self._worker_task})
+            finally:
+                # Runs even when stop() is cancelled while the worker unwinds
+                if dropped:
+                    logger.warning(
+                        "Notification manager stopped with %d undelivered notification(s) dropped",
+                        dropped,
+                    )
 
-            if dropped:
-                logger.warning(
-                    "Notification manager stopped with %d undelivered notification(s) dropped",
-                    dropped,
-                )
-
-            if self._session:
-                await self._session.close()
-                self._session = None
+                if self._session:
+                    await self._session.close()
+                    self._session = None
 
         logger.info("Notification manager stopped")
 

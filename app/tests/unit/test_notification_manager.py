@@ -1112,9 +1112,12 @@ async def test_cancelled_stop_still_releases_worker_and_session(
 
 @pytest.mark.asyncio
 async def test_stop_cancelled_while_awaiting_the_worker_propagates_cancellation():
-    """stop() must not swallow its own cancellation while the worker unwinds (#286)."""
+    """stop() must not swallow its own cancellation while the worker unwinds (#286),
+    and must still release the HTTP session."""
     instance = NotificationManager()
     instance._running = True
+    session = _GatedSession()
+    instance._session = session
 
     async def slow_to_unwind():
         try:
@@ -1134,6 +1137,8 @@ async def test_stop_cancelled_while_awaiting_the_worker_propagates_cancellation(
     with pytest.raises(asyncio.CancelledError):
         await stop_task
     assert instance._running is False
+    assert session.closed is True
+    assert instance._session is None
     await asyncio.wait({instance._worker_task})
 
 
