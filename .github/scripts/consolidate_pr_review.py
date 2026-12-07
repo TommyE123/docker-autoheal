@@ -68,6 +68,22 @@ def _int(value: object) -> int:
 def parse_findings(review: object) -> list[dict[str, Any]]:
     issues = review.get("key_issues_to_review") if isinstance(review, dict) else None
     findings = []
+    # PR-Agent reports security concerns outside the key issues; "No" means none.
+    concern = review.get("security_concerns") if isinstance(review, dict) else None
+    if (
+        isinstance(concern, str)
+        and concern.strip()
+        and not concern.strip().lower().startswith("no")
+    ):
+        findings.append(
+            {
+                "file": "",
+                "header": "Security concerns",
+                "content": clean(concern),
+                "start": 0,
+                "end": 0,
+            }
+        )
     for issue in issues if isinstance(issues, list) else []:
         if not isinstance(issue, dict) or len(findings) >= MAX_FINDINGS:
             continue
@@ -127,6 +143,9 @@ def load_result(results_dir: Path, role: str, model: str, guard_sha: str) -> dic
     )
     if code != 0:
         result.update(status="partial", reason=f"PR-Agent exited with {code} after partial output")
+    elif not isinstance(data["review"].get("key_issues_to_review"), list):
+        # Unusable output must not read as "no problems found".
+        result.update(status="partial", reason="the review had no key issues list")
     elif any(
         coverage.get(k) for k in ("failed_chunks", "files_not_reviewed", "files_partially_reviewed")
     ):
@@ -148,7 +167,7 @@ def _same(a: dict[str, Any], b: dict[str, Any]) -> bool:
     words_a, words_b = _words(a), _words(b)
     if not words_a or not words_b:
         return False
-    return difflib.SequenceMatcher(None, words_a, words_b).ratio() >= SIMILARITY
+    return difflib.SequenceMatcher(None, words_a, words_b, autojunk=False).ratio() >= SIMILARITY
 
 
 def dedupe(primary: list[dict], secondary: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:
@@ -205,7 +224,7 @@ def _line(finding: dict[str, Any], suffix: str = "") -> str:
     return f"- **{where}** {finding['header']}: {finding['content']}{suffix}"
 
 
-def render(results: list[dict[str, Any]], sha: str) -> str:
+def render(results: list[dict[str, Any]], sha: str, moved: bool = False) -> str:
     prim, sec = results
     shared, only_p, only_s = dedupe(prim["findings"], sec["findings"])
     out = [
@@ -224,6 +243,12 @@ def render(results: list[dict[str, Any]], sha: str) -> str:
                 for r in results
                 if r["status"] != "ok"
             ),
+            "",
+        ]
+    if moved or any(r["status"] == "stale" for r in results):
+        out += [
+            "> **Out of date.** The PR head moved while this review ran. Comment `/review` to "
+            "review the latest commit.",
             "",
         ]
     for title, items, suffix in (
@@ -304,7 +329,12 @@ def main(argv: list[str] | None = None, gh: Gh = run_gh) -> int:
         r["estimated_cost"] = estimate_cost(
             r["usage"], fetch_pricing(r["model"]) if r["usage"] else None
         )
-    body = render(results, args.guard_sha)
+    head = (
+        None
+        if not args.publish
+        else gh([f"repos/{args.repo}/pulls/{args.pr}", "--jq", ".head.sha"], None).strip()
+    )
+    body = render(results, args.guard_sha, moved=head not in (None, args.guard_sha))
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     (OUT_DIR / "consolidated.md").write_text(body, encoding="utf-8")
     (OUT_DIR / "consolidated.json").write_text(
@@ -313,13 +343,6 @@ def main(argv: list[str] | None = None, gh: Gh = run_gh) -> int:
 
     if not args.publish:
         print("Replay: nothing published.")
-    elif any(r["status"] == "stale" for r in results):
-        print("::notice::Not publishing: a review ran against a PR head that moved.")
-    elif (
-        gh([f"repos/{args.repo}/pulls/{args.pr}", "--jq", ".head.sha"], None).strip()
-        != args.guard_sha
-    ):
-        print("::notice::Not publishing: the PR head is no longer the reviewed commit.")
     else:
         print(f"Review comment {upsert_comment(args.repo, args.pr, body, gh)}.")
     return 0

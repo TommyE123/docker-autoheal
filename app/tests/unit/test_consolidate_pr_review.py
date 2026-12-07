@@ -299,21 +299,73 @@ def test_main_publishes_one_comment_and_writes_artifacts(tmp_path):
     assert json.loads((tmp_path / "out" / "consolidated.json").read_text())["sha"] == SHA
 
 
-def test_main_skips_publishing_when_a_review_is_stale(tmp_path):
+def test_main_publishes_an_out_of_date_notice_when_a_review_is_stale(tmp_path):
     write_run(tmp_path, "primary", [issue()], after="b" * 40)
     write_run(tmp_path, "secondary", [issue()])
     gh = FakeGh()
     run_main(tmp_path, gh, "--publish")
-    assert posted(gh) == []
+    ((_, body),) = posted(gh)
+    assert "Out of date" in body
+    assert "/review" in body
 
 
-def test_main_skips_publishing_when_the_head_moved_since_the_reviews(tmp_path):
+def test_main_marks_the_comment_out_of_date_when_the_head_moved_since_the_reviews(tmp_path):
     write_run(tmp_path, "primary", [issue()])
     write_run(tmp_path, "secondary", [issue()])
     gh = FakeGh()
     gh.head = "c" * 40
     run_main(tmp_path, gh, "--publish")
-    assert posted(gh) == []
+    ((_, body),) = posted(gh)
+    assert "Out of date" in body
+
+
+def test_an_up_to_date_comment_has_no_out_of_date_notice(tmp_path):
+    write_run(tmp_path, "primary", [issue()])
+    write_run(tmp_path, "secondary", [issue()])
+    gh = FakeGh()
+    run_main(tmp_path, gh, "--publish")
+    ((_, body),) = posted(gh)
+    assert "Out of date" not in body
+
+
+@pytest.mark.parametrize("value", ["No", "no security concerns identified", "", None, 3])
+def test_no_security_concern_adds_no_finding(value):
+    assert cpr.parse_findings({"key_issues_to_review": [], "security_concerns": value}) == []
+
+
+def test_a_reported_security_concern_is_kept_and_escaped():
+    found = cpr.parse_findings(
+        {"key_issues_to_review": [], "security_concerns": "Yes, token leaks <b>@owner</b>"}
+    )
+    assert [f["header"] for f in found] == ["Security concerns"]
+    assert "<b>" not in found[0]["content"]
+
+
+def test_a_review_with_only_a_security_concern_is_not_reported_as_clean(tmp_path):
+    write_run(
+        tmp_path,
+        "primary",
+        raw=json.dumps(
+            {"review": {"key_issues_to_review": [], "security_concerns": "Yes, a secret is logged"}}
+        ),
+    )
+    result = load(tmp_path)
+    assert result["status"] == "ok"
+    assert len(result["findings"]) == 1
+
+
+@pytest.mark.parametrize("review", [{}, {"key_issues_to_review": "none"}])
+def test_a_review_without_a_key_issues_list_is_partial(tmp_path, review):
+    write_run(tmp_path, "primary", raw=json.dumps({"review": review}))
+    assert load(tmp_path)["status"] == "partial"
+
+
+def test_long_similar_findings_are_still_shared():
+    base = " ".join(f"word{i % 17} alpha{i % 5} beta{i % 7}" for i in range(40))
+    edited = base.replace("word3", "term3").replace("alpha2", "gamma2").replace("beta4", "delta4")
+    assert len(base) > 200
+    shared, only_p, only_s = cpr.dedupe([finding(content=base)], [finding(content=edited)])
+    assert (len(shared), len(only_p), len(only_s)) == (1, 0, 0)
 
 
 def test_replay_without_publish_never_calls_github(tmp_path):

@@ -10,7 +10,9 @@ Reviews are opt-in because every run bills OpenRouter. Nothing runs when a pull 
 opened or pushed to. Comment exactly `/review` on a pull request (owners, members and
 collaborators only) to review its current head, and comment again after new commits to refresh
 it. Both triggers run the workflow and script from the default branch, so a pull request cannot
-change how it is reviewed, and a change to the workflow only takes effect once it is merged.
+change how it is reviewed (a manual run started from another branch is refused), and a
+change to the workflow only takes effect once it is merged. Also restrict the `pr-agent`
+environment to the default branch in the repository settings, so no other ref can read the key.
 
 ## How it works
 
@@ -48,9 +50,12 @@ the guard job. There is no fallback model. The key is the `OPENROUTER_API_KEY` s
 - Unreviewed chunks or files make a review partial.
 - PR-Agent cannot pin a commit: it reviews whatever the PR head is when it fetches the diff.
   Each review job compares the head with the guarded SHA before and after the run, and the
-  consolidation step compares it again before publishing. If any check differs, nothing is
-  published and the newer run takes over. A push in the middle of a PR-Agent API call can still
-  slip through, which the checks cannot rule out. Concurrency cancellation is an extra safeguard.
+  consolidation step compares it again before publishing. If any check differs, the findings
+  from that run are not trusted and the comment says it is out of date. Comment `/review` again
+  to review the latest commit. A push in the middle of a PR-Agent API call can still slip
+  through, which the checks cannot rule out. Concurrency cancellation is an extra safeguard.
+- A review without a key issues list is shown as partial, not as "no problems found".
+- Security concerns reported by a model are listed as a finding.
 - Model output is untrusted. The script escapes HTML, mentions, links and Markdown, caps
   lengths, and only parses JSON.
 

@@ -6,7 +6,9 @@ name: PR-Agent Review
 # Opt-in: nothing runs on push. A trusted contributor comments "/review" on a pull request, or
 # starts the workflow manually. Both events run this workflow, the consolidation script,
 # .pr_agent.toml and REVIEW.md from the default branch, so a pull request cannot change how
-# it is reviewed. Each review run bills OpenRouter, which is why it is not automatic.
+# it is reviewed: the guard refuses a manual run started from any other branch. Also limit the
+# pr-agent environment to the default branch (Settings, Environments, Deployment branches).
+# Each review run bills OpenRouter, which is why it is not automatic.
 on: # yamllint disable-line rule:truthy
   workflow_dispatch:
     inputs:
@@ -26,7 +28,8 @@ jobs:
     # Humans only: an exact "/review" comment on a pull request from a trusted contributor, or
     # a manual replay. Nothing here touches the OpenRouter key.
     if: >-
-      github.event.sender.type != 'Bot' && (
+      github.event.sender.type != 'Bot' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (
         github.event_name == 'workflow_dispatch' ||
         (github.event_name == 'issue_comment' &&
           github.event.issue.pull_request &&
