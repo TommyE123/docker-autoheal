@@ -25,6 +25,11 @@ async def _json(method: str, path: str) -> Any:
     return json.loads(body)
 
 
+def _openapi_response_schema(method: str, path: str) -> dict[str, Any]:
+    responses = app.openapi()["paths"][path][method]["responses"]
+    return responses["200"]["content"]["application/json"]["schema"]
+
+
 async def test_enable_includes_start_time_and_disable_omits_it(isolated_config_manager):
     enabled = await _json("POST", "/api/maintenance/enable")
     assert set(enabled) == {"status", "message", "maintenance_mode", "maintenance_start_time"}
@@ -78,15 +83,20 @@ async def test_events_shape_and_clear(isolated_config_manager):
 
 
 @pytest.mark.parametrize(
-    ("method", "path"),
+    ("method", "path", "model"),
     [
-        ("get", "/api/events"),
-        ("delete", "/api/events"),
-        ("post", "/api/maintenance/enable"),
-        ("post", "/api/maintenance/disable"),
-        ("get", "/api/maintenance/status"),
+        ("delete", "/api/events", "ActionResult"),
+        ("post", "/api/maintenance/enable", "MaintenanceChange"),
+        ("post", "/api/maintenance/disable", "MaintenanceChange"),
+        ("get", "/api/maintenance/status", "MaintenanceStatus"),
     ],
 )
-async def test_openapi_declares_a_response_schema(method, path):
-    content = app.openapi()["paths"][path][method]["responses"]["200"]["content"]
-    assert content["application/json"]["schema"]
+async def test_openapi_references_the_response_model(method, path, model):
+    schema = _openapi_response_schema(method, path)
+    assert schema == {"$ref": f"#/components/schemas/{model}"}
+
+
+async def test_openapi_events_list_references_event_info():
+    schema = _openapi_response_schema("get", "/api/events")
+    assert schema["type"] == "array"
+    assert schema["items"] == {"$ref": "#/components/schemas/EventInfo"}
