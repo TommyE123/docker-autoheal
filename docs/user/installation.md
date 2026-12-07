@@ -73,11 +73,11 @@ A proxy must allow these API sections: container list and inspect, image inspect
 Tecnativa's proxy), events, restart and stop, and ping and version. Exec health checks also need
 exec create, start and inspect. The flag names below are Tecnativa's; check your proxy's README.
 
-A proxy narrows the API, but it is not a sandbox. Allowing exec needs `POST`, which also lets
-whoever reaches the proxy create containers, including privileged ones, so treat `EXEC` plus `POST`
-as root on the host. The example below leaves them out and allows only restarts and stops
-(`ALLOW_RESTARTS`), so it cannot run `exec` health checks. Add `EXEC: 1` and `POST: 1` only if you
-use them, and keep the proxy on a network that nothing else shares.
+A proxy narrows the API, but it is not a sandbox. Restart and stop are `POST` requests, and
+Tecnativa's proxy refuses every `POST` unless `POST` is set, even with `ALLOW_RESTARTS` on, so the
+example sets it. With `CONTAINERS`, `POST` also lets whoever reaches the proxy create containers,
+including privileged ones, so treat this setup as root on the host. Add `EXEC: 1` only if you use
+`exec` health checks, and keep the proxy on a network that nothing else shares.
 
 This Compose file runs the proxy and Autoheal together. Autoheal reaches the proxy by its service
 name on a private network, so the proxy publishes no port:
@@ -90,7 +90,7 @@ services:
     environment:
       CONTAINERS: 1
       IMAGES: 1
-      ALLOW_RESTARTS: 1
+      POST: 1
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks:
