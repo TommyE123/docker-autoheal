@@ -5,7 +5,7 @@ docker-autoheal/
 ├── app/                          # Python application package
 │   ├── main.py                   # Entry point: wires everything together, starts the API + monitoring loop
 │   ├── api/
-│   │   ├── api.py                # FastAPI setup and router registration, then the UI build
+│   │   ├── api.py                # FastAPI setup and router registration, then serves the UI build
 │   │   ├── state.py              # Shared Docker/monitoring/notification state + init_api()
 │   │   ├── models.py             # Shared Pydantic request/response models
 │   │   └── routes/               # Per-domain API routers
