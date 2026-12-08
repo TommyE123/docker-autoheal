@@ -48,6 +48,8 @@ jobs:
       head-sha: ${{ steps.check.outputs.head-sha }}
       primary-model: ${{ steps.models.outputs.primary }}
       secondary-model: ${{ steps.models.outputs.secondary }}
+      primary-reasoning: ${{ steps.models.outputs.primary-reasoning }}
+      secondary-reasoning: ${{ steps.models.outputs.secondary-reasoning }}
     steps:
       # The only place the default model slugs are written. Either variable can be changed
       # on its own; an invalid or duplicate value fails the run rather than falling back.
@@ -56,6 +58,11 @@ jobs:
         env:
           PRIMARY: ${{ vars.PR_REVIEW_MODEL_PRIMARY || 'deepseek/deepseek-v4.1-flash-1017' }}
           SECONDARY: ${{ vars.PR_REVIEW_MODEL_SECONDARY || 'z-ai/glm-5.3-flash' }}
+          # Per model, because support differs: DeepSeek is fast with reasoning off, while GLM
+          # rejects "none" ("Reasoning is mandatory for this endpoint"). Change these together
+          # with the model.
+          PRIMARY_REASONING: ${{ vars.PR_REVIEW_REASONING_PRIMARY || 'none' }}
+          SECONDARY_REASONING: ${{ vars.PR_REVIEW_REASONING_SECONDARY || 'low' }}
         run: |
           pattern='^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._:-]*$'
           for slug in "${PRIMARY}" "${SECONDARY}"; do
@@ -68,8 +75,18 @@ jobs:
             echo "::error::PR_REVIEW_MODEL_PRIMARY and PR_REVIEW_MODEL_SECONDARY must differ."
             exit 1
           fi
-          echo "primary=${PRIMARY}" >> "${GITHUB_OUTPUT}"
-          echo "secondary=${SECONDARY}" >> "${GITHUB_OUTPUT}"
+          for effort in "${PRIMARY_REASONING}" "${SECONDARY_REASONING}"; do
+            if [[ ! "${effort}" =~ ^(none|minimal|low|medium|high|xhigh)$ ]]; then
+              echo "::error::Invalid reasoning effort: ${effort}"
+              exit 1
+            fi
+          done
+          {
+            echo "primary-reasoning=${PRIMARY_REASONING}"
+            echo "secondary-reasoning=${SECONDARY_REASONING}"
+            echo "primary=${PRIMARY}"
+            echo "secondary=${SECONDARY}"
+          } >> "${GITHUB_OUTPUT}"
           echo "Reviewing with primary ${PRIMARY} and secondary ${SECONDARY}."
 
       - name: Check the pull request comes from this repository
@@ -103,8 +120,10 @@ jobs:
         include:
           - role: primary
             model: ${{ needs.guard.outputs.primary-model }}
+            reasoning: ${{ needs.guard.outputs.primary-reasoning }}
           - role: secondary
             model: ${{ needs.guard.outputs.secondary-model }}
+            reasoning: ${{ needs.guard.outputs.secondary-reasoning }}
     # The OpenRouter key is an environment secret, so only this job can read it, and only
     # after the guard job has passed. deployment: false keeps runs off the PR timeline.
     environment:
@@ -138,6 +157,9 @@ jobs:
           GUARD_SHA: ${{ needs.guard.outputs.head-sha }}
           ROLE: ${{ matrix.role }}
           MODEL: ${{ matrix.model }}
+          # PR-Agent reads openrouter.* only from the repository file or the environment, not
+          # from command-line arguments, and the file cannot differ per model.
+          OPENROUTER__REASONING_EFFORT: ${{ matrix.reasoning }}
           # Seconds. Below the job timeout, so a stuck model still leaves a meta.json that
           # the comment reports, instead of the job being killed with no result.
           REVIEW_TIMEOUT: 720
@@ -150,7 +172,7 @@ jobs:
           if [[ "${head_before}" == "${GUARD_SHA}" ]]; then
             exit_code=0
             timeout --kill-after=30 "${REVIEW_TIMEOUT}" docker run --rm --name "pr-review-${ROLE}" \
-              -e GITHUB__USER_TOKEN -e OPENROUTER__KEY -v "${PWD}/out:/out" \
+              -e GITHUB__USER_TOKEN -e OPENROUTER__KEY -e OPENROUTER__REASONING_EFFORT -v "${PWD}/out:/out" \
               "${PR_AGENT_IMAGE}" \
               "--pr_url=https://github.com/${GITHUB_REPOSITORY}/pull/${PR_NUMBER}" \
               --output=/out/review.md --json-output=/out/review.json \
