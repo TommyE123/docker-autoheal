@@ -2,7 +2,7 @@
 Unit tests for module-level code that only runs when a module is imported.
 
 ``app/main.py`` falls back to ``./data/logs`` when ``/data/logs`` can't be
-created, and ``app/api/api.py`` tolerates a missing ``static/assets`` directory.
+created, and ``app/api/api.py`` tolerates a missing UI build in ``static/``.
 Both modules are executed with ``runpy`` under a throwaway module name, so the
 real ``app.main`` and ``app.api.api`` in ``sys.modules`` are never replaced.
 The working directory is a temporary directory and logging set-up is faked, so
@@ -18,7 +18,8 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from fastapi import FastAPI
+
+from app.tests.unit.test_api_routing import _request
 
 # runpy warns that the module is already imported; running a copy is the point here.
 pytestmark = pytest.mark.filterwarnings("ignore:.*found in sys.modules:RuntimeWarning")
@@ -90,33 +91,27 @@ def test_main_entry_point_runs_the_service(sandboxed_import, monkeypatch):
     assert [factory.__name__ for factory in loop_factories] == ["BoundedExecutorShutdownLoop"]
 
 
-def test_api_survives_a_missing_assets_directory(sandboxed_import, caplog):
-    with caplog.at_level(logging.WARNING, logger="app.api.api"):
-        runpy.run_module("app.api.api", run_name="app_api_no_assets")
+def test_api_survives_a_missing_ui_build(sandboxed_import, caplog):
+    with caplog.at_level(logging.WARNING, logger="app.api.routes.ui"):
+        namespace = runpy.run_module("app.api.api", run_name="app_api_no_ui_build")
 
-    assert "Assets directory not found" in caplog.text
-
-
-def test_api_mounts_the_assets_directory_when_present(sandboxed_import, caplog):
-    (sandboxed_import / "static" / "assets").mkdir(parents=True)
-
-    with caplog.at_level(logging.DEBUG, logger="app.api.api"):
-        namespace = runpy.run_module("app.api.api", run_name="app_api_with_assets")
-
-    assert "Static assets mounted" in caplog.text
-    assert "Assets directory not found" not in caplog.text
-    assert any(getattr(route, "path", None) == "/assets" for route in namespace["app"].routes)
+    assert "UI build not found" in caplog.text
+    assert any(
+        getattr(route, "path", None) == "/{full_path:path}" for route in namespace["app"].routes
+    )
 
 
-def test_api_survives_a_static_assets_mount_failure(sandboxed_import, monkeypatch, caplog):
-    (sandboxed_import / "static" / "assets").mkdir(parents=True)
+@pytest.mark.asyncio
+async def test_api_serves_the_ui_build_when_present(sandboxed_import, caplog):
+    (sandboxed_import / "static").mkdir()
+    (sandboxed_import / "static" / "index.html").write_text("<title>built</title>")
 
-    def fail_mount(self, path, app, name=None):
-        raise RuntimeError("mount failed")
+    with caplog.at_level(logging.WARNING, logger="app.api.routes.ui"):
+        namespace = runpy.run_module("app.api.api", run_name="app_api_with_ui_build")
 
-    monkeypatch.setattr(FastAPI, "mount", fail_mount)
-
-    with caplog.at_level(logging.WARNING, logger="app.api.api"):
-        runpy.run_module("app.api.api", run_name="app_api_mount_failure")
-
-    assert "Assets directory not found: mount failed" in caplog.text
+    assert "UI build not found" not in caplog.text
+    status, body, _ = await _request(
+        "GET", "/events", {"Accept": "text/html"}, target_app=namespace["app"]
+    )
+    assert status == 200
+    assert body == b"<title>built</title>"

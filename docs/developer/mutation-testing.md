@@ -198,12 +198,9 @@ follows (focused runs; the verdicts are valid because `mutation.sh` starts from 
   `test_main_lifecycle.py::TestRunApiServer`).
 - The smoke test requests only `/health` and `/api/status`. Those handlers are decorated, so
   Mutmut does not mutate them (see [Known limitations](#known-limitations)).
-- `app/api/routes/ui.py` initially had 33 survivors (static-file serving and the fallback
-  page). They were killed by tests added to `test_static_file_serving.py`: exact fallback
-  page and error details, `utf-8` encoding, media-type defaults, subdirectory and directory
-  path handling, and the success and error log messages. No equivalent mutants remain
-  undocumented: `"utf-8"` vs `"UTF-8"` is behaviourally equivalent but the test pins the
-  exact spelling.
+- `app/api/routes/ui.py` initially had 33 survivors in its hand-written static-file serving.
+  That code is gone: `FastAPI.frontend()` now serves the build, and `test_static_file_serving.py`
+  covers the remaining logic (the `/api/` 404 route and the missing-build placeholder).
 
 ## Reading the score
 
