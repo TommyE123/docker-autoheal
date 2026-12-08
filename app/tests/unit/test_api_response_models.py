@@ -14,6 +14,7 @@ import pytest
 
 from app.api.api import app
 from app.config.config_manager import AutoHealEvent
+from app.tests.unit.conftest import make_container
 from app.tests.unit.test_api_routing import _request
 
 pytestmark = pytest.mark.asyncio
@@ -86,6 +87,9 @@ async def test_events_shape_and_clear(isolated_config_manager):
     ("method", "path", "model"),
     [
         ("delete", "/api/events", "ActionResult"),
+        ("post", "/api/healthchecks", "ActionResult"),
+        ("delete", "/api/healthchecks/{container_id}", "ActionResult"),
+        ("get", "/api/healthchecks/{container_id}", "HealthCheckConfig"),
         ("post", "/api/maintenance/enable", "MaintenanceChange"),
         ("post", "/api/maintenance/disable", "MaintenanceChange"),
         ("get", "/api/maintenance/status", "MaintenanceStatus"),
@@ -100,3 +104,49 @@ async def test_openapi_events_list_references_event_info():
     schema = _openapi_response_schema("get", "/api/events")
     assert schema["type"] == "array"
     assert schema["items"] == {"$ref": "#/components/schemas/EventInfo"}
+
+
+@pytest.fixture
+def web_container(monkeypatch, docker_client, engine, isolated_config_manager):
+    """A container "web" known to the fake Docker client and the monitoring engine."""
+    monkeypatch.setattr("app.api.state.docker_client", docker_client)
+    monkeypatch.setattr("app.api.state.monitoring_engine", engine)
+    container, info = make_container(name="web", container_id="a" * 64)
+    docker_client.add_container(container, info)
+
+
+async def test_healthchecks_openapi_lists_checks_by_container(isolated_config_manager):
+    schema = _openapi_response_schema("get", "/api/healthchecks")
+    assert schema["type"] == "object"
+    assert schema["additionalProperties"] == {"$ref": "#/components/schemas/HealthCheckConfig"}
+
+
+async def test_healthchecks_add_get_list_delete_shape(web_container):
+    check = {"container_id": "web", "check_type": "tcp", "tcp_port": 8080}
+    expected = {
+        "container_id": "web",
+        "check_type": "tcp",
+        "timeout_seconds": 10,
+        "http_endpoint": None,
+        "http_expected_status": 200,
+        "tcp_port": 8080,
+        "exec_command": None,
+    }
+    status, body, _ = await _request(
+        "POST",
+        "/api/healthchecks",
+        request_headers={"content-type": "application/json"},
+        body=json.dumps(check).encode(),
+    )
+    assert status == 200
+    assert json.loads(body) == {
+        "status": "success",
+        "message": "Health check added for container web",
+    }
+    assert await _json("GET", "/api/healthchecks/web") == expected
+    assert await _json("GET", "/api/healthchecks") == {"web": expected}
+    assert await _json("DELETE", "/api/healthchecks/web") == {
+        "status": "success",
+        "message": "Health check removed for container web",
+    }
+    assert await _json("GET", "/api/healthchecks") == {}

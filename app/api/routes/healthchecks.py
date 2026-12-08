@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException
 
 from app.api import state
 from app.api.errors import DockerClientDep  # noqa: TC001  (FastAPI resolves it at runtime)
+from app.api.models import ActionResult
 from app.config.config_manager import HealthCheckConfig, config_manager
 from app.monitor.health import CustomCheckLookup, find_custom_health_check
 
@@ -16,7 +17,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.post("/api/healthchecks")
+@router.post("/api/healthchecks", response_model=ActionResult)
 async def add_health_check(docker_client: DockerClientDep, health_check: HealthCheckConfig):
     """Add custom health check for a container"""
     monitoring_engine = state.monitoring_engine
@@ -105,7 +106,11 @@ _LOOKUP_RESPONSES: dict[int | str, dict[str, Any]] = {
 }
 
 
-@router.get("/api/healthchecks/{container_id}", responses=_LOOKUP_RESPONSES)
+@router.get(
+    "/api/healthchecks/{container_id}",
+    response_model=HealthCheckConfig,
+    responses=_LOOKUP_RESPONSES,
+)
 async def get_health_check(docker_client: DockerClientDep, container_id: str):
     """Get custom health check for a container"""
     # Looked up by stable_id, then the name, then the full Docker ID for checks persisted
@@ -119,7 +124,11 @@ async def get_health_check(docker_client: DockerClientDep, container_id: str):
     return lookup.check
 
 
-@router.delete("/api/healthchecks/{container_id}", responses=_LOOKUP_RESPONSES)
+@router.delete(
+    "/api/healthchecks/{container_id}",
+    response_model=ActionResult,
+    responses=_LOOKUP_RESPONSES,
+)
 async def delete_health_check(docker_client: DockerClientDep, container_id: str):
     """Delete custom health check for a container"""
     # Remove whichever key the check is actually stored under, the same one the monitoring
@@ -133,7 +142,7 @@ async def delete_health_check(docker_client: DockerClientDep, container_id: str)
     }
 
 
-@router.get("/api/healthchecks")
+@router.get("/api/healthchecks", response_model=dict[str, HealthCheckConfig])
 async def list_health_checks():
     """List all custom health checks"""
     return config_manager.get_all_custom_health_checks()
