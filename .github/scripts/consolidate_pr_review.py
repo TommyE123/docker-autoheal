@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""Merge two PR-Agent reviews into one PR comment (issue #397).
+
+Used by .github/workflows/pr-agent.yml. Each model job leaves a directory holding
+review.json (PR-Agent's --json-output), review.md (its unpublished Markdown) and meta.json
+(written by the workflow: exit code, latency and the PR head SHA seen before and after the
+run). This script reads both directories, de-duplicates findings conservatively, and writes
+consolidated.md and consolidated.json. With --publish it creates or updates the single
+marker comment on the pull request.
+
+Everything the models wrote is untrusted: it is escaped before it reaches the comment.
+"""
+
+import argparse
+import difflib
+import html
+import json
+import re
+import subprocess
+import sys
+import urllib.request
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+MARKER = "<!-- autoheal-pr-review -->"
+BOT_LOGIN = "github-actions[bot]"
+ROLES = ("primary", "secondary")
+# coreutils `timeout`: 124 after SIGTERM, 137 when --kill-after had to SIGKILL the run
+TIMEOUT_EXIT_CODES = (124, 137)
+MAX_FINDINGS = 10  # per model; PR-Agent is configured for 5
+MAX_FIELD = 600
+MAX_COMMENT = 60000  # GitHub's limit is 65536
+SIMILARITY = 0.75
+# Fixed locations, relative to the workflow's working directory: no path comes from an argument.
+RESULTS_DIR = Path("results")
+OUT_DIR = Path("consolidated")
+PRICING_URL = "https://openrouter.ai/api/v1/models"
+
+# A tuple, not `except A, B`: the py315 formatter rewrites the latter into syntax that
+# the runner's older Python rejects.
+IO_ERRORS = (OSError, ValueError)
+Gh = Callable[[list[str], str | None], str]
+
+
+def clean(value: object, limit: int = MAX_FIELD) -> str:
+    """Make untrusted model text safe to place in a Markdown comment."""
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value)).strip()
+    text = html.escape(text, quote=False)
+    text = text.replace("@", "@\u200b").replace("://", ":\u200b//")
+    text = re.sub(r"([\\\[\]`*_|~])", r"\\\1", text)
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def code_span(value: object) -> str:
+    """A model slug or SHA for a Markdown code span, which does not process backslash escapes.
+
+    Keeps the characters an OpenRouter slug can contain, so `vendor/my_model` shows as written,
+    and replaces anything else, which also rules out a backtick closing the span.
+    """
+    return re.sub(r"[^A-Za-z0-9._:/-]", "?", str(value))[:MAX_FIELD]
+
+
+def _int(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def parse_findings(review: object) -> list[dict[str, Any]]:
+    issues = review.get("key_issues_to_review") if isinstance(review, dict) else None
+    findings = []
+    # PR-Agent reports security concerns outside the key issues; "No" means none.
+    concern = review.get("security_concerns") if isinstance(review, dict) else None
+    if (
+        isinstance(concern, str)
+        and concern.strip()
+        and not re.match(r"no\b(?!-)", concern.strip(), re.IGNORECASE)
+    ):
+        findings.append(
+            {
+                "file": "",
+                "header": "Security concerns",
+                "content": clean(concern),
+                "start": 0,
+                "end": 0,
+            }
+        )
+    for issue in issues if isinstance(issues, list) else []:
+        if not isinstance(issue, dict) or len(findings) >= MAX_FINDINGS:
+            continue
+        start = _int(issue.get("start_line"))
+        findings.append(
+            {
+                "file": clean(issue.get("relevant_file", ""), 200),
+                "header": clean(issue.get("issue_header", ""), 80),
+                "content": clean(issue.get("issue_content", "")),
+                "start": start,
+                "end": max(_int(issue.get("end_line")), start),
+            }
+        )
+    return findings
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except IO_ERRORS:
+        return None
+
+
+def load_result(results_dir: Path, role: str, model: str, guard_sha: str) -> dict[str, Any]:
+    """Status is ok, partial, failed or stale; only ok and partial carry findings."""
+    run_dir = results_dir / f"pr-review-{role}"
+    result: dict[str, Any] = {
+        "role": role,
+        "model": model,
+        "status": "failed",
+        "reason": "no result was produced",
+        "findings": [],
+        "usage": {},
+        "latency": None,
+    }
+    meta = _read_json(run_dir / "meta.json")
+    if not isinstance(meta, dict):
+        return result
+    result["latency"] = meta.get("latency_seconds")
+    if meta.get("head_before") != guard_sha or meta.get("head_after") != guard_sha:
+        unchecked = "unknown" in (meta.get("head_before"), meta.get("head_after"))
+        reason = (
+            "the PR head could not be checked after the review"
+            if unchecked
+            else "the PR head moved during the review"
+        )
+        return {**result, "status": "stale", "reason": reason}
+    data = _read_json(run_dir / "review.json")
+    code = meta.get("exit_code")
+    # PR-Agent can write review.json for a degraded review (some chunks failed) and still
+    # exit non-zero, so a usable file wins over the exit code.
+    if not isinstance(data, dict) or not isinstance(data.get("review"), dict):
+        reason = "it timed out" if code in TIMEOUT_EXIT_CODES else f"PR-Agent exited with {code}"
+        return {**result, "reason": reason}
+    coverage = data.get("coverage") if isinstance(data.get("coverage"), dict) else {}
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    tokens = {k: _int(usage.get(k)) for k in ("prompt_tokens", "completion_tokens")}
+    result.update(
+        status="ok",
+        reason="",
+        findings=parse_findings(data.get("review")),
+        usage=tokens if any(tokens.values()) else {},
+    )
+    if code != 0:
+        result.update(status="partial", reason=f"PR-Agent exited with {code} after partial output")
+    elif not isinstance(data["review"].get("key_issues_to_review"), list):
+        # Unusable output must not read as "no problems found".
+        result.update(status="partial", reason="the review had no key issues list")
+    elif any(
+        coverage.get(k) for k in ("failed_chunks", "files_not_reviewed", "files_partially_reviewed")
+    ):
+        result.update(status="partial", reason="some of the diff was not reviewed")
+    return result
+
+
+def _words(finding: dict[str, Any]) -> str:
+    # Unicode-aware: an ASCII-only pattern would erase non-English text entirely.
+    return re.sub(r"[\W_]+", " ", f"{finding['header']} {finding['content']}".lower()).strip()
+
+
+def _same(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    if not a["file"] or a["file"] != b["file"]:
+        return False
+    # Both locations must be known and overlap; an unknown location is an uncertain match.
+    if not (a["start"] and b["start"]) or a["start"] > b["end"] or b["start"] > a["end"]:
+        return False
+    words_a, words_b = _words(a), _words(b)
+    if not words_a or not words_b:
+        return False
+    return difflib.SequenceMatcher(None, words_a, words_b, autojunk=False).ratio() >= SIMILARITY
+
+
+def dedupe(primary: list[dict], secondary: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:
+    """Return (shared, primary only, secondary only).
+
+    A pair is shared only when it is the single candidate in both directions, so an
+    ambiguous match stays as two separate findings.
+    """
+    matches = {
+        i: [j for j, s in enumerate(secondary) if _same(p, s)] for i, p in enumerate(primary)
+    }
+    shared, used_p, used_s = [], set(), set()
+    for i, candidates in matches.items():
+        if len(candidates) != 1:
+            continue
+        j = candidates[0]
+        if sum(1 for c in matches.values() if j in c) == 1:
+            shared.append(primary[i])
+            used_p.add(i)
+            used_s.add(j)
+    return (
+        shared,
+        [f for i, f in enumerate(primary) if i not in used_p],
+        [f for j, f in enumerate(secondary) if j not in used_s],
+    )
+
+
+def estimate_cost(usage: dict[str, int], pricing: dict[str, float] | None) -> float | None:
+    if not pricing or not usage:
+        return None
+    return (
+        usage.get("prompt_tokens", 0) * pricing["prompt"]
+        + usage.get("completion_tokens", 0) * pricing["completion"]
+    )
+
+
+def fetch_pricing(model: str) -> dict[str, float] | None:
+    """USD per token from OpenRouter's public model list (no key); None if unavailable."""
+    try:
+        with urllib.request.urlopen(PRICING_URL, timeout=20) as response:
+            models = json.load(response)["data"]
+        price = next(m["pricing"] for m in models if m["id"] == model)
+        return {"prompt": float(price["prompt"]), "completion": float(price["completion"])}
+    except (*IO_ERRORS, KeyError, StopIteration, TypeError):
+        return None
+
+
+def _line(finding: dict[str, Any], suffix: str = "") -> str:
+    where = finding["file"] or "(no file)"
+    if finding["start"]:
+        where += f":{finding['start']}" + (
+            f"-{finding['end']}" if finding["end"] > finding["start"] else ""
+        )
+    return f"- **{where}** {finding['header']}: {finding['content']}{suffix}"
+
+
+def render(results: list[dict[str, Any]], sha: str, moved: bool = False) -> str:
+    prim, sec = results
+    shared, only_p, only_s = dedupe(prim["findings"], sec["findings"])
+    out = [
+        MARKER,
+        "## Two-model PR review",
+        "",
+        f"Commit `{code_span(sha[:12])}` · primary `{code_span(prim['model'])}` · secondary "
+        f"`{code_span(sec['model'])}`. Advisory only.",
+        "",
+    ]
+    if any(r["status"] != "ok" for r in results):
+        out += [
+            "> **Incomplete review.** "
+            + " ".join(
+                f"The {r['role']} review {r['status']}: {r['reason']}."
+                for r in results
+                if r["status"] != "ok"
+            ),
+            "",
+        ]
+    if moved or any(r["status"] == "stale" for r in results):
+        out += [
+            "> **Out of date.** The PR head moved, or could not be checked, while this review ran. "
+            "Comment `/review` to review the latest commit.",
+            "",
+        ]
+    for title, items, suffix in (
+        (f"Found by both models ({len(shared)})", shared, " _(both)_"),
+        (f"Primary only ({len(only_p)})", only_p, ""),
+        (f"Secondary only ({len(only_s)})", only_s, ""),
+    ):
+        out += (
+            [f"### {title}", *(_line(f, suffix) for f in items), ""]
+            if items
+            else [f"### {title}", "None.", ""]
+        )
+    out += ["### Run details", ""]
+    for r in results:
+        cost = r.get("estimated_cost")
+        tokens = r["usage"]
+        out.append(
+            f"- {r['role']}: {r['status']}, {len(r['findings'])} findings, "
+            + (
+                f"{tokens['prompt_tokens']} in / {tokens['completion_tokens']} out tokens, "
+                if tokens
+                else ""
+            )
+            + (f"~${cost:.4f} estimated, " if cost is not None else "cost unavailable, ")
+            + (f"{r['latency']}s" if r["latency"] is not None else "latency unknown")
+        )
+    out += ["", "_Costs are estimates: reported tokens times OpenRouter list prices._"]
+    return "\n".join(out)[:MAX_COMMENT]
+
+
+def run_gh(args: list[str], stdin: str | None = None) -> str:
+    return subprocess.run(  # noqa: S603
+        ["gh", "api", *args],  # noqa: S607
+        input=stdin,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+def upsert_comment(repo: str, pr: int, body: str, gh: Gh = run_gh) -> str:
+    """Update the bot's marker comment, or create it. Returns "updated" or "created"."""
+    # One tab-separated line per comment: id, author, whether it starts with the marker.
+    rows = gh(
+        [
+            "--paginate",
+            f"repos/{repo}/issues/{pr}/comments",
+            "--jq",
+            f'.[] | [.id, .user.login, (.body | startswith("{MARKER}"))] | @tsv',
+        ],
+        None,
+    ).splitlines()
+    ids = [row.split("\t")[0] for row in rows if row.split("\t")[1:] == [BOT_LOGIN, "true"]]
+    payload = json.dumps({"body": body})
+    if ids:
+        gh(["-X", "PATCH", f"repos/{repo}/issues/comments/{ids[0]}", "--input", "-"], payload)
+        return "updated"
+    gh([f"repos/{repo}/issues/{pr}/comments", "--input", "-"], payload)
+    return "created"
+
+
+def main(argv: list[str] | None = None, gh: Gh = run_gh) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--guard-sha", required=True)
+    parser.add_argument("--primary-model", required=True)
+    parser.add_argument("--secondary-model", required=True)
+    parser.add_argument("--repo", required=True)
+    parser.add_argument("--pr", type=int, required=True)
+    parser.add_argument("--publish", action="store_true")
+    args = parser.parse_args(argv)
+
+    models = (args.primary_model, args.secondary_model)
+    results = [
+        load_result(RESULTS_DIR, role, model, args.guard_sha)
+        for role, model in zip(ROLES, models, strict=True)
+    ]
+    for r in results:
+        r["estimated_cost"] = estimate_cost(
+            r["usage"], fetch_pricing(r["model"]) if r["usage"] else None
+        )
+    head = (
+        None
+        if not args.publish
+        else gh([f"repos/{args.repo}/pulls/{args.pr}", "--jq", ".head.sha"], None).strip()
+    )
+    body = render(results, args.guard_sha, moved=head not in (None, args.guard_sha))
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (OUT_DIR / "consolidated.md").write_text(body, encoding="utf-8")
+    (OUT_DIR / "consolidated.json").write_text(
+        json.dumps({"sha": args.guard_sha, "results": results}, indent=2), encoding="utf-8"
+    )
+
+    if not args.publish:
+        print("Replay: nothing published.")
+    else:
+        print(f"Review comment {upsert_comment(args.repo, args.pr, body, gh)}.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

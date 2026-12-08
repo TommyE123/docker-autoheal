@@ -70,6 +70,15 @@
         "(?<depName>ghcr\\.io/oxsecurity/megalinter-cupcake):(?<currentValue>v\\d+\\.\\d+\\.\\d+)@(?<currentDigest>sha256:[a-f0-9]{64})"
       ],
       "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the pinned PR-Agent CLI image used by the pull request review workflow (PR_AGENT_IMAGE in .github/workflows/pr-agent.yml). It runs with the OpenRouter key, so its digest pin must keep receiving updates. Only the version-and-digest pin is matched.",
+      "managerFilePatterns": ["/^\\.github/workflows/pr-agent\\.yml$/"],
+      "matchStrings": [
+        "PR_AGENT_IMAGE:\\s*(?<depName>pragent/pr-agent):(?<currentValue>\\d+\\.\\d+\\.\\d+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
     }
   ],
   "packageRules": [
