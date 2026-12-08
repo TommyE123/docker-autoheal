@@ -46,3 +46,28 @@ class SystemStatus(BaseModel):
     maintenance_mode: bool
     maintenance_start_time: str | None
     config: AutoHealConfig
+
+
+class ActionResult(BaseModel):
+    status: str
+    message: str
+
+
+class MaintenanceChange(ActionResult):
+    maintenance_mode: bool
+    maintenance_start_time: str | None = None
+
+
+class MaintenanceStatus(BaseModel):
+    maintenance_mode: bool
+    maintenance_start_time: str | None
+
+
+class EventInfo(BaseModel):
+    timestamp: str
+    container_id: str
+    container_name: str
+    event_type: str
+    restart_count: int
+    status: str
+    message: str
