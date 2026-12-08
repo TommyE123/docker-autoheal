@@ -18,22 +18,22 @@ function Navigation({ systemStatus }) {
 
         <Navbar.Collapse id="basic-navbar-nav">
           <Nav className="me-auto">
-            <Nav.Link as={NavLink} to="/containers">
+            <Nav.Link as={NavLink} end to="/containers">
               <i className="bi bi-box me-1"></i>
               Containers
             </Nav.Link>
 
-            <Nav.Link as={NavLink} to="/events">
+            <Nav.Link as={NavLink} end to="/events">
               <i className="bi bi-clock-history me-1"></i>
               Events
             </Nav.Link>
 
-            <Nav.Link as={NavLink} to="/notifications">
+            <Nav.Link as={NavLink} end to="/notifications">
               <i className="bi bi-bell me-1"></i>
               Notifications
             </Nav.Link>
 
-            <Nav.Link as={NavLink} to="/config">
+            <Nav.Link as={NavLink} end to="/config">
               <i className="bi bi-gear me-1"></i>
               Configuration
             </Nav.Link>
