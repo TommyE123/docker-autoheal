@@ -326,6 +326,34 @@ def test_a_failed_head_lookup_is_stale_with_its_own_reason(tmp_path):
     assert "could not be checked" in result["reason"]
 
 
+def _ok(role, findings):
+    return {"role": role, "model": f"v/{role}", "status": "ok", "reason": "", "usage": {},
+            "latency": 1, "findings": findings}  # fmt: skip
+
+
+def test_empty_sections_are_left_out():
+    body = cpr.render([_ok("primary", [finding()]), _ok("secondary", [])], SHA)
+    assert "Primary only (1)" in body
+    assert "Secondary only" not in body
+    assert "Found by both" not in body
+    assert "None." not in body
+
+
+def test_a_review_with_no_findings_says_so_in_one_line():
+    body = cpr.render([_ok("primary", []), _ok("secondary", [])], SHA)
+    assert "No findings." in body
+    assert "###" not in body
+
+
+def test_a_long_finding_is_shortened_in_the_comment_only():
+    long = finding(content="word " * 200)
+    body = cpr.render([_ok("primary", [long]), _ok("secondary", [])], SHA)
+    line = next(line for line in body.splitlines() if line.startswith("- **app/x.py"))
+    assert len(line) < cpr.MAX_SHOWN + 60
+    assert line.endswith("…")
+    assert len(long["content"]) > cpr.MAX_SHOWN
+
+
 def test_an_up_to_date_comment_has_no_out_of_date_notice(tmp_path):
     write_run(tmp_path, "primary", [issue()])
     write_run(tmp_path, "secondary", [issue()])
