@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Routes, Route, Navigate } from "react-router-dom";
+import { Routes, Route, Navigate } from "react-router";
 import { Container, Toast, ToastContainer } from "react-bootstrap";
 import Navigation from "./components/Navigation";
 import Dashboard from "./components/Dashboard";
