@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
+from app.api.models import ActionResult, EventInfo
 from app.config.config_manager import AutoHealEvent, config_manager
 
 logger = logging.getLogger(__name__)
@@ -12,7 +13,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.get("/api/events")
+@router.get("/api/events", response_model=list[EventInfo])
 async def get_events(
     limit: Annotated[int, Query(ge=1)] = 100,
     event_type: str | None = None,
@@ -48,7 +49,7 @@ async def get_events(
     ]
 
 
-@router.delete("/api/events")
+@router.delete("/api/events", response_model=ActionResult)
 async def clear_events():
     """Clear all events from the log"""
     config_manager.clear_events()
