@@ -81,10 +81,12 @@ jobs:
               exit 1
             fi
           done
-          echo "primary-reasoning=${PRIMARY_REASONING}" >> "${GITHUB_OUTPUT}"
-          echo "secondary-reasoning=${SECONDARY_REASONING}" >> "${GITHUB_OUTPUT}"
-          echo "primary=${PRIMARY}" >> "${GITHUB_OUTPUT}"
-          echo "secondary=${SECONDARY}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "primary-reasoning=${PRIMARY_REASONING}"
+            echo "secondary-reasoning=${SECONDARY_REASONING}"
+            echo "primary=${PRIMARY}"
+            echo "secondary=${SECONDARY}"
+          } >> "${GITHUB_OUTPUT}"
           echo "Reviewing with primary ${PRIMARY} and secondary ${SECONDARY}."
 
       - name: Check the pull request comes from this repository
