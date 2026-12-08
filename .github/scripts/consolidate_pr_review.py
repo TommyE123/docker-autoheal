@@ -204,8 +204,9 @@ def dedupe(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Group the findings of every model, in priority order.
 
     Each pair of models is matched as above, and the matches are joined transitively. A group
-    that ends up holding two findings from one model is uncertain, so it is split back into
-    single findings. Each group keeps every model that reported it.
+    is kept only if it holds one finding per model and every pair in it matches directly; a
+    chain such as lines 10-12, 12-14 and 14-16 is uncertain, so it is split back into single
+    findings. Each group keeps every model that reported it.
     """
     keys = [(m, i) for m, r in enumerate(results) for i in range(len(r["findings"]))]
     parent = {key: key for key in keys}
@@ -225,7 +226,12 @@ def dedupe(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     groups = []
     for group in members.values():
         models = [m for m, _ in group]
-        for part in [group] if len(set(models)) == len(models) else [[k] for k in group]:
+        certain = len(set(models)) == len(models) and all(
+            _same(results[m1]["findings"][i1], results[m2]["findings"][i2])
+            for n, (m1, i1) in enumerate(group)
+            for m2, i2 in group[n + 1 :]
+        )
+        for part in [group] if certain else [[k] for k in group]:
             first_m, first_i = min(part)
             finding = results[first_m]["findings"][first_i]
             groups.append(

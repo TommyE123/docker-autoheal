@@ -145,6 +145,19 @@ def test_a_transitive_group_with_two_findings_from_one_model_is_not_merged():
     assert all(len(g["models"]) == 1 for g in groups)
 
 
+def test_a_chain_of_neighbouring_locations_is_not_merged():
+    # Lines 10-12 and 14-16 do not overlap, so the middle finding cannot join them.
+    groups = cpr.dedupe(
+        results_of(
+            [finding(start=10, end=12)],
+            [finding(start=12, end=14)],
+            [finding(start=14, end=16)],
+        )
+    )
+    assert len(groups) == 3
+    assert all(len(g["models"]) == 1 for g in groups)
+
+
 def test_findings_are_ordered_security_then_agreement_then_config_then_model_order():
     security = cpr.parse_findings(
         {"key_issues_to_review": [], "security_concerns": "Yes, a token is logged"}
