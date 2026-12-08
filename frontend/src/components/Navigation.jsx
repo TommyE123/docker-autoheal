@@ -1,13 +1,10 @@
 import { Navbar, Nav, Container, Badge } from "react-bootstrap";
-import { Link, useLocation } from "react-router-dom";
+import { NavLink } from "react-router";
 import { useTheme } from "../hooks";
 
 function Navigation({ systemStatus }) {
-  const location = useLocation();
   const { theme, toggleTheme } = useTheme();
   const isDark = theme === "dark";
-
-  const isActive = (path) => location.pathname === path;
 
   return (
     <Navbar bg="primary" variant="dark" expand="lg" className="shadow-sm">
@@ -21,38 +18,22 @@ function Navigation({ systemStatus }) {
 
         <Navbar.Collapse id="basic-navbar-nav">
           <Nav className="me-auto">
-            <Nav.Link
-              as={Link}
-              to="/containers"
-              className={isActive("/containers") ? "active" : ""}
-            >
+            <Nav.Link as={NavLink} to="/containers">
               <i className="bi bi-box me-1"></i>
               Containers
             </Nav.Link>
 
-            <Nav.Link
-              as={Link}
-              to="/events"
-              className={isActive("/events") ? "active" : ""}
-            >
+            <Nav.Link as={NavLink} to="/events">
               <i className="bi bi-clock-history me-1"></i>
               Events
             </Nav.Link>
 
-            <Nav.Link
-              as={Link}
-              to="/notifications"
-              className={isActive("/notifications") ? "active" : ""}
-            >
+            <Nav.Link as={NavLink} to="/notifications">
               <i className="bi bi-bell me-1"></i>
               Notifications
             </Nav.Link>
 
-            <Nav.Link
-              as={Link}
-              to="/config"
-              className={isActive("/config") ? "active" : ""}
-            >
+            <Nav.Link as={NavLink} to="/config">
               <i className="bi bi-gear me-1"></i>
               Configuration
             </Nav.Link>
