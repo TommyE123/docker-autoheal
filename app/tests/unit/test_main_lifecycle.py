@@ -985,7 +985,9 @@ class TestExitBounded:
 
     def test_live_non_daemon_threads_force_exit_after_flushing(self, caplog):
         main = _fake_thread("MainThread")
-        threads = [main, _fake_thread("asyncio_0"), _fake_thread("docker-events", daemon=True)]
+        worker_1 = _fake_thread("asyncio_1")
+        worker_0 = _fake_thread("asyncio_0")
+        threads = [main, worker_1, worker_0, _fake_thread("docker-events", daemon=True)]
 
         calls = self._run(threads, caplog)
 
@@ -995,9 +997,24 @@ class TestExitBounded:
         assert names.index("logging_shutdown") < names.index("os_exit")
         assert names.index("stdout.flush") < names.index("os_exit")
         assert names.index("stderr.flush") < names.index("os_exit")
-        assert "Forcing exit with code 3" in caplog.text
-        assert "asyncio_0" in caplog.text
-        assert "docker-events" not in caplog.text
+        # The names are sorted and the message says why the process is being killed.
+        assert [record.getMessage() for record in caplog.records] == [
+            "Forcing exit with code 3; threads still running at exit: asyncio_0, asyncio_1"
+        ]
+
+    def test_threads_share_one_bounded_grace_to_stop(self, caplog):
+        main = _fake_thread("MainThread")
+        workers = [_fake_thread("asyncio_0"), _fake_thread("asyncio_1")]
+
+        self._run([main, *workers], caplog)
+
+        # Each join waits for the time left of one shared deadline, never unbounded.
+        for worker in workers:
+            worker.join.assert_called_once()
+            (timeout,) = worker.join.call_args.args
+            assert 0 < timeout <= EXIT_THREAD_GRACE_SECONDS
+        first, second = (worker.join.call_args.args[0] for worker in workers)
+        assert second <= first
 
     def test_only_main_and_daemon_threads_exit_normally(self, caplog):
         main = _fake_thread("MainThread")
