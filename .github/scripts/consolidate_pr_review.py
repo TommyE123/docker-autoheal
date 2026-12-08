@@ -30,7 +30,6 @@ ROLES = ("primary", "secondary")
 TIMEOUT_EXIT_CODES = (124, 137)
 MAX_FINDINGS = 10  # per model; PR-Agent is configured for 5
 MAX_FIELD = 600
-MAX_SHOWN = 240  # characters of a finding shown in the comment; the artifacts keep the rest
 MAX_COMMENT = 60000  # GitHub's limit is 65536
 SIMILARITY = 0.75
 # Fixed locations, relative to the workflow's working directory: no path comes from an argument.
@@ -228,11 +227,7 @@ def _line(finding: dict[str, Any], suffix: str = "") -> str:
         where += f":{finding['start']}" + (
             f"-{finding['end']}" if finding["end"] > finding["start"] else ""
         )
-    text = finding["content"]
-    if len(text) > MAX_SHOWN:
-        # Cut at a space: clean() never emits one inside an escape, so no escape is split.
-        text = text[:MAX_SHOWN].rsplit(" ", 1)[0] + "…"
-    return f"- **{where}** {finding['header']}: {text}{suffix}"
+    return f"- **{where}** {finding['header']}: {finding['content']}{suffix}"
 
 
 def render(results: list[dict[str, Any]], sha: str, moved: bool = False) -> str:
@@ -262,17 +257,17 @@ def render(results: list[dict[str, Any]], sha: str, moved: bool = False) -> str:
             "Comment `/review` to review the latest commit.",
             "",
         ]
-    sections = (
+    for title, items, suffix in (
         (f"Found by both models ({len(shared)})", shared, " _(both)_"),
         (f"Primary only ({len(only_p)})", only_p, ""),
         (f"Secondary only ({len(only_s)})", only_s, ""),
-    )
-    if not (shared or only_p or only_s):
-        out += ["No findings.", ""]
-    for title, items, suffix in sections:
-        if items:
-            out += [f"### {title}", *(_line(f, suffix) for f in items), ""]
-    out.append("<sub>Runs, costs are estimates from tokens and OpenRouter list prices:</sub>")
+    ):
+        out += (
+            [f"### {title}", *(_line(f, suffix) for f in items), ""]
+            if items
+            else [f"### {title}", "None.", ""]
+        )
+    out += ["### Run details", ""]
     for r in results:
         cost = r.get("estimated_cost")
         tokens = r["usage"]
@@ -286,6 +281,7 @@ def render(results: list[dict[str, Any]], sha: str, moved: bool = False) -> str:
             + (f"~${cost:.4f} estimated, " if cost is not None else "cost unavailable, ")
             + (f"{r['latency']}s" if r["latency"] is not None else "latency unknown")
         )
+    out += ["", "_Costs are estimates: reported tokens times OpenRouter list prices._"]
     return "\n".join(out)[:MAX_COMMENT]
 
 

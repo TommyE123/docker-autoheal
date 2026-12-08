@@ -31,10 +31,6 @@ each, failed or partial reviews, token counts and an **estimated** cost. Finding
 only when the file matches, the line ranges overlap and the text is similar, and only when the
 match is unambiguous in both directions. Anything uncertain stays separate.
 
-The comment is kept short: sections with no findings are left out, and each finding is cut to
-about 240 characters. The full text of every finding stays in the `pr-review-<role>` and
-`consolidated-pr-review` artifacts.
-
 ## Configuration
 
 Set these as repository variables (Settings, Secrets and variables, Actions, Variables). Each
