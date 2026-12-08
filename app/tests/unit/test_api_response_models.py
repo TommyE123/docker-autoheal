@@ -9,6 +9,7 @@ receives and to check the OpenAPI schema now describes each route.
 import json
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -90,6 +91,13 @@ async def test_events_shape_and_clear(isolated_config_manager):
         ("post", "/api/healthchecks", "ActionResult"),
         ("delete", "/api/healthchecks/{container_id}", "ActionResult"),
         ("get", "/api/healthchecks/{container_id}", "HealthCheckConfig"),
+        ("get", "/api/notifications/config", "NotificationsConfigInfo"),
+        ("put", "/api/notifications/config", "NotificationsConfigUpdate"),
+        ("post", "/api/notifications/services", "NotificationServiceChange"),
+        ("put", "/api/notifications/services/{service_name}", "NotificationServiceChange"),
+        ("delete", "/api/notifications/services/{service_name}", "ActionResult"),
+        ("post", "/api/notifications/test", "ActionResult"),
+        ("post", "/api/notifications/test/{service_name}", "ActionResult"),
         ("post", "/api/maintenance/enable", "MaintenanceChange"),
         ("post", "/api/maintenance/disable", "MaintenanceChange"),
         ("get", "/api/maintenance/status", "MaintenanceStatus"),
@@ -150,3 +158,91 @@ async def test_healthchecks_add_get_list_delete_shape(web_container):
         "message": "Health check removed for container web",
     }
     assert await _json("GET", "/api/healthchecks") == {}
+
+
+async def _send(method: str, path: str, body: dict[str, Any]) -> Any:
+    status, raw, _ = await _request(
+        method,
+        path,
+        request_headers={"content-type": "application/json"},
+        body=json.dumps(body).encode(),
+    )
+    assert status == 200
+    return json.loads(raw)
+
+
+def _service(**fields: Any) -> dict[str, Any]:
+    """A notification service as the API returns it: every field present, unset ones null."""
+    empty = dict.fromkeys(
+        (
+            "url",
+            "headers",
+            "username",
+            "password",
+            "bot_token",
+            "chat_id",
+            "topic",
+            "server_url",
+            "access_token",
+            "app_token",
+            "user_key",
+            "api_token",
+        )
+    )
+    return {"name": "tg", "type": "telegram", "enabled": True, **empty, **fields}
+
+
+async def test_notifications_service_lifecycle_shape(isolated_config_manager):
+    filters = ["restart"]
+    assert await _send(
+        "PUT", "/api/notifications/config", {"enabled": True, "event_filters": filters}
+    ) == {
+        "status": "success",
+        "message": "Notification configuration updated",
+        "config": {"enabled": True, "services": [], "event_filters": filters},
+    }
+
+    # Credentials are returned as stored: the Notifications page edits them in place.
+    created = _service(bot_token="123:secret", chat_id="42", headers={"X-Key": "v"})
+    assert await _send(
+        "POST",
+        "/api/notifications/services",
+        {
+            "name": "tg",
+            "type": "telegram",
+            "bot_token": "123:secret",
+            "chat_id": "42",
+            "headers": {"X-Key": "v"},
+        },
+    ) == {"status": "success", "message": "Notification service 'tg' added", "service": created}
+    assert await _json("GET", "/api/notifications/config") == {
+        "enabled": True,
+        "services": [created],
+        "event_filters": filters,
+    }
+
+    updated = _service(bot_token="456:other", chat_id="42", enabled=False)
+    assert await _send(
+        "PUT",
+        "/api/notifications/services/tg",
+        {"type": "telegram", "bot_token": "456:other", "chat_id": "42", "enabled": False},
+    ) == {"status": "success", "message": "Notification service 'tg' updated", "service": updated}
+
+    assert await _json("DELETE", "/api/notifications/services/tg") == {
+        "status": "success",
+        "message": "Notification service 'tg' deleted",
+    }
+    assert (await _json("GET", "/api/notifications/config"))["services"] == []
+
+
+async def test_notifications_test_endpoints_shape(isolated_config_manager, monkeypatch):
+    sent = AsyncMock(return_value={"success": True, "message": "Test sent"})
+    monkeypatch.setattr("app.api.state.notification_manager.test_notification", sent)
+    monkeypatch.setattr("app.api.state.notification_manager.send_test", sent)
+    expected = {"status": "success", "message": "Test sent"}
+
+    assert await _json("POST", "/api/notifications/test/tg") == expected
+    assert (
+        await _send("POST", "/api/notifications/test", {"name": "tg", "type": "telegram"})
+        == expected
+    )
