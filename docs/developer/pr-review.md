@@ -38,10 +38,19 @@ can change without a code change. If unset, the defaults in the guard job apply.
 
 - `PR_REVIEW_MODEL_PRIMARY`: default `deepseek/deepseek-v4.1-flash-1017`.
 - `PR_REVIEW_MODEL_SECONDARY`: default `z-ai/glm-5.3-flash`.
+- `PR_REVIEW_REASONING_PRIMARY`: default `none`.
+- `PR_REVIEW_REASONING_SECONDARY`: default `low`.
 
 The values must be OpenRouter slugs (`vendor/model`) and must differ. An invalid value fails
 the guard job. There is no fallback model. The key is the `OPENROUTER_API_KEY` secret of the
 `pr-agent` environment.
+
+The reasoning variables set OpenRouter's reasoning effort (`none`, `minimal`, `low`, `medium`,
+`high` or `xhigh`) for each role, and PR-Agent reads them from the environment because its
+repository file cannot differ per model. Support differs by model. The defaults come from
+observed runs: DeepSeek finishes in about 30 seconds with reasoning off, but at higher effort it
+spent minutes and about 40,000 output tokens, while GLM rejects `none` with "Reasoning is
+mandatory for this endpoint". Set the effort again whenever you change a model.
 
 ## Failures and stale results
 
