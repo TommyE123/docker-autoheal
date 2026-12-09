@@ -3,7 +3,7 @@
 // builds don't include any of the demo code.
 
 import React from "react";
-import { BrowserRouter } from "react-router-dom";
+import { BrowserRouter } from "react-router";
 import App from "../App.jsx";
 import { createDemoState, createMockFetch } from "./mockApi.js";
 import DemoBanner from "./DemoBanner.jsx";
