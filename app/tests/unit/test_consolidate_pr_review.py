@@ -1,8 +1,8 @@
 """Behaviour tests for .github/scripts/consolidate_pr_review.py (issues #397 and #408).
 
 The script merges the PR-Agent reviews of one to five models into one pull request comment.
-These tests cover the parts that decide what a reader sees: N-way de-duplication with
-attribution, ordering and the size cap, handling of untrusted model output, failed, partial and
+These tests cover the parts that decide what a reader sees: the per-model
+sections, ordering under the size cap, handling of untrusted model output, failed, partial and
 stale runs, and creating or updating the single comment.
 """
 
@@ -87,121 +87,6 @@ def results_of(*finding_lists):
     return [result(slot, found) for slot, found in enumerate(finding_lists, 1)]
 
 
-def shape(groups):
-    """(models that found it, header) per group, in the order dedupe returns them."""
-    return [(len(g["models"]), g["header"]) for g in groups]
-
-
-# --- Deduplication -------------------------------------------------------------------------
-
-
-def test_same_file_overlapping_lines_and_similar_text_are_shared():
-    groups = cpr.dedupe(
-        results_of(
-            [finding(content="Crashes on empty input", start=10, end=12)],
-            [finding(content="Crashes on empty input!", start=11, end=14)],
-        )
-    )
-    assert [g["models"] for g in groups] == [["vendor/m1", "vendor/m2"]]
-
-
-@pytest.mark.parametrize(
-    "other",
-    [
-        {"file": "app/y.py"},
-        {"start": 40, "end": 42},
-        {"content": "Leaks the database connection when the request times out"},
-    ],
-    ids=["other-file", "other-lines", "other-text"],
-)
-def test_findings_that_differ_stay_unique_with_attribution(other):
-    groups = cpr.dedupe(results_of([finding()], [finding(**other)]))
-    assert sorted(g["models"] for g in groups) == [["vendor/m1"], ["vendor/m2"]]
-
-
-def test_ambiguous_match_is_not_merged():
-    groups = cpr.dedupe(
-        results_of([finding(start=10, end=20)], [finding(start=10, end=11), finding(start=15)])
-    )
-    assert all(len(g["models"]) == 1 for g in groups)
-    assert len(groups) == 3
-
-
-def test_a_finding_reported_by_three_models_keeps_every_model_in_config_order():
-    groups = cpr.dedupe(results_of([finding()], [], [finding()], [finding(start=11)]))
-    assert [g["models"] for g in groups] == [["vendor/m1", "vendor/m3", "vendor/m4"]]
-
-
-def test_a_transitive_group_with_two_findings_from_one_model_is_not_merged():
-    # m1's two findings each match a different neighbour, which chains all four together.
-    groups = cpr.dedupe(
-        results_of(
-            [finding(start=10, end=12), finding(start=16, end=18)],
-            [finding(start=12, end=14)],
-            [finding(start=14, end=16)],
-        )
-    )
-    assert len(groups) == 4
-    assert all(len(g["models"]) == 1 for g in groups)
-
-
-def test_a_chain_of_neighbouring_locations_is_not_merged():
-    # Lines 10-12 and 14-16 do not overlap, so the middle finding cannot join them.
-    groups = cpr.dedupe(
-        results_of(
-            [finding(start=10, end=12)],
-            [finding(start=12, end=14)],
-            [finding(start=14, end=16)],
-        )
-    )
-    assert len(groups) == 3
-    assert all(len(g["models"]) == 1 for g in groups)
-
-
-def test_findings_are_ordered_security_then_agreement_then_config_then_model_order():
-    security = cpr.parse_findings(
-        {"key_issues_to_review": [], "security_concerns": "Yes, a token is logged"}
-    )
-    first = finding(file="a.py", header="m2 first")
-    second = finding(file="b.py", header="m2 second")
-    shared = finding(file="c.py", header="shared")
-    only_m1 = finding(file="d.py", header="m1 only")
-    groups = cpr.dedupe(results_of([only_m1, shared], [first, second, shared], [*security, shared]))
-    assert shape(groups) == [
-        (1, "Security concerns"),
-        (3, "shared"),
-        (1, "m1 only"),
-        (1, "m2 first"),
-        (1, "m2 second"),
-    ]
-
-
-def test_findings_without_a_known_location_are_never_merged():
-    groups = cpr.dedupe(results_of([finding(start=0, end=0)], [finding()]))
-    assert len(groups) == 2
-
-
-def test_long_similar_findings_are_still_shared():
-    base = " ".join(f"word{i % 17} alpha{i % 5} beta{i % 7}" for i in range(40))
-    edited = base.replace("word3", "term3").replace("alpha2", "gamma2").replace("beta4", "delta4")
-    assert len(base) > 200
-    groups = cpr.dedupe(results_of([finding(content=base)], [finding(content=edited)]))
-    assert shape(groups) == [(2, "Bug")]
-
-
-def test_non_english_findings_are_compared_by_their_text():
-    a = finding(header="缺陷", content="空输入时程序会崩溃")
-    same = finding(header="缺陷", content="空输入时程序会崩溃")
-    other = finding(header="安全", content="数据库连接在超时后没有关闭")
-    assert len(cpr.dedupe(results_of([a], [same]))) == 1
-    assert len(cpr.dedupe(results_of([a], [other]))) == 2
-
-
-def test_findings_whose_text_normalises_to_nothing_are_not_merged():
-    empty = finding(header="!!", content="???")
-    assert len(cpr.dedupe(results_of([empty], [finding(header="!!", content="???")]))) == 2
-
-
 # --- Untrusted model output ----------------------------------------------------------------
 
 
@@ -271,10 +156,12 @@ def test_a_hostile_model_name_cannot_break_out_of_its_code_span(tmp_path):
         cpr.load_result(tmp_path, 1, hostile, SHA),
         cpr.load_result(tmp_path, 2, "other/model", SHA),
     ]
-    header = cpr.render(results, SHA).splitlines()[3]
-    assert header.count("`") == 6
-    for bad in ("@", "<", "[", "("):
-        assert bad not in header
+    lines = cpr.render(results, SHA).splitlines()
+    heading = next(x for x in lines if x.startswith("### `x"))
+    for line, ticks in ((lines[3], 6), (heading.split(" (")[0], 2)):
+        assert line.count("`") == ticks
+        for bad in ("@", "<", "[", "("):
+            assert bad not in line
 
 
 # --- Failed, partial and stale runs --------------------------------------------------------
@@ -360,7 +247,8 @@ def test_one_failed_model_still_publishes_the_other_marked_incomplete(tmp_path):
     write_run(tmp_path, 2, exit_code=1)
     body = cpr.render([load(tmp_path), load(tmp_path, 2)], SHA)
     assert "Incomplete review" in body
-    assert "### Found by one model (1)" in body
+    assert "### `vendor/m1` (1)" in body
+    assert "### `vendor/m2`\n_failed: PR-Agent exited with 1._" in body
     assert "`vendor/m2` failed: PR-Agent exited with 1" in body
 
 
@@ -374,7 +262,9 @@ def test_unparseable_and_findingless_output_is_never_shown_as_a_clean_review(tmp
     assert "Incomplete review" in body
     assert "`vendor/m2` failed" in body
     assert "`vendor/m3` was partial: the review had no key issues list" in body
-    assert "### Found by one model (1)" in body
+    assert "### `vendor/m1` (1)" in body
+    assert "### `vendor/m3` (0)\n_was partial" in body
+    assert "### `vendor/m2`\n_failed" in body
 
 
 @pytest.mark.parametrize(
@@ -392,35 +282,34 @@ def test_no_usable_review_is_never_rendered_as_a_clean_review(tmp_path, runs):
     body = cpr.render([load(tmp_path, slot) for slot in range(1, len(runs) + 1)], SHA)
     assert "No usable review" in body
     assert "None." not in body
-    assert "### Found by" not in body
-    assert "### Findings" not in body
+    assert "### `vendor/m1`" not in body
 
 
-def test_a_single_enabled_model_gets_one_list_and_a_not_cross_checked_note(tmp_path):
+def test_a_single_enabled_model_gets_one_section(tmp_path):
     write_run(tmp_path, 1, [issue(), issue(file="b.py")])
     body = cpr.render([load(tmp_path)], SHA)
     assert "## Multi-model PR review" in body
-    assert "only one model is enabled" in body.lower()
-    assert "not cross-checked" in body
-    assert "### Findings (2)" in body
-    assert "Found by more than one model" not in body
+    assert "### `vendor/m1` (2)" in body
+    assert "cross-checked" not in body
     assert "· model `vendor/m1`." in body
 
 
-def test_a_single_model_with_no_findings_says_none(tmp_path):
+def test_a_model_with_no_findings_says_none(tmp_path):
     write_run(tmp_path, 1)
     body = cpr.render([load(tmp_path)], SHA)
-    assert "### Findings (0)\nNone." in body
+    assert "### `vendor/m1` (0)\nNone." in body
     assert "Incomplete review" not in body
 
 
-def test_findings_list_every_model_that_reported_them(tmp_path):
+def test_each_model_has_its_own_section_in_configuration_order(tmp_path):
     for slot in (1, 2, 3):
-        write_run(tmp_path, slot, [issue()] if slot != 2 else [issue(file="z.py")])
+        write_run(tmp_path, slot, [issue(file=f"f{slot}.py")] if slot != 2 else [])
     body = cpr.render([load(tmp_path, slot) for slot in (1, 2, 3)], SHA)
-    assert "### Found by more than one model (1)" in body
-    assert "· `vendor/m1`, `vendor/m3`" in body
-    assert "**z.py:10-12** Bug: Crashes on empty input · `vendor/m2`" in body
+    assert body.index("### `vendor/m1` (1)\n- **f1.py:10-12**") < body.index(
+        "### `vendor/m2` (0)\nNone."
+    )
+    assert body.index("### `vendor/m2` (0)") < body.index("### `vendor/m3` (1)\n- **f3.py:10-12**")
+    assert "Found by" not in body
 
 
 # --- Size cap ------------------------------------------------------------------------------
@@ -448,8 +337,8 @@ def test_the_whole_comment_is_capped_and_omissions_are_counted():
     assert body.startswith(cpr.MARKER)
     assert body.rstrip().endswith("list prices._")
     hidden, total = omission(body)
-    assert total == 10
-    assert hidden == total - body.count("\n- **")
+    assert total == 13
+    assert hidden == total - body.count("\n- **f")
     assert hidden > 0
     assert "ordered by security concerns first" in body
     assert "consolidated-pr-review" in body
@@ -469,19 +358,58 @@ def test_five_models_with_maximal_findings_stay_within_the_cap(tmp_path):
     assert len(body) <= cpr.MAX_COMMENT
     hidden, total = omission(body)
     assert total == 5 * cpr.MAX_FINDINGS
-    assert hidden == total - body.count("\n- **")
+    assert hidden == total - body.count("\n- **m")
     assert "Out of date" in body
     assert "### Run details" in body
 
 
-def test_agreed_findings_are_kept_before_single_model_ones_when_space_runs_out():
+def test_an_ok_model_whose_findings_were_all_omitted_does_not_say_none():
+    first = [finding(file=f"a{i}.py", content="word " * 150) for i in range(10)]
+    second = [finding(file="b.py", content="word " * 150)]
+    body = cpr.render(results_of(first, second), SHA)
+    assert len(body) <= cpr.MAX_COMMENT
+    heading = body.index("### `vendor/m2`")
+    section = (
+        body[heading : body.index("###", heading + 3)]
+        if "###" in body[heading + 3 :]
+        else body[heading:]
+    )
+    assert "(0 of 1 shown)" in section
+    assert "None." not in section
+    assert "All 1 findings omitted" in section
+
+
+def test_hostile_model_names_and_reasons_cannot_push_the_comment_over_the_cap():
+    results = results_of(*([[finding(content="word " * 150)] * 5] * 5))
+    for r in results:
+        r["model"] = "v" * 600
+        r["status"], r["reason"] = "failed", "r" * 5000
+    body = cpr.render(results, SHA, moved=True)
+    assert len(body) < cpr.MAX_COMMENT
+    assert body.rstrip().endswith("artifact._") or "Costs are estimates" in body
+    assert "v" * (cpr.MAX_SLUG + 1) not in body
+    assert "r" * (cpr.MAX_REASON + 2) not in body
+
+
+def test_security_concerns_are_kept_first_but_shown_in_their_models_section():
     singles = [finding(file=f"s{i}.py", content=f"{i} " + "word " * 150) for i in range(9)]
-    shared = finding(file="shared.py", header="Shared", content="agreed " * 100)
-    body = cpr.render(results_of([*singles, shared], [shared]), SHA)
-    assert "### Found by more than one model (1)" in body
-    assert "**shared.py:10-12** Shared" in body
-    assert "### Found by one model (" in body
-    assert " shown)" in body
+    security = cpr.parse_findings(
+        {"key_issues_to_review": [], "security_concerns": "Yes, a token is logged"}
+    )
+    body = cpr.render(results_of(singles, [*singles[:3], *security]), SHA)
+    assert len(body) <= cpr.MAX_COMMENT
+    assert omission(body)[0] > 0
+    assert "Security concerns: Yes, a token is logged" in body
+    assert body.index("### `vendor/m2`") < body.index("Security concerns:")
+
+
+def test_omitted_findings_keep_the_models_own_order():
+    singles = [finding(file=f"s{i}.py", content="word " * 200) for i in range(10)]
+    body = cpr.render(results_of(singles), SHA)
+    files = re.findall(r"\*\*s(\d)\.py", body)
+    assert 0 < len(files) < 10
+    assert files == [str(i) for i in range(len(files))]
+    assert f"### `vendor/m1` ({len(files)} of 10 shown)" in body
 
 
 def test_no_omission_notice_when_everything_fits():
@@ -686,11 +614,12 @@ def test_main_publishes_one_comment_and_writes_artifacts(tmp_path):
     assert run_main(gh, "--publish") == 0
     assert len(posted(gh)) == 1
     body = (tmp_path / "out" / "consolidated.md").read_text()
-    assert "Found by more than one model (1)" in body
+    assert "### `vendor/m1` (1)" in body
+    assert "### `vendor/m2` (1)" in body
     assert "estimated" in body
     saved = json.loads((tmp_path / "out" / "consolidated.json").read_text())
     assert saved["sha"] == SHA
-    assert saved["findings"][0]["models"] == MODELS
+    assert [f["model"] for f in saved["findings"]] == MODELS
     assert PRICING_CALLS == [1]
 
 

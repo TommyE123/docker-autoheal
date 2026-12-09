@@ -27,37 +27,31 @@ environment to the default branch in the repository settings, so no other ref ca
    Each uploads its review and a `meta.json` (slot, model, exit code, latency, and the PR head
    before and after the run) as the artifact `pr-review-<slot>`.
 3. **consolidate** has no OpenRouter key. It downloads every `pr-review-*` artifact and runs
-   `.github/scripts/consolidate_pr_review.py`, which merges the reviews and creates or updates
+   `.github/scripts/consolidate_pr_review.py`, which lays the reviews out and creates or updates
    the one comment that starts with `<!-- autoheal-pr-review -->`. It also uploads
    `consolidated-pr-review`. A slot without an artifact is reported as failed.
 
 ## The comment
 
 The comment lists the commit, the models, the findings, failed or partial reviews, token counts
-and an **estimated** cost. Findings are in two sections, **Found by more than one model** and
-**Found by one model**, and each finding names every model that reported it.
-
-Findings are merged only when the file matches, the line ranges overlap and the text is similar,
-and only when the match is unambiguous in both directions for each pair of models. Matches are
-joined across models, but a group that would hold two findings from the same model is split
-back up. Anything uncertain stays separate. Severity or category alone never merges findings.
-
-With one enabled model the comment keeps the same heading, shows one **Findings** list instead
-of the two sections, and says that only one model is enabled, so its findings were not
-cross-checked.
+and an **estimated** cost. There is one section per model, in `REVIEW_MODELS` order, headed by
+the model ID. Each lists that model's findings, or "None." when it finished with none, and a
+failed, partial or out-of-date model shows its status instead. A finding belongs to the model
+whose section it is in. Findings from different models are not compared or merged, so two
+models reporting the same problem list it twice. A single enabled model gets one section.
 
 The whole comment, including the marker, headings, notices and run details, is capped at
-6,000 characters. PR-Agent's key issues carry no severity, so findings are added in this order
-until the next one would not fit:
+6,000 characters. PR-Agent's key issues carry no severity, so when the findings do not all fit,
+they are chosen in this order until the next one would not fit:
 
 1. security concerns (PR-Agent's own `security_concerns` field);
-2. the number of models that found it, most first;
-3. the model's position in `REVIEW_MODELS`;
-4. the model's own order.
+2. the model's position in `REVIEW_MODELS`;
+3. the model's own order.
 
-When findings do not fit, the comment says how many were omitted and the order used. Nothing
-is dropped silently, and `consolidated.json` in the `consolidated-pr-review` artifact keeps
-every finding.
+The chosen findings are still shown in their model's section, in that model's own order. The
+comment says how many findings were omitted and the order used. Nothing is dropped silently, and
+`consolidated.json` in the `consolidated-pr-review` artifact keeps every finding, each with its
+model.
 
 ## Configuration
 

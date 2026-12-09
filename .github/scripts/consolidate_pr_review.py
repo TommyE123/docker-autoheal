@@ -4,15 +4,14 @@
 Used by .github/workflows/pr-agent.yml. Each model job leaves a directory named after its
 matrix slot (1, 2, ...) holding review.json (PR-Agent's --json-output), review.md (its
 unpublished Markdown) and meta.json (written by the workflow: exit code, latency and the PR
-head SHA seen before and after the run). This script reads those directories, de-duplicates
-findings conservatively, and writes consolidated.md and consolidated.json. With --publish it
+head SHA seen before and after the run). This script reads those directories, lists each model's
+findings in its own section, and writes consolidated.md and consolidated.json. With --publish it
 creates or updates the single marker comment on the pull request.
 
 Everything the models wrote is untrusted: it is escaped before it reaches the comment.
 """
 
 import argparse
-import difflib
 import html
 import http.client
 import json
@@ -30,17 +29,19 @@ BOT_LOGIN = "github-actions[bot]"
 TIMEOUT_EXIT_CODES = (124, 137)
 MAX_FINDINGS = 10  # per model; PR-Agent is configured for 5
 MAX_FIELD = 600
+# A model slug is at most 100 characters (review_models.MAX_ID); this bounds a hostile value so the
+# fixed parts of the comment stay far below MAX_COMMENT.
+MAX_SLUG = 100
+MAX_REASON = 200
 # The whole comment, marker and notices included. Deliberately far below GitHub's 65536, so
 # the comment stays readable; consolidated.json keeps every finding.
 MAX_COMMENT = 6000
-SIMILARITY = 0.75
 # Fixed locations, relative to the workflow's working directory: no path comes from an argument.
 RESULTS_DIR = Path("results")
 OUT_DIR = Path("consolidated")
 PRICING_URL = "https://openrouter.ai/api/v1/models"
 ORDER = (
-    "security concerns first, then the number of models that found them, then the model order "
-    "in REVIEW_MODELS, then each model's own order"
+    "security concerns first, then the model order in REVIEW_MODELS, then each model's own order"
 )
 
 # A tuple, not `except A, B`: the py315 formatter rewrites the latter into syntax that
@@ -64,7 +65,7 @@ def code_span(value: object) -> str:
     Keeps the characters an OpenRouter slug can contain, so `vendor/my_model` shows as written,
     and replaces anything else, which also rules out a backtick closing the span.
     """
-    return re.sub(r"[^A-Za-z0-9._:/-]", "?", str(value))[:MAX_FIELD]
+    return re.sub(r"[^A-Za-z0-9._:/-]", "?", str(value))[:MAX_SLUG]
 
 
 def _int(value: object) -> int:
@@ -173,81 +174,6 @@ def load_result(results_dir: Path, slot: int, model: str, guard_sha: str) -> dic
     return result
 
 
-def _words(finding: dict[str, Any]) -> str:
-    # Unicode-aware: an ASCII-only pattern would erase non-English text entirely.
-    return re.sub(r"[\W_]+", " ", f"{finding['header']} {finding['content']}".lower()).strip()
-
-
-def _same(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    if not a["file"] or a["file"] != b["file"]:
-        return False
-    # Both locations must be known and overlap; an unknown location is an uncertain match.
-    if not (a["start"] and b["start"]) or a["start"] > b["end"] or b["start"] > a["end"]:
-        return False
-    words_a, words_b = _words(a), _words(b)
-    if not words_a or not words_b:
-        return False
-    return difflib.SequenceMatcher(None, words_a, words_b, autojunk=False).ratio() >= SIMILARITY
-
-
-def _pairs(first: list[dict], second: list[dict]) -> list[tuple[int, int]]:
-    """Index pairs that are each other's single candidate, so an ambiguous match is not merged."""
-    matches = {i: [j for j, b in enumerate(second) if _same(a, b)] for i, a in enumerate(first)}
-    return [
-        (i, candidates[0])
-        for i, candidates in matches.items()
-        if len(candidates) == 1 and sum(1 for c in matches.values() if candidates[0] in c) == 1
-    ]
-
-
-def dedupe(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Group the findings of every model, in priority order.
-
-    Each pair of models is matched as above, and the matches are joined transitively. A group
-    is kept only if it holds one finding per model and every pair in it matches directly; a
-    chain such as lines 10-12, 12-14 and 14-16 is uncertain, so it is split back into single
-    findings. Each group keeps every model that reported it.
-    """
-    keys = [(m, i) for m, r in enumerate(results) for i in range(len(r["findings"]))]
-    parent = {key: key for key in keys}
-
-    def root(key: tuple[int, int]) -> tuple[int, int]:
-        while parent[key] != key:
-            key = parent[key]
-        return key
-
-    for a, first in enumerate(results):
-        for b in range(a + 1, len(results)):
-            for i, j in _pairs(first["findings"], results[b]["findings"]):
-                parent[root((b, j))] = root((a, i))
-    members: dict[tuple[int, int], list[tuple[int, int]]] = {}
-    for key in keys:
-        members.setdefault(root(key), []).append(key)
-    groups = []
-    for group in members.values():
-        models = [m for m, _ in group]
-        certain = len(set(models)) == len(models) and all(
-            _same(results[m1]["findings"][i1], results[m2]["findings"][i2])
-            for n, (m1, i1) in enumerate(group)
-            for m2, i2 in group[n + 1 :]
-        )
-        for part in [group] if certain else [[k] for k in group]:
-            first_m, first_i = min(part)
-            finding = results[first_m]["findings"][first_i]
-            groups.append(
-                {
-                    **finding,
-                    "models": [results[m]["model"] for m, _ in sorted(part)],
-                    "security": any(results[m]["findings"][i].get("security") for m, i in part),
-                    "_order": (first_m, first_i),
-                }
-            )
-    groups.sort(key=lambda g: (not g["security"], -len(g["models"]), g["_order"]))
-    for group in groups:
-        del group["_order"]
-    return groups
-
-
 def estimate_cost(usage: dict[str, int], pricing: dict[str, float] | None) -> float | None:
     if not pricing or not usage:
         return None
@@ -280,33 +206,43 @@ def fetch_pricing() -> dict[str, dict[str, float]] | None:
     return prices
 
 
-def _line(finding: dict[str, Any], attribute: bool) -> str:
+def _line(finding: dict[str, Any]) -> str:
     where = finding["file"] or "(no file)"
     if finding["start"]:
         where += f":{finding['start']}" + (
             f"-{finding['end']}" if finding["end"] > finding["start"] else ""
         )
-    found_by = (
-        " · " + ", ".join(f"`{code_span(m)}`" for m in finding["models"]) if attribute else ""
-    )
-    return f"- **{where}** {finding['header']}: {finding['content']}{found_by}"
+    return f"- **{where}** {finding['header']}: {finding['content']}"
 
 
 _STATUS_TEXT = {"failed": "failed", "partial": "was partial", "stale": "is out of date"}
 
 
-def _section(title: str, items: list[dict[str, Any]], shown: int, attribute: bool) -> list[str]:
-    count = f"{len(items)}" if shown == len(items) else f"{shown} of {len(items)} shown"
-    lines = [_line(f, attribute) for f in items[:shown]] if items else ["None."]
-    return [f"### {title} ({count})", *lines, ""]
+def _section(r: dict[str, Any], shown: set[tuple[int, int]], index: int) -> list[str]:
+    total = len(r["findings"])
+    chosen = [f for i, f in enumerate(r["findings"]) if (index, i) in shown]
+    count = f"{total}" if len(chosen) == total else f"{len(chosen)} of {total} shown"
+    out = [
+        f"### `{code_span(r['model'])}` ({count})"
+        if r["status"] in ("ok", "partial")
+        else f"### `{code_span(r['model'])}`"
+    ]
+    if r["status"] != "ok":
+        reason = clean(r["reason"], MAX_REASON)
+        out.append(f"_{_STATUS_TEXT.get(r['status'], r['status'])}: {reason}._")
+    if r["status"] in ("ok", "partial"):
+        if chosen:
+            out += [_line(f) for f in chosen]
+        elif total:
+            # Omitted, not absent: "None." here would read as a clean review.
+            out.append(f"_All {total} findings omitted; see the note below._")
+        elif r["status"] == "ok":
+            out.append("None.")
+    return [*out, ""]
 
 
 def _build(
-    results: list[dict[str, Any]],
-    sha: str,
-    moved: bool,
-    groups: list[dict[str, Any]],
-    shown: int,
+    results: list[dict[str, Any]], sha: str, moved: bool, shown: set[tuple[int, int]], total: int
 ) -> str:
     models = ", ".join(f"`{code_span(r['model'])}`" for r in results)
     out = [
@@ -329,7 +265,7 @@ def _build(
             "> **Incomplete review.** "
             + " ".join(
                 f"`{code_span(r['model'])}` {_STATUS_TEXT.get(r['status'], r['status'])}: "
-                f"{r['reason']}."
+                f"{clean(r['reason'], MAX_REASON)}."
                 for r in results
                 if r["status"] != "ok"
             ),
@@ -342,25 +278,11 @@ def _build(
             "",
         ]
     if usable:
-        chosen = groups[:shown]
-        if len(results) == 1:
+        for index, r in enumerate(results):
+            out += _section(r, shown, index)
+        if len(shown) < total:
             out += [
-                "Only one model is enabled, so its findings were not cross-checked.",
-                "",
-                *_section("Findings", groups, shown, attribute=False),
-            ]
-        else:
-            # Sorted by priority, so the shown findings are a prefix of each section too.
-            for title, many in (
-                ("Found by more than one model", True),
-                ("Found by one model", False),
-            ):
-                items = [g for g in groups if (len(g["models"]) > 1) == many]
-                count = sum(1 for g in chosen if (len(g["models"]) > 1) == many)
-                out += _section(title, items, count, attribute=True)
-        if shown < len(groups):
-            out += [
-                f"_{len(groups) - shown} of {len(groups)} findings omitted to keep this comment "
+                f"_{total - len(shown)} of {total} findings omitted to keep this comment "
                 f"short (ordered by {ORDER}); the full list is in the `consolidated-pr-review` "
                 "artifact._",
                 "",
@@ -386,17 +308,19 @@ def _build(
 def render(results: list[dict[str, Any]], sha: str, moved: bool = False) -> str:
     """The comment body, at most MAX_COMMENT characters in total.
 
-    Findings are added in priority order while the whole body, including the omitted-findings
-    notice, still fits. Omitted findings are counted in the comment, never dropped silently.
+    Findings are chosen in priority order while the whole body, including the omitted-findings
+    notice, still fits, but each is shown in its model's section in the model's own order.
+    Omitted findings are counted in the comment, never dropped silently.
     """
-    groups = dedupe(results)
-    shown = 0
-    while shown < len(groups) and len(_build(results, sha, moved, groups, shown + 1)) <= (
-        MAX_COMMENT
-    ):
-        shown += 1
+    keys = [(m, i) for m, r in enumerate(results) for i in range(len(r["findings"]))]
+    keys.sort(key=lambda k: (not results[k[0]]["findings"][k[1]]["security"], k))
+    shown: set[tuple[int, int]] = set()
+    for key in keys:
+        if len(_build(results, sha, moved, shown | {key}, len(keys))) > MAX_COMMENT:
+            break
+        shown.add(key)
     # Last resort only: the fixed parts alone are far below the cap.
-    return _build(results, sha, moved, groups, shown)[:MAX_COMMENT]
+    return _build(results, sha, moved, shown, len(keys))[:MAX_COMMENT]
 
 
 def run_gh(args: list[str], stdin: str | None = None) -> str:
@@ -464,10 +388,9 @@ def main(argv: list[str] | None = None, gh: Gh = run_gh) -> int:
     body = render(results, args.guard_sha, moved=head not in (None, args.guard_sha))
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     (OUT_DIR / "consolidated.md").write_text(body, encoding="utf-8")
+    findings = [{**f, "model": r["model"]} for r in results for f in r["findings"]]
     (OUT_DIR / "consolidated.json").write_text(
-        json.dumps(
-            {"sha": args.guard_sha, "results": results, "findings": dedupe(results)}, indent=2
-        ),
+        json.dumps({"sha": args.guard_sha, "results": results, "findings": findings}, indent=2),
         encoding="utf-8",
     )
 
