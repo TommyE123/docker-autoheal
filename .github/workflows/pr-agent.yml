@@ -93,10 +93,10 @@ jobs:
           IFS=$'\t' read -r head_repo pr_state head_sha changed_files additions deletions <<< "${pr_info}"
           # A replay may target a closed pull request; every other trigger needs an open one.
           if [[ "${head_repo}" == "${GITHUB_REPOSITORY}" && ( "${pr_state}" == "open" || "${EVENT_NAME}" == "workflow_dispatch" ) ]]; then
-            echo "same-repo=true" >> "${GITHUB_OUTPUT}"
-            echo "head-sha=${head_sha}" >> "${GITHUB_OUTPUT}"
-            # The PR's size, for the telemetry only.
             {
+              echo "same-repo=true"
+              echo "head-sha=${head_sha}"
+              # The PR's size, for the telemetry only.
               echo "changed-files=${changed_files}"
               echo "additions=${additions}"
               echo "deletions=${deletions}"
