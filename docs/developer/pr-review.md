@@ -174,9 +174,9 @@ artifact and to the run's Job Summary (on the workflow run page). The comment on
 run.
 
 A value that was not reported is `null` and its field name is listed in the record's
-`unavailable` array, so it is never shown as 0. The Job Summary shows it as `n/a`. PR-Agent sums
-token usage over its calls and writes 0 for a component nothing reported, so a 0 token count is
-recorded as unavailable too.
+`unavailable` array (a missing coverage field as `coverage.<field>`), so it is never shown as 0.
+The Job Summary shows it as `n/a`. PR-Agent sums token usage over its calls and writes 0 for a
+component nothing reported, so a 0 token count is recorded as unavailable too.
 
 | Metric                                | Availability | Source                                                        |
 |---------------------------------------|--------------|---------------------------------------------------------------|

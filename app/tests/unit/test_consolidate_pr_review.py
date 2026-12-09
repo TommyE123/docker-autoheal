@@ -832,15 +832,28 @@ def test_a_stale_model_that_ran_keeps_its_counts_but_has_no_valid_findings(tmp_p
     assert record["estimated_cost"] == pytest.approx(0.0012)
 
 
+PRICE = {"prompt": 1e-6, "completion": 1e-6}
+
+
 def test_coverage_records_counts_not_file_names(tmp_path):
     cov = {"total_chunks": 3, "failed_chunks": 1, "files_not_reviewed": ["secret/a.py", "b.py"]}
     write_run(tmp_path, 1, [issue()], coverage=cov)
-    assert record_of(tmp_path)["coverage"] == {
+    record = record_of(tmp_path, price=PRICE)
+    assert record["coverage"] == {
         "total_chunks": 3,
         "failed_chunks": 1,
         "files_not_reviewed": 2,
         "files_partially_reviewed": None,
     }
+    assert record["unavailable"] == ["coverage.files_partially_reviewed"]
+
+
+def test_each_missing_coverage_field_is_listed_as_unavailable(tmp_path):
+    write_run(tmp_path, 1, [issue()], coverage={"failed_chunks": 0, "files_not_reviewed": []})
+    assert record_of(tmp_path, price=PRICE)["unavailable"] == [
+        "coverage.total_chunks",
+        "coverage.files_partially_reviewed",
+    ]
 
 
 def test_missing_coverage_and_key_issues_are_unavailable_not_zero_or_none(tmp_path):

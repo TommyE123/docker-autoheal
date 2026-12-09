@@ -469,6 +469,9 @@ def model_record(r: dict[str, Any], price: dict[str, float] | None) -> dict[str,
         "coverage": r["coverage"],
     }
     record["unavailable"] = [k for k in MODEL_OPTIONAL if record[k] is None]
+    # A coverage block with some fields missing lists those fields, not the whole block.
+    coverage = record["coverage"] or {}
+    record["unavailable"] += [f"coverage.{k}" for k, v in coverage.items() if v is None]
     return record
 
 
