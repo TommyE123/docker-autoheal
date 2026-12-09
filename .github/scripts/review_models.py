@@ -11,11 +11,16 @@ Enabled IDs are checked against OpenRouter's public model catalogue (no key). If
 cannot be fetched the check is skipped with a warning, and its supported-parameters data is only
 a hint: the provider's own response is authoritative.
 
-Writes two step outputs: "matrix" ({"include": [{"slot", "model", "reasoning"}]}) and
-"models" (the enabled IDs in slot order). Runs on the runner's python3, which can be older than
-the Python version the repository targets, so it uses the standard library only.
+Writes three step outputs: "matrix" ({"include": [{"slot", "model", "reasoning"}]}), "models"
+(the enabled IDs in slot order) and "config_version" (issue #409): a SHA-256 over .pr_agent.toml,
+REVIEW.md and the canonical REVIEW_MODELS, read from the default-branch checkout. It identifies the
+review configuration, not a commit: a merge to main while the run is in progress is not captured.
+
+Runs on the runner's python3, which can be older than the Python version the repository targets,
+so it uses the standard library only.
 """
 
+import hashlib
 import http.client
 import json
 import os
@@ -33,6 +38,8 @@ MAX_ID = 100
 MIN_ENABLED = 1
 MAX_ENABLED = 5
 CATALOGUE_URL = "https://openrouter.ai/api/v1/models"
+# Relative to the checkout root, the workflow's working directory.
+CONFIG_FILES = (".pr_agent.toml", "REVIEW.md")
 
 # A tuple, not `except A, B`: the py315 formatter rewrites the latter into syntax that
 # the runner's older Python rejects.
@@ -153,6 +160,20 @@ def build_outputs(enabled: list[dict[str, Any]]) -> dict[str, str]:
     }
 
 
+def config_version(entries: list[dict[str, Any]], root: Path | None = None) -> str:
+    """SHA-256 of the review configuration. Whitespace in REVIEW_MODELS does not change it."""
+    root = Path() if root is None else root
+    digest = hashlib.sha256()
+    for name in CONFIG_FILES:
+        try:
+            part = hashlib.sha256((root / name).read_bytes()).hexdigest()
+        except OSError:
+            part = "missing"  # Hashed as missing rather than failing the review.
+        digest.update(f"{name}={part}\n".encode())
+    digest.update(json.dumps(entries, sort_keys=True, separators=(",", ":")).encode())
+    return digest.hexdigest()
+
+
 def main(
     env: Env | None = None,
     fetch: Fetch = fetch_catalogue,
@@ -172,7 +193,7 @@ def main(
         for error in errors:
             print(f"::error::{error}")
         return 1
-    outputs = build_outputs(enabled)
+    outputs = {**build_outputs(enabled), "config_version": config_version(entries)}
     lines = "".join(f"{name}={value}\n" for name, value in outputs.items())
     output_file = env.get("GITHUB_OUTPUT")
     if output_file:

@@ -1,9 +1,10 @@
-"""Behaviour tests for .github/scripts/consolidate_pr_review.py (issues #397 and #408).
+"""Behaviour tests for .github/scripts/consolidate_pr_review.py (issues #397, #408 and #409).
 
 The script merges the PR-Agent reviews of one to five models into one pull request comment.
 These tests cover the parts that decide what a reader sees: the per-model
 sections, ordering under the size cap, handling of untrusted model output, failed, partial and
-stale runs, and creating or updating the single comment.
+stale runs, creating or updating the single comment, and the telemetry in consolidated.json
+and the Job Summary, where an unavailable value must never read as 0.
 """
 
 import http.client
@@ -49,7 +50,8 @@ def write_run(root, slot, issues=(), **opts):
         "exit_code": exit_code,
         "head_before": before,
         "head_after": after,
-        "latency_seconds": 7,
+        "latency_seconds": opts.get("latency", 7),
+        "reasoning": "low",
     }
     (run / "meta.json").write_text(json.dumps(meta))
     if raw is not None:
@@ -172,7 +174,11 @@ def test_complete_run_is_ok(tmp_path):
     loaded = load(tmp_path)
     assert loaded["status"] == "ok"
     assert len(loaded["findings"]) == 1
-    assert loaded["usage"] == {"prompt_tokens": 1000, "completion_tokens": 200}
+    assert loaded["tokens"] == {
+        "prompt_tokens": 1000,
+        "completion_tokens": 200,
+        "total_tokens": 1200,
+    }
 
 
 @pytest.mark.parametrize(
@@ -335,7 +341,7 @@ def test_the_whole_comment_is_capped_and_omissions_are_counted():
     body = cpr.render(results_of(long_findings, long_findings[:3]), SHA)
     assert len(body) <= cpr.MAX_COMMENT
     assert body.startswith(cpr.MARKER)
-    assert body.rstrip().endswith("list prices._")
+    assert body.rstrip().endswith("artifact._")
     hidden, total = omission(body)
     assert total == 13
     assert hidden == total - body.count("\n- **f")
@@ -360,7 +366,7 @@ def test_five_models_with_maximal_findings_stay_within_the_cap(tmp_path):
     assert total == 5 * cpr.MAX_FINDINGS
     assert hidden == total - body.count("\n- **m")
     assert "Out of date" in body
-    assert "### Run details" in body
+    assert "### Run details" not in body
 
 
 def test_an_ok_model_whose_findings_were_all_omitted_does_not_say_none():
@@ -386,7 +392,8 @@ def test_hostile_model_names_and_reasons_cannot_push_the_comment_over_the_cap():
         r["status"], r["reason"] = "failed", "r" * 5000
     body = cpr.render(results, SHA, moved=True)
     assert len(body) < cpr.MAX_COMMENT
-    assert body.rstrip().endswith("artifact._") or "Costs are estimates" in body
+    # The last notice is intact: nothing was cut off.
+    assert body.rstrip().endswith("to review the latest commit.")
     assert "v" * (cpr.MAX_SLUG + 1) not in body
     assert "r" * (cpr.MAX_REASON + 2) not in body
 
@@ -472,8 +479,10 @@ def test_cost_is_estimated_from_tokens_and_labelled():
     assert cpr.estimate_cost(
         {"prompt_tokens": 1000, "completion_tokens": 100}, {"prompt": 1e-6, "completion": 2e-6}
     ) == (pytest.approx(0.0012))
-    assert cpr.estimate_cost({"prompt_tokens": 1}, None) is None
+    assert cpr.estimate_cost({"prompt_tokens": 1, "completion_tokens": 1}, None) is None
     assert cpr.estimate_cost({}, {"prompt": 1, "completion": 1}) is None
+    # One missing component makes the estimate unavailable, never a partial sum.
+    assert cpr.estimate_cost({"prompt_tokens": 5, "completion_tokens": None}, {"prompt": 1, "completion": 1}) is None  # fmt: skip
 
 
 def test_fetch_pricing_returns_none_when_unreachable(monkeypatch):
@@ -514,16 +523,32 @@ def test_fetch_pricing_reads_every_model_and_skips_malformed_entries(monkeypatch
     }
 
 
-def test_missing_token_usage_reports_cost_unavailable_not_zero(tmp_path):
-    write_run(tmp_path, 1, [issue()])
-    path = tmp_path / "1" / "review.json"
+def set_usage(root, usage, slot=1):
+    path = root / str(slot) / "review.json"
     data = json.loads(path.read_text())
-    data["usage"] = {}
+    data["usage"] = usage
     path.write_text(json.dumps(data))
-    loaded = load(tmp_path)
-    assert loaded["usage"] == {}
-    loaded["estimated_cost"] = cpr.estimate_cost(loaded["usage"], {"prompt": 1, "completion": 1})
-    assert "cost unavailable" in cpr.render([loaded], SHA)
+
+
+def test_missing_token_usage_is_unavailable_not_zero(tmp_path):
+    write_run(tmp_path, 1, [issue()])
+    set_usage(tmp_path, {})
+    record = cpr.model_record(load(tmp_path), {"prompt": 1, "completion": 1})
+    assert [record[k] for k in (*cpr.TOKEN_KEYS, "estimated_cost")] == [None] * 4
+    assert {*cpr.TOKEN_KEYS, "estimated_cost"} <= set(record["unavailable"])
+    # A real zero stays a zero and is not listed as unavailable.
+    assert record["findings_valid"] == 1
+    assert "findings_valid" not in record["unavailable"]
+
+
+def test_a_zero_token_component_is_unavailable_and_blocks_the_estimate(tmp_path):
+    write_run(tmp_path, 1, [issue()])
+    set_usage(tmp_path, {"prompt_tokens": 900, "completion_tokens": 0, "total_tokens": 900})
+    record = cpr.model_record(load(tmp_path), {"prompt": 1, "completion": 1})
+    assert (record["prompt_tokens"], record["completion_tokens"]) == (900, None)
+    assert record["estimated_cost"] is None
+    assert "completion_tokens" in record["unavailable"]
+    assert "prompt_tokens" not in record["unavailable"]
 
 
 # --- Creating and updating the comment -----------------------------------------------------
@@ -584,9 +609,18 @@ def run_main(gh, *extra, models=MODELS):
         "--guard-sha", SHA, "--models", json.dumps(models),
         "--repo", "o/r", "--pr", "5", *extra,
     ]  # fmt: skip
-    return cpr.main(argv, gh)
+    return cpr.main(argv, gh, ENV)
 
 
+ENV = {
+    "GITHUB_SHA": "c" * 40,
+    "GITHUB_EVENT_NAME": "issue_comment",
+    "CONFIG_VERSION": "d" * 64,
+    "PR_AGENT_IMAGE": "pragent/pr-agent:0.51.0@sha256:" + "e" * 64,
+    "PR_CHANGED_FILES": "3",
+    "PR_ADDITIONS": "40",
+    "PR_DELETIONS": "0",
+}
 PRICING_CALLS = []
 
 
@@ -616,9 +650,9 @@ def test_main_publishes_one_comment_and_writes_artifacts(tmp_path):
     body = (tmp_path / "out" / "consolidated.md").read_text()
     assert "### `vendor/m1` (1)" in body
     assert "### `vendor/m2` (1)" in body
-    assert "estimated" in body
+    assert "estimated" not in body
     saved = json.loads((tmp_path / "out" / "consolidated.json").read_text())
-    assert saved["sha"] == SHA
+    assert saved["review"]["head_sha"] == SHA
     assert [f["model"] for f in saved["findings"]] == MODELS
     assert PRICING_CALLS == [1]
 
@@ -639,7 +673,8 @@ def test_a_slot_without_an_artifact_is_reported_failed(tmp_path):
     write_run(tmp_path, 3, [issue(file="c.py")])
     run_main(FakeGh(), models=["vendor/m1", "vendor/m2", "vendor/m3"])
     saved = json.loads((tmp_path / "out" / "consolidated.json").read_text())
-    assert [r["status"] for r in saved["results"]] == ["ok", "failed", "ok"]
+    assert [r["status"] for r in saved["models"]] == ["ok", "failed", "ok"]
+    assert saved["models"][1]["error_kind"] == "no_artifact"
     assert "`vendor/m2` failed: no result was produced" in (
         (tmp_path / "out" / "consolidated.md").read_text()
     )
@@ -649,7 +684,13 @@ def test_a_slot_without_an_artifact_is_reported_failed(tmp_path):
 def test_main_rejects_a_malformed_models_argument(models):
     argv = ["--guard-sha", SHA, "--models", models, "--repo", "o/r", "--pr", "5"]
     with pytest.raises(SystemExit):
-        cpr.main(argv, FakeGh())
+        cpr.main(argv, FakeGh(), {})
+
+
+@pytest.mark.parametrize("url", ["http://e.test/x", "https://e.test/x) [y](z", "javascript:x"])
+def test_main_rejects_a_run_url_that_is_not_a_plain_https_url(url):
+    with pytest.raises(SystemExit):
+        run_main(FakeGh(), "--run-url", url)
 
 
 def test_pricing_is_not_fetched_without_token_usage(tmp_path):
@@ -693,3 +734,267 @@ def test_replay_without_publish_never_calls_github(tmp_path):
     run_main(gh)
     assert gh.calls == []
     assert (tmp_path / "out" / "consolidated.md").exists()
+
+
+# --- Telemetry -----------------------------------------------------------------------------
+
+
+def record_of(root, slot=1, price=None):
+    return cpr.model_record(load(root, slot), price)
+
+
+@pytest.mark.parametrize(
+    ("opts", "kind"),
+    [
+        ({"exit_code": 124}, "timeout"),
+        ({"exit_code": 2}, "exit_nonzero"),
+        ({"raw": "{not json"}, "unparseable_output"),
+        ({"raw": "[]"}, "unparseable_output"),
+        ({"before": "b" * 40}, "stale_head"),
+        ({"after": "unknown"}, "head_unchecked"),
+        ({"raw": json.dumps({"review": {}})}, "missing_key_issues"),
+        ({"issues": ["text"]}, "unreadable_key_issues"),
+        ({"coverage": {"failed_chunks": 1}}, "incomplete_coverage"),
+        ({}, None),
+    ],
+)
+def test_each_outcome_has_an_error_kind(tmp_path, opts, kind):
+    write_run(tmp_path, 1, **{"issues": [issue()], **opts})
+    assert record_of(tmp_path)["error_kind"] == kind
+
+
+def test_exit_zero_without_a_review_file_and_a_missing_artifact_are_no_artifact(tmp_path):
+    write_run(tmp_path, 1, raw="{}")
+    (tmp_path / "1" / "review.json").unlink()
+    assert record_of(tmp_path)["error_kind"] == "no_artifact"
+    missing = record_of(tmp_path, 2)
+    assert missing["error_kind"] == "no_artifact"
+    assert missing["latency_seconds"] is None
+    assert "latency_seconds" in missing["unavailable"]
+
+
+def test_partial_output_after_a_timeout_is_a_timeout(tmp_path):
+    write_run(tmp_path, 1, raw=json.dumps({"review": {"key_issues_to_review": []}}))
+    meta = tmp_path / "1" / "meta.json"
+    meta.write_text(json.dumps({**json.loads(meta.read_text()), "exit_code": 137}))
+    record = record_of(tmp_path)
+    assert (record["status"], record["error_kind"], record["exit_code"]) == (
+        "partial",
+        "timeout",
+        137,
+    )
+
+
+def test_valid_findings_and_the_raw_count_before_the_cap(tmp_path):
+    issues = [
+        issue(),
+        issue(file=""),  # no file
+        issue(header=" ", content=""),  # no text
+        {**issue(), "relevant_file": None},  # not a string
+        "not an object",
+        *[issue(file=f"f{i}.py") for i in range(15)],
+    ]
+    write_run(
+        tmp_path,
+        1,
+        raw=json.dumps(
+            {"review": {"key_issues_to_review": issues, "security_concerns": "Yes, a leak"}}
+        ),
+    )
+    record = record_of(tmp_path)
+    assert record["findings_returned"] == 21
+    # Within the cap of 10: the security concern, issue(), then 4 invalid and 5 valid.
+    assert record["findings_valid"] == 7
+
+
+def test_validity_is_telemetry_only_and_does_not_filter_the_comment(tmp_path):
+    write_run(tmp_path, 1, [issue(file="", content="no file here")])
+    loaded = load(tmp_path)
+    assert cpr.model_record(loaded, None)["findings_valid"] == 0
+    assert "no file here" in cpr.render([loaded], SHA)
+
+
+def test_a_stale_model_that_never_ran_has_no_latency_and_no_valid_findings(tmp_path):
+    write_run(tmp_path, 1, [issue()], before="b" * 40, exit_code=1)
+    record = record_of(tmp_path)
+    assert record["latency_seconds"] is None
+    assert record["exit_code"] is None
+    assert record["findings_valid"] is None
+    assert {"latency_seconds", "exit_code"} <= set(record["unavailable"])
+
+
+def test_a_stale_model_that_ran_keeps_its_counts_but_has_no_valid_findings(tmp_path):
+    write_run(tmp_path, 1, [issue(), issue()], after="b" * 40)
+    record = record_of(tmp_path, price={"prompt": 1e-6, "completion": 1e-6})
+    assert (record["latency_seconds"], record["findings_returned"]) == (7, 2)
+    assert record["findings_valid"] == 0
+    assert record["total_tokens"] == 1200
+    assert record["estimated_cost"] == pytest.approx(0.0012)
+
+
+PRICE = {"prompt": 1e-6, "completion": 1e-6}
+
+
+def test_coverage_records_counts_not_file_names(tmp_path):
+    cov = {"total_chunks": 3, "failed_chunks": 1, "files_not_reviewed": ["secret/a.py", "b.py"]}
+    write_run(tmp_path, 1, [issue()], coverage=cov)
+    record = record_of(tmp_path, price=PRICE)
+    assert record["coverage"] == {
+        "total_chunks": 3,
+        "failed_chunks": 1,
+        "files_not_reviewed": 2,
+        "files_partially_reviewed": None,
+    }
+    assert record["unavailable"] == ["coverage.files_partially_reviewed"]
+
+
+def test_each_missing_coverage_field_is_listed_as_unavailable(tmp_path):
+    write_run(tmp_path, 1, [issue()], coverage={"failed_chunks": 0, "files_not_reviewed": []})
+    assert record_of(tmp_path, price=PRICE)["unavailable"] == [
+        "coverage.total_chunks",
+        "coverage.files_partially_reviewed",
+    ]
+
+
+def test_missing_coverage_and_key_issues_are_unavailable_not_zero_or_none(tmp_path):
+    raw = json.dumps({"review": {}, "usage": {"prompt_tokens": 10, "completion_tokens": 5}})
+    write_run(tmp_path, 1, raw=raw)
+    record = record_of(tmp_path)
+    assert record["status"] == "partial"
+    assert record["coverage"] is None
+    assert record["findings_returned"] is None
+    assert record["findings_valid"] is None
+    assert {"coverage", "findings_returned", "findings_valid"} <= set(record["unavailable"])
+    assert cpr._gaps(record["coverage"]) == "n/a"
+
+
+def test_a_missing_coverage_list_reads_n_a_not_none():
+    gaps = cpr._gaps(
+        {
+            "total_chunks": 3,
+            "failed_chunks": 0,
+            "files_not_reviewed": 0,
+            "files_partially_reviewed": None,
+        }
+    )
+    assert gaps == "n/a files partially reviewed"
+
+
+def saved_json(tmp_path):
+    return json.loads((tmp_path / "out" / "consolidated.json").read_text())
+
+
+def test_consolidated_json_schema(tmp_path):
+    write_run(tmp_path, 1, [issue(), issue(file="b.py")], latency=30)
+    write_run(tmp_path, 2, [issue(file="c.py")], latency=45)
+    run_main(FakeGh())
+    saved = saved_json(tmp_path)
+    assert set(saved) == {"schema_version", "review", "models", "findings"}
+    assert saved["schema_version"] == 1
+    assert [f["id"] for f in saved["findings"]] == ["F1", "F2", "F3"]
+    assert [f["model"] for f in saved["findings"]] == ["vendor/m1", "vendor/m1", "vendor/m2"]
+    for found in saved["findings"]:
+        assert found["feedback"] == "unreviewed"
+        assert found["feedback_at"] is found["feedback_by"] is found["feedback_note"] is None
+        assert "valid" not in found
+    review = saved["review"]
+    assert review["duration_seconds_max"] == 45
+    assert (review["models_ok"], review["models_failed"], review["findings_total"]) == (2, 0, 3)
+    assert review["estimated_cost_total"] == pytest.approx(0.0024)
+    assert review["estimated_cost_complete"] is True
+    assert (review["changed_files"], review["additions"], review["deletions"]) == (3, 40, 0)
+    assert review["config_version"] == ENV["CONFIG_VERSION"]
+    assert review["pr_agent_image"] == ENV["PR_AGENT_IMAGE"]
+    assert review["workflow_sha"] == ENV["GITHUB_SHA"]
+    assert review["unavailable"] == []
+    assert "billed_cost" in review["not_exposed_by_pr_agent"]
+    assert saved["models"][0]["reasoning_configured"] == "low"
+    assert all("billed_cost" not in record for record in (review, *saved["models"]))
+    assert "usage" not in json.dumps(saved)
+
+
+def test_review_record_marks_missing_environment_values_unavailable(tmp_path):
+    write_run(tmp_path, 1, exit_code=1)
+    write_run(tmp_path, 2, [issue()])
+    set_usage(tmp_path, {}, slot=2)
+    cpr.main(["--guard-sha", SHA, "--models", json.dumps(MODELS), "--repo", "o/r", "--pr", "5"], FakeGh(), {})  # fmt: skip
+    review = saved_json(tmp_path)["review"]
+    assert review["changed_files"] is None
+    assert review["estimated_cost_total"] is None
+    assert review["estimated_cost_complete"] is False
+    assert {"config_version", "pr_agent_image", "changed_files", "estimated_cost_total"} <= set(
+        review["unavailable"]
+    )
+    assert (review["models_failed"], review["models_ok"]) == (1, 1)
+
+
+def summary_of(tmp_path):
+    return (tmp_path / "out" / "summary.md").read_text()
+
+
+def test_summary_shows_overall_per_model_and_diagnostics(tmp_path):
+    write_run(tmp_path, 1, [issue(content="MODEL PROSE <b>")], latency=12)
+    write_run(tmp_path, 2, exit_code=124)
+    run_main(FakeGh())
+    text = summary_of(tmp_path)
+    for heading in ("### Overall", "#### Estimated cost (list price, not billed)",
+                    "### Per model", "### Diagnostics"):  # fmt: skip
+        assert heading in text
+    assert "- Duration (slowest model): 12 s" in text
+    assert "$0.00120 (incomplete: 1 of 2 models unpriced or failed)" in text
+    assert "| `vendor/m1` | ok | 1 | 1 | 1000 | 200 | 1200 | 12 | $0.00120 |" in text
+    # It ran until the timeout, so its time is known; nothing else is.
+    assert "| `vendor/m2` | failed | n/a | n/a | n/a | n/a | n/a | 7 | n/a |" in text
+    assert "status failed, problem timeout: it timed out" in text
+    assert "reasoning configured `low`" in text
+    assert f"Config version: `{ENV['CONFIG_VERSION']}`" in text
+    assert f"PR-Agent image: `{ENV['PR_AGENT_IMAGE']}`" in text
+    assert "Not exposed by PR-Agent" in text
+    assert "MODEL PROSE" not in text
+    assert "<b>" not in text
+
+
+def test_summary_never_shows_an_unavailable_value_as_zero(tmp_path):
+    write_run(tmp_path, 1, [issue()])
+    set_usage(tmp_path, {})
+    run_main(FakeGh(), models=["vendor/m1"])
+    text = summary_of(tmp_path)
+    assert "| `vendor/m1` | ok | 1 | 1 | n/a | n/a | n/a | 7 | n/a |" in text
+    assert "n/a input, n/a output, n/a total" in text
+    assert "n/a (incomplete: 1 of 1 models unpriced or failed)" in text
+    assert "$0.0" not in text
+
+
+def test_the_comment_links_the_run_only_when_given_and_has_no_run_details(tmp_path):
+    write_run(tmp_path, 1, [issue()])
+    write_run(tmp_path, 2, [issue()])
+    url = "https://github.com/o/r/actions/runs/123"
+    run_main(FakeGh(), "--run-url", url)
+    body = (tmp_path / "out" / "consolidated.md").read_text()
+    assert body.rstrip().endswith(f"[workflow run]({url}).")
+    for absent in ("### Run details", "tokens,", "Costs are estimates", "~$"):
+        assert absent not in body
+    run_main(FakeGh())
+    assert "workflow run" not in (tmp_path / "out" / "consolidated.md").read_text()
+
+
+def test_the_run_link_counts_toward_the_cap():
+    url = "https://github.com/o/r/actions/runs/123"
+    long_findings = [finding(file=f"f{i}.py", content="word " * 200) for i in range(10)]
+    body = cpr.render(results_of(long_findings), SHA, run_url=url)
+    assert len(body) <= cpr.MAX_COMMENT
+    assert body.endswith(f"({url}).")
+    assert omission(body)[0] > 0
+
+
+def test_telemetry_is_written_even_when_publishing_fails(tmp_path):
+    write_run(tmp_path, 1, [issue()])
+    write_run(tmp_path, 2, [issue()])
+
+    def failing(args, stdin=None):
+        raise OSError("gh failed")
+
+    with pytest.raises(OSError, match="gh failed"):
+        run_main(failing, "--publish")
+    assert (tmp_path / "out" / "summary.md").exists()
+    assert (tmp_path / "out" / "consolidated.json").exists()

@@ -1,4 +1,4 @@
-"""Behaviour tests for .github/scripts/review_models.py (issue #408).
+"""Behaviour tests for .github/scripts/review_models.py (issues #408 and #409).
 
 The script validates the REVIEW_MODELS repository variable before any model is called and turns
 it into the review job matrix. The invariants: there are no built-in models, so an unset (or
@@ -291,7 +291,10 @@ def test_fetch_catalogue_returns_none_on_a_truncated_response(monkeypatch):
 
 def outputs(tmp_path):
     lines = (tmp_path / "output").read_text().splitlines()
-    return {name: json.loads(value) for name, value in (line.split("=", 1) for line in lines)}
+    found = dict(line.split("=", 1) for line in lines)
+    version = found.pop("config_version")
+    assert re.fullmatch(r"[0-9a-f]{64}", version)
+    return {name: json.loads(value) for name, value in found.items()}
 
 
 def test_the_matrix_has_numbered_slots_for_enabled_models_in_config_order(capsys, tmp_path):
@@ -335,6 +338,59 @@ def test_without_github_output_the_outputs_are_printed(capsys):
     code, out = run(capsys, config(entry()))
     assert code == 0
     assert re.search(r"^matrix=\{\"include\":", out, re.MULTILINE)
+    assert re.search(r"^config_version=[0-9a-f]{64}$", out, re.MULTILINE)
+
+
+# --- Configuration version -----------------------------------------------------------------
+
+
+def write_config(root, toml="[config]\n", review="# Review\n"):
+    (root / ".pr_agent.toml").write_text(toml)
+    (root / "REVIEW.md").write_text(review)
+
+
+def test_config_version_is_written_from_the_checkout(capsys, tmp_path, monkeypatch):
+    write_config(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    raw = config(entry())
+    run(capsys, raw, tmp_path=tmp_path)
+    written = dict(line.split("=", 1) for line in (tmp_path / "output").read_text().splitlines())
+    assert written["config_version"] == rm.config_version(rm.parse(raw), tmp_path)
+
+
+def test_config_version_is_deterministic_and_ignores_whitespace_in_review_models(tmp_path):
+    write_config(tmp_path)
+    compact = rm.parse('[{"id":"vendor/model","enabled":true,"reasoning":"none"}]')
+    spaced = rm.parse('[\n  { "reasoning": "none", "enabled": true, "id": "vendor/model" }\n]')
+    first = rm.config_version(compact, tmp_path)
+    again = rm.config_version(compact, tmp_path)
+    assert first == again
+    assert first == rm.config_version(spaced, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"toml": "[config]\nmodel = 'x'\n"},
+        {"review": "# Review\nNew rule.\n"},
+        {"entries": [entry(reasoning="low")]},
+        {"entries": [entry(), entry(model="vendor/b", enabled=False)]},
+    ],
+    ids=["pr-agent-toml", "review-md", "reasoning", "disabled-entry"],
+)
+def test_config_version_changes_with_any_part_of_the_configuration(tmp_path, change):
+    write_config(tmp_path)
+    before = rm.config_version([entry()], tmp_path)
+    write_config(tmp_path, **{k: v for k, v in change.items() if k != "entries"})
+    assert rm.config_version(change.get("entries", [entry()]), tmp_path) != before
+
+
+def test_config_version_hashes_a_missing_file_instead_of_failing(tmp_path):
+    (tmp_path / "REVIEW.md").write_text("x")
+    without = rm.config_version([entry()], tmp_path)
+    write_config(tmp_path, review="x")
+    assert re.fullmatch(r"[0-9a-f]{64}", without)
+    assert rm.config_version([entry()], tmp_path) != without
 
 
 # --- Documentation -------------------------------------------------------------------------
