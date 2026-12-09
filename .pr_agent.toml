@@ -4,7 +4,8 @@
 
 [config]
 # The model is not set here: .github/workflows/pr-agent.yml passes it per run
-# (--config.model) from the PR_REVIEW_MODEL_PRIMARY and PR_REVIEW_MODEL_SECONDARY variables.
+# (--config.model) from the REVIEW_MODELS repository variable, and the reasoning effort per run
+# through the environment. See docs/developer/pr-review.md.
 # No fallback model: a failed review is reported, never silently rerun on another model.
 fallback_models = []
 # Keep model, tokens and time in each unpublished review, and PR-Agent's own cost figure

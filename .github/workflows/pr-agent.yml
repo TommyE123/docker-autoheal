@@ -1,11 +1,11 @@
 name: PR-Agent Review
 
-# Advisory AI review: two paid OpenRouter models run PR-Agent independently on the same pull
-# request, and one consolidated comment is published (issues #384 and #397). The models come
-# from the repository variables PR_REVIEW_MODEL_PRIMARY and PR_REVIEW_MODEL_SECONDARY.
+# Advisory AI review: one to five paid OpenRouter models run PR-Agent independently on the same
+# pull request, and one consolidated comment is published (issues #384, #397 and #408). The
+# models come from the REVIEW_MODELS repository variable, validated by the guard job.
 # Opt-in: nothing runs on push. A trusted contributor comments "/review" on a pull request, or
-# starts the workflow manually. Both events run this workflow, the consolidation script,
-# .pr_agent.toml and REVIEW.md from the default branch, so a pull request cannot change how
+# starts the workflow manually. Both events run this workflow, the validation and consolidation
+# scripts, .pr_agent.toml and REVIEW.md from the default branch, so a pull request cannot change how
 # it is reviewed: the guard refuses a manual run started from any other branch. Also limit the
 # pr-agent environment to the default branch (Settings, Environments, Deployment branches).
 # Each review run bills OpenRouter, which is why it is not automatic.
@@ -42,52 +42,30 @@ jobs:
       group: ${{ github.workflow }}-guard-${{ inputs.pr_number && github.run_id || github.event.issue.number }}
       cancel-in-progress: true
     permissions:
+      contents: read # Check out the model validation script
       pull-requests: read # Read the pull request's head repository, state and head SHA
     outputs:
       same-repo: ${{ steps.check.outputs.same-repo }}
       head-sha: ${{ steps.check.outputs.head-sha }}
-      primary-model: ${{ steps.models.outputs.primary }}
-      secondary-model: ${{ steps.models.outputs.secondary }}
-      primary-reasoning: ${{ steps.models.outputs.primary-reasoning }}
-      secondary-reasoning: ${{ steps.models.outputs.secondary-reasoning }}
+      matrix: ${{ steps.models.outputs.matrix }}
+      models: ${{ steps.models.outputs.models }}
     steps:
-      # The only place the default model slugs are written. Either variable can be changed
-      # on its own; an invalid or duplicate value fails the run rather than falling back.
+      # No ref: the guard only runs on the default branch, so this is the default branch's
+      # copy of the script. A pull request cannot change how its models are validated.
+      - name: Check out the model validation script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      # Fails the run on invalid configuration, before any model is called. There are no
+      # built-in models: an unset or empty REVIEW_MODELS fails too. Passed through env, never
+      # inlined into the script.
       - name: Validate the review models
         id: models
         env:
-          PRIMARY: ${{ vars.PR_REVIEW_MODEL_PRIMARY || 'deepseek/deepseek-v4.1-flash-1017' }}
-          SECONDARY: ${{ vars.PR_REVIEW_MODEL_SECONDARY || 'z-ai/glm-5.3-flash' }}
-          # Per model, because support differs: DeepSeek is fast with reasoning off, while GLM
-          # rejects "none" ("Reasoning is mandatory for this endpoint"). Change these together
-          # with the model.
-          PRIMARY_REASONING: ${{ vars.PR_REVIEW_REASONING_PRIMARY || 'none' }}
-          SECONDARY_REASONING: ${{ vars.PR_REVIEW_REASONING_SECONDARY || 'low' }}
-        run: |
-          pattern='^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._:-]*$'
-          for slug in "${PRIMARY}" "${SECONDARY}"; do
-            if [[ ! "${slug}" =~ ${pattern} ]]; then
-              echo "::error::Invalid OpenRouter model slug: ${slug}"
-              exit 1
-            fi
-          done
-          if [[ "${PRIMARY}" == "${SECONDARY}" ]]; then
-            echo "::error::PR_REVIEW_MODEL_PRIMARY and PR_REVIEW_MODEL_SECONDARY must differ."
-            exit 1
-          fi
-          for effort in "${PRIMARY_REASONING}" "${SECONDARY_REASONING}"; do
-            if [[ ! "${effort}" =~ ^(none|minimal|low|medium|high|xhigh)$ ]]; then
-              echo "::error::Invalid reasoning effort: ${effort}"
-              exit 1
-            fi
-          done
-          {
-            echo "primary-reasoning=${PRIMARY_REASONING}"
-            echo "secondary-reasoning=${SECONDARY_REASONING}"
-            echo "primary=${PRIMARY}"
-            echo "secondary=${SECONDARY}"
-          } >> "${GITHUB_OUTPUT}"
-          echo "Reviewing with primary ${PRIMARY} and secondary ${SECONDARY}."
+          REVIEW_MODELS: ${{ vars.REVIEW_MODELS }}
+        run: python3 .github/scripts/review_models.py
 
       - name: Check the pull request comes from this repository
         id: check
@@ -109,21 +87,17 @@ jobs:
           fi
 
   review:
-    name: Review (${{ matrix.role }})
+    name: Review (${{ matrix.model }})
     needs: guard
     if: needs.guard.outputs.same-repo == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
-      fail-fast: false # One model failing must not cancel the other.
-      matrix:
-        include:
-          - role: primary
-            model: ${{ needs.guard.outputs.primary-model }}
-            reasoning: ${{ needs.guard.outputs.primary-reasoning }}
-          - role: secondary
-            model: ${{ needs.guard.outputs.secondary-model }}
-            reasoning: ${{ needs.guard.outputs.secondary-reasoning }}
+      fail-fast: false # One model failing must not cancel the others.
+      # {"include": [{"slot": 1, "model": "vendor/model", "reasoning": "none"}, ...]}, one
+      # entry per enabled model. The numeric slot names the artifact, container and
+      # concurrency group, because model slugs contain "/" and ":".
+      matrix: ${{ fromJSON(needs.guard.outputs.matrix) }}
     # The OpenRouter key is an environment secret, so only this job can read it, and only
     # after the guard job has passed. deployment: false keeps runs off the PR timeline.
     environment:
@@ -134,10 +108,10 @@ jobs:
       issues: read # Linked-issue context for ticket analysis. Read-only.
       pull-requests: read # Read the pull request. Read-only: PR-Agent cannot post anything.
     # Set on the job, not the workflow, so an unrelated comment cannot cancel a running
-    # review. The role keeps the two matrix jobs from cancelling each other, and a replay
+    # review. The slot keeps the matrix jobs from cancelling each other, and a replay
     # gets its own group so it never cancels, or is cancelled by, the live review.
     concurrency:
-      group: ${{ github.workflow }}-${{ matrix.role }}-${{ inputs.pr_number && github.run_id || github.event.issue.number }}
+      group: ${{ github.workflow }}-slot-${{ matrix.slot }}-${{ inputs.pr_number && github.run_id || github.event.issue.number }}
       cancel-in-progress: true
     env:
       # The CLI image, not the github_action one: it is the variant that can write a review
@@ -155,7 +129,7 @@ jobs:
           OPENROUTER__KEY: ${{ secrets.OPENROUTER_API_KEY }}
           PR_NUMBER: ${{ github.event.issue.number || inputs.pr_number }}
           GUARD_SHA: ${{ needs.guard.outputs.head-sha }}
-          ROLE: ${{ matrix.role }}
+          SLOT: ${{ matrix.slot }}
           MODEL: ${{ matrix.model }}
           # PR-Agent reads openrouter.* only from the repository file or the environment, not
           # from command-line arguments, and the file cannot differ per model.
@@ -164,38 +138,41 @@ jobs:
           # the comment reports, instead of the job being killed with no result.
           REVIEW_TIMEOUT: 720
         run: |
-          mkdir -p out
+          # Under out/<slot>/, so the consolidate job can merge every artifact into one
+          # directory without the reviews overwriting each other.
+          dir="out/${SLOT}"
+          mkdir -p "${dir}"
           pr_head() { gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .head.sha; }
           head_before="$(pr_head)"
           exit_code=1
           started="${SECONDS}"
           if [[ "${head_before}" == "${GUARD_SHA}" ]]; then
             exit_code=0
-            timeout --kill-after=30 "${REVIEW_TIMEOUT}" docker run --rm --name "pr-review-${ROLE}" \
-              -e GITHUB__USER_TOKEN -e OPENROUTER__KEY -e OPENROUTER__REASONING_EFFORT -v "${PWD}/out:/out" \
+            timeout --kill-after=30 "${REVIEW_TIMEOUT}" docker run --rm --name "pr-review-${SLOT}" \
+              -e GITHUB__USER_TOKEN -e OPENROUTER__KEY -e OPENROUTER__REASONING_EFFORT -v "${PWD}/${dir}:/out" \
               "${PR_AGENT_IMAGE}" \
               "--pr_url=https://github.com/${GITHUB_REPOSITORY}/pull/${PR_NUMBER}" \
               --output=/out/review.md --json-output=/out/review.json \
               review "--config.model=openrouter/${MODEL}" --config.output_run_cost=true \
               || exit_code=$?
-            docker rm -f "pr-review-${ROLE}" > /dev/null 2>&1 || true
+            docker rm -f "pr-review-${SLOT}" > /dev/null 2>&1 || true
           fi
           # The container runs as root and writes review.md as a private root-owned file, which
           # the upload step could not read. Do not remove.
           sudo chown -R "$(id -u):$(id -g)" out
           head_after="$(pr_head)" || head_after="unknown"
-          jq -n --arg role "${ROLE}" --arg model "${MODEL}" --arg guard "${GUARD_SHA}" \
+          jq -n --argjson slot "${SLOT}" --arg model "${MODEL}" --arg guard "${GUARD_SHA}" \
             --arg before "${head_before}" --arg after "${head_after}" \
             --argjson code "${exit_code}" --argjson secs "$((SECONDS - started))" \
-            '{role: $role, model: $model, guard_sha: $guard, head_before: $before,
-              head_after: $after, exit_code: $code, latency_seconds: $secs}' > out/meta.json
+            '{slot: $slot, model: $model, guard_sha: $guard, head_before: $before,
+              head_after: $after, exit_code: $code, latency_seconds: $secs}' > "${dir}/meta.json"
           # A failed review must not fail the job: the consolidated comment reports it.
 
       - name: Upload the raw review
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pr-review-${{ matrix.role }}
+          name: pr-review-${{ matrix.slot }}
           path: out/
           retention-days: 30
           if-no-files-found: ignore
@@ -225,37 +202,31 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/scripts
 
-      # One step per model, by name and into its own directory. A pattern download extracts a
-      # single match straight into the target, which would hide the surviving review when the
-      # other model's artifact is missing.
-      - name: Download the primary review
+      # One download for every model. Each artifact holds its files under its slot number
+      # (1/, 2/, ...), so merging them into one directory keeps the reviews apart even when
+      # only one artifact exists. A slot with no artifact has no directory, and the script
+      # reports that model as failed.
+      - name: Download the reviews
         continue-on-error: true # A missing review is reported in the comment, not here.
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: pr-review-primary
-          path: results/pr-review-primary
-
-      - name: Download the secondary review
-        continue-on-error: true # A missing review is reported in the comment, not here.
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: pr-review-secondary
-          path: results/pr-review-secondary
+          pattern: pr-review-*
+          path: results
+          merge-multiple: true
 
       - name: Consolidate and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.issue.number || inputs.pr_number }}
           GUARD_SHA: ${{ needs.guard.outputs.head-sha }}
-          PRIMARY: ${{ needs.guard.outputs.primary-model }}
-          SECONDARY: ${{ needs.guard.outputs.secondary-model }}
+          MODELS: ${{ needs.guard.outputs.models }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           publish=(--publish)
           # A replay writes artifacts only.
           if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then publish=(); fi
           python3 .github/scripts/consolidate_pr_review.py \
-            --guard-sha "${GUARD_SHA}" --primary-model "${PRIMARY}" --secondary-model "${SECONDARY}" \
+            --guard-sha "${GUARD_SHA}" --models "${MODELS}" \
             --repo "${GITHUB_REPOSITORY}" --pr "${PR_NUMBER}" "${publish[@]}"
 
       - name: Upload the consolidated review
