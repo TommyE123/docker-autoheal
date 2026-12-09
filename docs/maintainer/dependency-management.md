@@ -20,7 +20,6 @@ updates are reviewed and merged.
 | Pyright Python version      | `pyrightconfig.json`                                  | custom `regex` manager |
 | Ruff Python version         | `.linter-rules/.ruff.toml`                            | custom `regex` manager |
 | MegaLinter image (VS Code)  | `.vscode/tasks.json`                                  | custom `regex` manager |
-| PR-Agent CLI image          | `.github/workflows/pr-agent.yml`                      | custom `regex` manager |
 | Dev Container features      | `.devcontainer/devcontainer.json`                     | `devcontainer`         |
 | Dev Container base image    | `.devcontainer/Dockerfile`                            | `dockerfile`           |
 
@@ -266,10 +265,6 @@ The fourth manager reads the MegaLinter Cupcake image pin (tag and digest) in
 `.vscode/tasks.json`, using the `docker` datasource. A package rule groups it with the
 `oxsecurity/megalinter` action pin in `mega-linter.yml`, so local runs and CI move together.
 The group is only created once both have a version update; digest refreshes stay separate.
-
-Another manager reads the PR-Agent CLI image pin (tag and digest) in `PR_AGENT_IMAGE` in
-`.github/workflows/pr-agent.yml`, using the `docker` datasource. That job runs with the
-OpenRouter key, so its digest pin must keep receiving updates.
 
 A package rule groups all five updates into one "Python runtime" pull request, so a new Python
 version moves them together. The tag formats differ (`3.15-slim`, `3.15-bookworm` and plain `3.15`),
