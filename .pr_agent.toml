@@ -4,7 +4,8 @@
 
 [config]
 # The model is not set here: .github/workflows/pr-agent.yml passes it per run
-# (--config.model) from the PR_REVIEW_MODEL_PRIMARY and PR_REVIEW_MODEL_SECONDARY variables.
+# (--config.model) from the REVIEW_MODELS repository variable, and the reasoning effort per run
+# through the environment. See docs/developer/pr-review.md.
 # No fallback model: a failed review is reported, never silently rerun on another model.
 fallback_models = []
 # Keep model, tokens and time in each unpublished review, and PR-Agent's own cost figure
@@ -18,14 +19,6 @@ repo_context_from_default_branch = true
 # return nothing. Do not retry a length-truncated reply: a failed review is reported in the
 # consolidated comment instead.
 retry_same_model_on_length = false
-
-[openrouter]
-# Reasoning off. Set here, not under [config]: PR-Agent applies [config] reasoning_effort only
-# to models litellm's bundled metadata marks as reasoning-capable, which neither review model
-# is, whereas this setting applies to every openrouter/ model. PR-Agent accepts it only from
-# this file, not from command-line arguments, and reads the file from the default branch, so it
-# takes effect once merged.
-reasoning_effort = "none"
 
 [pr_reviewer]
 # Match REVIEW.md's cap of five findings (PR-Agent's default is six).

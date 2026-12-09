@@ -6,7 +6,7 @@ import {
   BrowserRouter,
   useNavigate,
   useLocation,
-} from "react-router-dom";
+} from "react-router";
 
 vi.mock("./services/api", () => ({
   getSystemStatus: vi.fn(),
