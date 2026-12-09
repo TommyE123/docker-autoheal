@@ -2,7 +2,7 @@
 
 `.github/workflows/pr-agent.yml` reviews a pull request with one to five OpenRouter models and
 posts one consolidated comment. The review is advisory: it adds no approval, blocking or merge
-behaviour. Issues #397 and #408 have the background.
+behaviour. Issues #397, #408 and #409 have the background.
 
 ## Running a review
 
@@ -19,28 +19,32 @@ environment to the default branch in the repository settings, so no other ref ca
 1. **guard** checks eligibility (human sender, trusted commenter; same-repository open
    pull request, which excludes forks), reads the head SHA, and runs
    `.github/scripts/review_models.py` to validate `REVIEW_MODELS` and build the model matrix.
-   Invalid configuration fails this job, before any model is called.
+   Invalid configuration fails this job, before any model is called. It also records the PR's
+   changed file and line counts and the [configuration version](#configuration-version).
 2. **review** runs once per enabled model, as a dynamic matrix. Each job is numbered by its
    slot (1 to 5, in configuration order) and named after its model. It runs PR-Agent's CLI image
    with a read-only token and `--output`/`--json-output`, so PR-Agent writes files and posts
    nothing. The jobs never see each other's output, and one failing does not stop the others.
-   Each uploads its review and a `meta.json` (slot, model, exit code, latency, and the PR head
-   before and after the run) as the artifact `pr-review-<slot>`.
+   Each uploads its review and a `meta.json` (slot, model, configured reasoning, exit code,
+   latency, and the PR head before and after the run) as the artifact `pr-review-<slot>`.
 3. **consolidate** has no OpenRouter key. It downloads every `pr-review-*` artifact and runs
    `.github/scripts/consolidate_pr_review.py`, which lays the reviews out and creates or updates
    the one comment that starts with `<!-- autoheal-pr-review -->`. It also uploads
-   `consolidated-pr-review`. A slot without an artifact is reported as failed.
+   `consolidated-pr-review` and writes the run's Job Summary (see [Telemetry](#telemetry)). A
+   slot without an artifact is reported as failed.
 
 ## The comment
 
-The comment lists the commit, the models, the findings, failed or partial reviews, token counts
-and an **estimated** cost. There is one section per model, in `REVIEW_MODELS` order, headed by
+The comment lists the commit, the models, the findings, and failed, partial or out-of-date
+reviews, and ends with a link to the workflow run. Timing, token counts and the estimated cost
+are not in the comment: they are in the run's Job Summary and in `consolidated.json` (see
+[Telemetry](#telemetry)). There is one section per model, in `REVIEW_MODELS` order, headed by
 the model ID. Each lists that model's findings, or "None." when it finished with none, and a
 failed, partial or out-of-date model shows its status instead. A finding belongs to the model
 whose section it is in. Findings from different models are not compared or merged, so two
 models reporting the same problem list it twice. A single enabled model gets one section.
 
-The whole comment, including the marker, headings, notices and run details, is capped at
+The whole comment, including the marker, headings, notices and the run link, is capped at
 6,000 characters. PR-Agent's key issues carry no severity, so when the findings do not all fit,
 they are chosen in this order until the next one would not fit:
 
@@ -161,6 +165,98 @@ Run the workflow manually with a `pr_number` to replay a pull request, including
 A replay uploads artifacts and never creates or edits a comment, and runs in its own concurrency
 group so it cannot cancel the live review. Raw reviews and the
 consolidated JSON are kept for 30 days for periodic assessment.
+
+## Telemetry
+
+Every review run records how each model performed, so models can be compared on findings, speed,
+reliability and cost. It is written to `consolidated.json` in the `consolidated-pr-review`
+artifact and to the run's Job Summary (on the workflow run page). The comment only links to the
+run.
+
+A value that was not reported is `null` and its field name is listed in the record's
+`unavailable` array, so it is never shown as 0. The Job Summary shows it as `n/a`. PR-Agent sums
+token usage over its calls and writes 0 for a component nothing reported, so a 0 token count is
+recorded as unavailable too.
+
+| Metric                                | Availability | Source                                                        |
+|---------------------------------------|--------------|---------------------------------------------------------------|
+| Model ID, configured reasoning        | AVAILABLE    | `REVIEW_MODELS`, via `meta.json`                              |
+| Effective reasoning                   | UNAVAILABLE  | PR-Agent may clamp or ignore the configured value             |
+| Status, error kind, exit code         | DERIVED      | `meta.json` and `review.json`                                 |
+| Latency                               | AVAILABLE    | Workflow wall time, including the image pull                  |
+| Review duration                       | DERIVED      | The slowest model's latency                                   |
+| Findings returned                     | DERIVED      | Key issues plus a security concern, before the 10-finding cap |
+| Valid findings                        | DERIVED      | See below                                                     |
+| Input, output and total tokens        | AVAILABLE    | `review.json` `usage`, when PR-Agent reports it               |
+| Reasoning tokens                      | UNAVAILABLE  | Not in PR-Agent's output files                                |
+| Estimated cost                        | DERIVED      | Tokens times OpenRouter's public list price                   |
+| Billed cost                           | UNAVAILABLE  | Only on the OpenRouter Activity page                          |
+| Provider, retries, finish reason      | UNAVAILABLE  | Not in PR-Agent's output files                                |
+| Coverage (chunks, files not reviewed) | AVAILABLE    | `review.json` `coverage`, as counts only                      |
+| Changed files, additions, deletions   | AVAILABLE    | The pull request, read by the guard job                       |
+| Head SHA, workflow SHA, trigger       | AVAILABLE    | The guard job and the workflow run                            |
+| Configuration version, PR-Agent image | AVAILABLE    | See [Configuration version](#configuration-version)           |
+
+The error kinds are `timeout`, `exit_nonzero`, `no_artifact`, `unparseable_output`,
+`missing_key_issues`, `unreadable_key_issues`, `incomplete_coverage`, `stale_head` and
+`head_unchecked`, or `null` for a complete review. A model that never ran, because the PR head
+had already moved, records its latency and exit code as unavailable.
+
+A **valid finding** is a key issue that is a JSON object with a non-empty `relevant_file` and a
+non-empty `issue_header` or `issue_content`, within the 10-finding cap, or a security concern
+other than "No". Only reviews whose head was verified count, so a stale run has 0 valid findings.
+The count is telemetry only: it does not filter what the comment shows.
+
+### Estimated and billed cost
+
+The estimated cost is each model's reported input and output tokens times OpenRouter's public
+list price, fetched once per run without a key. It is shown to five decimal places and labelled
+"list price, not billed". It is not spend: OpenRouter routes each call to a provider, which can
+bill differently (about twice the estimate was observed for one model). The billed cost is only on
+the OpenRouter Activity page, because reading it needs the OpenRouter key, which the consolidate
+job deliberately does not have. When any model has no usage or no price, the total says how many
+models it leaves out.
+
+Costs are only known after a run, so no per-review cost limit can be enforced. The only hard cap
+is a credit limit on the OpenRouter key.
+
+### Configuration version
+
+`config_version` is a SHA-256 over `.pr_agent.toml`, `REVIEW.md` and `REVIEW_MODELS` (parsed and
+re-serialised, so whitespace and key order do not change it), computed by the guard job from the
+default branch. It is approximate: a merge to the default branch while the run is in progress is
+not captured. The pinned PR-Agent image is a separate field, `pr_agent_image`.
+
+### `consolidated.json`
+
+`schema_version` is 1. The other top-level keys are:
+
+- `review`: one record for the run. `repo`, `pr`, `head_sha`, `workflow_sha`, `trigger`,
+  `generated_at` (UTC), `changed_files`, `additions`, `deletions`, `duration_seconds_max`,
+  `models_ok`, `models_partial`, `models_failed`, `models_stale`, `findings_total`,
+  `estimated_cost_total`, `estimated_cost_complete`, `config_version`, `pr_agent_image`,
+  `not_exposed_by_pr_agent` and `unavailable`.
+- `models`: one record per model invocation. `slot`, `model`, `reasoning_configured`, `status`,
+  `reason`, `error_kind`, `exit_code`, `latency_seconds`, `findings_returned`, `findings_valid`,
+  `prompt_tokens`, `completion_tokens`, `total_tokens`, `estimated_cost` (unrounded), `coverage`
+  and `unavailable`.
+- `findings`: every finding, each with `id`, `model`, `file`, `start`, `end`, `header`,
+  `content` and `security`. The `id` (`F1`, `F2`, ...) is unique within the record but not stable
+  across runs, because findings change between them.
+
+Each finding also has reserved feedback fields for a later human review: `feedback`
+(`unreviewed` by default, later `confirmed`, `rejected` or `duplicate`), `feedback_at`,
+`feedback_by` and `feedback_note`, all `null` until set. Nothing sets them automatically, and they
+do not affect the comment.
+
+The record holds no secrets, diffs, raw `review.md` or `REVIEW_MODELS` contents (only its hash),
+and coverage lists counts rather than file names.
+
+### Retention
+
+Artifacts are kept for 30 days (`retention-days`), and the Job Summary for as long as the
+workflow run. There is no long-term store, database or dashboard. To aggregate runs, download the
+records before they expire, for example with `gh run download <run-id> -n consolidated-pr-review`.
 
 ## Data handling
 
