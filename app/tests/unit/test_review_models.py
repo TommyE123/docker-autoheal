@@ -1,8 +1,8 @@
 """Behaviour tests for .github/scripts/review_models.py (issue #408).
 
 The script validates the REVIEW_MODELS repository variable before any model is called and turns
-it into the review job matrix. The invariants: an unset (or empty, which GitHub cannot tell apart)
-variable keeps the built-in defaults, anything else invalid fails clearly, configuration can
+it into the review job matrix. The invariants: there are no built-in models, so an unset (or
+empty, which GitHub cannot tell apart) variable fails like any other invalid value, configuration can
 only set a model ID, whether it is enabled and its reasoning effort, and a reachable catalogue
 must list every enabled model.
 """
@@ -63,16 +63,9 @@ def errors(raw):
 
 
 @pytest.mark.parametrize("raw", [None, ""], ids=["unset", "empty"])
-def test_unset_or_empty_falls_back_to_the_current_two_models(raw):
-    assert rm.parse(raw) == [
-        {"id": DEEPSEEK, "enabled": True, "reasoning": "none"},
-        {"id": GLM, "enabled": True, "reasoning": "low"},
-    ]
-
-
-def test_the_defaults_cannot_be_changed_through_the_returned_list():
-    rm.parse(None)[0]["reasoning"] = "high"
-    assert rm.parse(None)[0]["reasoning"] == "none"
+def test_unset_or_empty_fails_because_there_are_no_built_in_models(raw):
+    with pytest.raises(rm.ConfigError, match="not set or is blank"):
+        rm.parse(raw)
 
 
 @pytest.mark.parametrize(
@@ -321,11 +314,12 @@ def test_the_matrix_has_numbered_slots_for_enabled_models_in_config_order(capsys
     assert "Reviewing with vendor/b, vendor/model from REVIEW_MODELS." in out
 
 
-def test_unset_writes_the_default_matrix(capsys, tmp_path):
-    code, out = run(capsys, None, tmp_path=tmp_path)
-    assert code == 0
-    assert outputs(tmp_path)["models"] == [DEEPSEEK, GLM]
-    assert "from the defaults" in out
+@pytest.mark.parametrize("raw", [None, ""], ids=["unset", "empty"])
+def test_unset_or_empty_writes_no_matrix_and_fails(capsys, tmp_path, raw):
+    code, out = run(capsys, raw, tmp_path=tmp_path)
+    assert code == 1
+    assert "::error::" in out
+    assert not (tmp_path / "output").exists()
 
 
 def test_five_enabled_models_fill_five_slots(capsys, tmp_path):
@@ -338,7 +332,7 @@ def test_five_enabled_models_fill_five_slots(capsys, tmp_path):
 
 
 def test_without_github_output_the_outputs_are_printed(capsys):
-    code, out = run(capsys, None)
+    code, out = run(capsys, config(entry()))
     assert code == 0
     assert re.search(r"^matrix=\{\"include\":", out, re.MULTILINE)
 
@@ -357,7 +351,3 @@ def test_the_documented_example_is_valid_and_keeps_experimental_models_disabled(
     enabled = {e["id"]: e["reasoning"] for e in entries if e["enabled"]}
     assert enabled == {DEEPSEEK: "none", GLM: "low"}
     assert {e["id"] for e in entries if not e["enabled"]} == set(EXPERIMENTAL)
-
-
-def test_no_experimental_model_is_a_default():
-    assert not {e["id"] for e in rm.DEFAULT_MODELS} & set(EXPERIMENTAL)

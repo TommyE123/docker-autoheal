@@ -58,9 +58,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/scripts
 
-      # Fails the run on invalid configuration, before any model is called. An unset (or
-      # empty) REVIEW_MODELS uses the defaults in the script; anything else invalid never
-      # falls back. Passed through env, never inlined into the script.
+      # Fails the run on invalid configuration, before any model is called. There are no
+      # built-in models: an unset or empty REVIEW_MODELS fails too. Passed through env, never
+      # inlined into the script.
       - name: Validate the review models
         id: models
         env:

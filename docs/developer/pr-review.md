@@ -89,10 +89,10 @@ below.
 
 Validation, in the guard job:
 
-- Unset `REVIEW_MODELS` uses the two models enabled above. GitHub passes an unset variable as an
-  empty string and cannot tell the two apart, so an empty value also uses them.
+- There are no built-in models. An unset `REVIEW_MODELS` fails the run, and so does an empty one,
+  because GitHub passes both as an empty string. `/review` posts nothing until the variable is set.
 - A value of only whitespace, invalid JSON, `[]`, `null`, or anything other than an array of
-  entries fails. It never falls back to the defaults.
+  entries fails.
 - Any other key in an entry fails, so the configuration cannot set API keys, base URLs,
   endpoints, hosts or environment-variable names. The key stays in the `OPENROUTER_API_KEY`
   secret of the `pr-agent` environment. Rejected values are not echoed in the log.
@@ -140,7 +140,7 @@ model.
 
 `PR_REVIEW_MODEL_PRIMARY`, `PR_REVIEW_MODEL_SECONDARY`, `PR_REVIEW_REASONING_PRIMARY` and
 `PR_REVIEW_REASONING_SECONDARY` are no longer read. Delete them from the repository variables,
-and set `REVIEW_MODELS` instead if the defaults are not wanted.
+and set `REVIEW_MODELS` instead. It is required: nothing replaces the old defaults.
 
 ## Failures and stale results
 

@@ -3,9 +3,9 @@
 
 Used by the guard job of .github/workflows/pr-agent.yml, before any model is called. The
 variable is a JSON array; each entry has exactly the keys "id", "enabled" and "reasoning", so
-configuration cannot set API keys, endpoints, hosts or environment-variable names. An unset
-variable falls back to DEFAULT_MODELS. GitHub passes an unset variable as an empty string, so an
-empty value falls back too; anything else that is not a valid array fails the run.
+configuration cannot set API keys, endpoints, hosts or environment-variable names. There are no
+built-in models: an unset or empty variable (GitHub passes both as an empty string) fails the
+run, as does anything else that is not a valid array.
 
 Enabled IDs are checked against OpenRouter's public model catalogue (no key). If the catalogue
 cannot be fetched the check is skipped with a warning, and its supported-parameters data is only
@@ -26,12 +26,6 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-# The models used when REVIEW_MODELS is unset. Reasoning values verified with live reviews:
-# DeepSeek with reasoning off; GLM rejects "none" ("Reasoning is mandatory for this endpoint").
-DEFAULT_MODELS = (
-    {"id": "deepseek/deepseek-v4.1-flash-1017", "enabled": True, "reasoning": "none"},
-    {"id": "z-ai/glm-5.3-flash", "enabled": True, "reasoning": "low"},
-)
 KEYS = frozenset({"id", "enabled", "reasoning"})
 REASONING = ("none", "minimal", "low", "medium", "high", "xhigh")
 SLUG = re.compile(r"[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._:-]*")
@@ -90,10 +84,10 @@ def _entry_errors(index: int, entry: object) -> list[str]:
 
 def parse(raw: str | None) -> list[dict[str, Any]]:
     """Return every configured entry, validated; raise ConfigError otherwise."""
-    if raw is None or raw == "":
-        return [dict(entry) for entry in DEFAULT_MODELS]
-    if not raw.strip():
-        raise ConfigError(["REVIEW_MODELS is blank; delete the variable to use the defaults"])
+    if raw is None or not raw.strip():
+        raise ConfigError(
+            ["REVIEW_MODELS is not set or is blank; set the repository variable to a JSON array"]
+        )
     try:
         data = json.loads(raw)
     except ValueError:
@@ -186,8 +180,7 @@ def main(
             handle.write(lines)
     else:
         print(lines, end="")
-    source = "REVIEW_MODELS" if env.get("REVIEW_MODELS") else "the defaults (REVIEW_MODELS unset)"
-    print(f"Reviewing with {', '.join(e['id'] for e in enabled)} from {source}.")
+    print(f"Reviewing with {', '.join(e['id'] for e in enabled)} from REVIEW_MODELS.")
     return 0
 
 
