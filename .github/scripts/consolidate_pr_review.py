@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Merge two PR-Agent reviews into one PR comment (issue #397).
+"""Merge the PR-Agent reviews of up to five models into one PR comment (issues #397, #408).
 
-Used by .github/workflows/pr-agent.yml. Each model job leaves a directory holding
-review.json (PR-Agent's --json-output), review.md (its unpublished Markdown) and meta.json
-(written by the workflow: exit code, latency and the PR head SHA seen before and after the
-run). This script reads both directories, de-duplicates findings conservatively, and writes
-consolidated.md and consolidated.json. With --publish it creates or updates the single
-marker comment on the pull request.
+Used by .github/workflows/pr-agent.yml. Each model job leaves a directory named after its
+matrix slot (1, 2, ...) holding review.json (PR-Agent's --json-output), review.md (its
+unpublished Markdown) and meta.json (written by the workflow: exit code, latency and the PR
+head SHA seen before and after the run). This script reads those directories, de-duplicates
+findings conservatively, and writes consolidated.md and consolidated.json. With --publish it
+creates or updates the single marker comment on the pull request.
 
 Everything the models wrote is untrusted: it is escaped before it reaches the comment.
 """
@@ -14,6 +14,7 @@ Everything the models wrote is untrusted: it is escaped before it reaches the co
 import argparse
 import difflib
 import html
+import http.client
 import json
 import re
 import subprocess
@@ -25,17 +26,22 @@ from typing import Any
 
 MARKER = "<!-- autoheal-pr-review -->"
 BOT_LOGIN = "github-actions[bot]"
-ROLES = ("primary", "secondary")
 # coreutils `timeout`: 124 after SIGTERM, 137 when --kill-after had to SIGKILL the run
 TIMEOUT_EXIT_CODES = (124, 137)
 MAX_FINDINGS = 10  # per model; PR-Agent is configured for 5
 MAX_FIELD = 600
-MAX_COMMENT = 60000  # GitHub's limit is 65536
+# The whole comment, marker and notices included. Deliberately far below GitHub's 65536, so
+# the comment stays readable; consolidated.json keeps every finding.
+MAX_COMMENT = 6000
 SIMILARITY = 0.75
 # Fixed locations, relative to the workflow's working directory: no path comes from an argument.
 RESULTS_DIR = Path("results")
 OUT_DIR = Path("consolidated")
 PRICING_URL = "https://openrouter.ai/api/v1/models"
+ORDER = (
+    "security concerns first, then the number of models that found them, then the model order "
+    "in REVIEW_MODELS, then each model's own order"
+)
 
 # A tuple, not `except A, B`: the py315 formatter rewrites the latter into syntax that
 # the runner's older Python rejects.
@@ -82,6 +88,9 @@ def parse_findings(review: object) -> list[dict[str, Any]]:
                 "content": clean(concern),
                 "start": 0,
                 "end": 0,
+                # From PR-Agent's own security_concerns field. Key issues carry no severity or
+                # category, so this is the only structured priority signal.
+                "security": True,
             }
         )
     for issue in issues if isinstance(issues, list) else []:
@@ -95,6 +104,7 @@ def parse_findings(review: object) -> list[dict[str, Any]]:
                 "content": clean(issue.get("issue_content", "")),
                 "start": start,
                 "end": max(_int(issue.get("end_line")), start),
+                "security": False,
             }
         )
     return findings
@@ -107,11 +117,11 @@ def _read_json(path: Path) -> Any:
         return None
 
 
-def load_result(results_dir: Path, role: str, model: str, guard_sha: str) -> dict[str, Any]:
+def load_result(results_dir: Path, slot: int, model: str, guard_sha: str) -> dict[str, Any]:
     """Status is ok, partial, failed or stale; only ok and partial carry findings."""
-    run_dir = results_dir / f"pr-review-{role}"
+    run_dir = results_dir / str(slot)
     result: dict[str, Any] = {
-        "role": role,
+        "slot": slot,
         "model": model,
         "status": "failed",
         "reason": "no result was produced",
@@ -152,6 +162,10 @@ def load_result(results_dir: Path, role: str, model: str, guard_sha: str) -> dic
     elif not isinstance(data["review"].get("key_issues_to_review"), list):
         # Unusable output must not read as "no problems found".
         result.update(status="partial", reason="the review had no key issues list")
+    elif unreadable := sum(not isinstance(i, dict) for i in data["review"]["key_issues_to_review"]):
+        # Entries that are not objects are dropped by parse_findings; say so rather than
+        # presenting a review whose findings were all unreadable as clean.
+        result.update(status="partial", reason=f"{unreadable} key issues could not be read")
     elif any(
         coverage.get(k) for k in ("failed_chunks", "files_not_reviewed", "files_partially_reviewed")
     ):
@@ -176,29 +190,62 @@ def _same(a: dict[str, Any], b: dict[str, Any]) -> bool:
     return difflib.SequenceMatcher(None, words_a, words_b, autojunk=False).ratio() >= SIMILARITY
 
 
-def dedupe(primary: list[dict], secondary: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:
-    """Return (shared, primary only, secondary only).
+def _pairs(first: list[dict], second: list[dict]) -> list[tuple[int, int]]:
+    """Index pairs that are each other's single candidate, so an ambiguous match is not merged."""
+    matches = {i: [j for j, b in enumerate(second) if _same(a, b)] for i, a in enumerate(first)}
+    return [
+        (i, candidates[0])
+        for i, candidates in matches.items()
+        if len(candidates) == 1 and sum(1 for c in matches.values() if candidates[0] in c) == 1
+    ]
 
-    A pair is shared only when it is the single candidate in both directions, so an
-    ambiguous match stays as two separate findings.
+
+def dedupe(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Group the findings of every model, in priority order.
+
+    Each pair of models is matched as above, and the matches are joined transitively. A group
+    is kept only if it holds one finding per model and every pair in it matches directly; a
+    chain such as lines 10-12, 12-14 and 14-16 is uncertain, so it is split back into single
+    findings. Each group keeps every model that reported it.
     """
-    matches = {
-        i: [j for j, s in enumerate(secondary) if _same(p, s)] for i, p in enumerate(primary)
-    }
-    shared, used_p, used_s = [], set(), set()
-    for i, candidates in matches.items():
-        if len(candidates) != 1:
-            continue
-        j = candidates[0]
-        if sum(1 for c in matches.values() if j in c) == 1:
-            shared.append(primary[i])
-            used_p.add(i)
-            used_s.add(j)
-    return (
-        shared,
-        [f for i, f in enumerate(primary) if i not in used_p],
-        [f for j, f in enumerate(secondary) if j not in used_s],
-    )
+    keys = [(m, i) for m, r in enumerate(results) for i in range(len(r["findings"]))]
+    parent = {key: key for key in keys}
+
+    def root(key: tuple[int, int]) -> tuple[int, int]:
+        while parent[key] != key:
+            key = parent[key]
+        return key
+
+    for a, first in enumerate(results):
+        for b in range(a + 1, len(results)):
+            for i, j in _pairs(first["findings"], results[b]["findings"]):
+                parent[root((b, j))] = root((a, i))
+    members: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for key in keys:
+        members.setdefault(root(key), []).append(key)
+    groups = []
+    for group in members.values():
+        models = [m for m, _ in group]
+        certain = len(set(models)) == len(models) and all(
+            _same(results[m1]["findings"][i1], results[m2]["findings"][i2])
+            for n, (m1, i1) in enumerate(group)
+            for m2, i2 in group[n + 1 :]
+        )
+        for part in [group] if certain else [[k] for k in group]:
+            first_m, first_i = min(part)
+            finding = results[first_m]["findings"][first_i]
+            groups.append(
+                {
+                    **finding,
+                    "models": [results[m]["model"] for m, _ in sorted(part)],
+                    "security": any(results[m]["findings"][i].get("security") for m, i in part),
+                    "_order": (first_m, first_i),
+                }
+            )
+    groups.sort(key=lambda g: (not g["security"], -len(g["models"]), g["_order"]))
+    for group in groups:
+        del group["_order"]
+    return groups
 
 
 def estimate_cost(usage: dict[str, int], pricing: dict[str, float] | None) -> float | None:
@@ -210,42 +257,79 @@ def estimate_cost(usage: dict[str, int], pricing: dict[str, float] | None) -> fl
     )
 
 
-def fetch_pricing(model: str) -> dict[str, float] | None:
-    """USD per token from OpenRouter's public model list (no key); None if unavailable."""
+def fetch_pricing() -> dict[str, dict[str, float]] | None:
+    """USD per token for each model in OpenRouter's public list (no key); None if unavailable.
+
+    Fetched once per run, not once per model.
+    """
     try:
         with urllib.request.urlopen(PRICING_URL, timeout=20) as response:
             models = json.load(response)["data"]
-        price = next(m["pricing"] for m in models if m["id"] == model)
-        return {"prompt": float(price["prompt"]), "completion": float(price["completion"])}
-    except (*IO_ERRORS, KeyError, StopIteration, TypeError):
+        prices = {}
+        for m in models:
+            try:
+                price = m["pricing"]
+                prices[m["id"]] = {
+                    "prompt": float(price["prompt"]),
+                    "completion": float(price["completion"]),
+                }
+            except (*IO_ERRORS, KeyError, TypeError):
+                continue
+    except (*IO_ERRORS, http.client.HTTPException, KeyError, TypeError):
         return None
+    return prices
 
 
-def _line(finding: dict[str, Any], suffix: str = "") -> str:
+def _line(finding: dict[str, Any], attribute: bool) -> str:
     where = finding["file"] or "(no file)"
     if finding["start"]:
         where += f":{finding['start']}" + (
             f"-{finding['end']}" if finding["end"] > finding["start"] else ""
         )
-    return f"- **{where}** {finding['header']}: {finding['content']}{suffix}"
+    found_by = (
+        " · " + ", ".join(f"`{code_span(m)}`" for m in finding["models"]) if attribute else ""
+    )
+    return f"- **{where}** {finding['header']}: {finding['content']}{found_by}"
 
 
-def render(results: list[dict[str, Any]], sha: str, moved: bool = False) -> str:
-    prim, sec = results
-    shared, only_p, only_s = dedupe(prim["findings"], sec["findings"])
+_STATUS_TEXT = {"failed": "failed", "partial": "was partial", "stale": "is out of date"}
+
+
+def _section(title: str, items: list[dict[str, Any]], shown: int, attribute: bool) -> list[str]:
+    count = f"{len(items)}" if shown == len(items) else f"{shown} of {len(items)} shown"
+    lines = [_line(f, attribute) for f in items[:shown]] if items else ["None."]
+    return [f"### {title} ({count})", *lines, ""]
+
+
+def _build(
+    results: list[dict[str, Any]],
+    sha: str,
+    moved: bool,
+    groups: list[dict[str, Any]],
+    shown: int,
+) -> str:
+    models = ", ".join(f"`{code_span(r['model'])}`" for r in results)
     out = [
         MARKER,
-        "## Two-model PR review",
+        "## Multi-model PR review",
         "",
-        f"Commit `{code_span(sha[:12])}` · primary `{code_span(prim['model'])}` · secondary "
-        f"`{code_span(sec['model'])}`. Advisory only.",
+        f"Commit `{code_span(sha[:12])}` · {'models' if len(results) > 1 else 'model'} {models}. "
+        "Advisory only.",
         "",
     ]
+    usable = any(r["status"] in ("ok", "partial") for r in results)
+    if not usable:
+        out += [
+            "> **No usable review.** No model produced a usable review, so this comment lists "
+            "no findings. It is not a clean review. Comment `/review` to try again.",
+            "",
+        ]
     if any(r["status"] != "ok" for r in results):
         out += [
             "> **Incomplete review.** "
             + " ".join(
-                f"The {r['role']} review {r['status']}: {r['reason']}."
+                f"`{code_span(r['model'])}` {_STATUS_TEXT.get(r['status'], r['status'])}: "
+                f"{r['reason']}."
                 for r in results
                 if r["status"] != "ok"
             ),
@@ -257,22 +341,36 @@ def render(results: list[dict[str, Any]], sha: str, moved: bool = False) -> str:
             "Comment `/review` to review the latest commit.",
             "",
         ]
-    for title, items, suffix in (
-        (f"Found by both models ({len(shared)})", shared, " _(both)_"),
-        (f"Primary only ({len(only_p)})", only_p, ""),
-        (f"Secondary only ({len(only_s)})", only_s, ""),
-    ):
-        out += (
-            [f"### {title}", *(_line(f, suffix) for f in items), ""]
-            if items
-            else [f"### {title}", "None.", ""]
-        )
+    if usable:
+        chosen = groups[:shown]
+        if len(results) == 1:
+            out += [
+                "Only one model is enabled, so its findings were not cross-checked.",
+                "",
+                *_section("Findings", groups, shown, attribute=False),
+            ]
+        else:
+            # Sorted by priority, so the shown findings are a prefix of each section too.
+            for title, many in (
+                ("Found by more than one model", True),
+                ("Found by one model", False),
+            ):
+                items = [g for g in groups if (len(g["models"]) > 1) == many]
+                count = sum(1 for g in chosen if (len(g["models"]) > 1) == many)
+                out += _section(title, items, count, attribute=True)
+        if shown < len(groups):
+            out += [
+                f"_{len(groups) - shown} of {len(groups)} findings omitted to keep this comment "
+                f"short (ordered by {ORDER}); the full list is in the `consolidated-pr-review` "
+                "artifact._",
+                "",
+            ]
     out += ["### Run details", ""]
     for r in results:
         cost = r.get("estimated_cost")
         tokens = r["usage"]
         out.append(
-            f"- {r['role']}: {r['status']}, {len(r['findings'])} findings, "
+            f"- `{code_span(r['model'])}`: {r['status']}, {len(r['findings'])} findings, "
             + (
                 f"{tokens['prompt_tokens']} in / {tokens['completion_tokens']} out tokens, "
                 if tokens
@@ -282,7 +380,23 @@ def render(results: list[dict[str, Any]], sha: str, moved: bool = False) -> str:
             + (f"{r['latency']}s" if r["latency"] is not None else "latency unknown")
         )
     out += ["", "_Costs are estimates: reported tokens times OpenRouter list prices._"]
-    return "\n".join(out)[:MAX_COMMENT]
+    return "\n".join(out)
+
+
+def render(results: list[dict[str, Any]], sha: str, moved: bool = False) -> str:
+    """The comment body, at most MAX_COMMENT characters in total.
+
+    Findings are added in priority order while the whole body, including the omitted-findings
+    notice, still fits. Omitted findings are counted in the comment, never dropped silently.
+    """
+    groups = dedupe(results)
+    shown = 0
+    while shown < len(groups) and len(_build(results, sha, moved, groups, shown + 1)) <= (
+        MAX_COMMENT
+    ):
+        shown += 1
+    # Last resort only: the fixed parts alone are far below the cap.
+    return _build(results, sha, moved, groups, shown)[:MAX_COMMENT]
 
 
 def run_gh(args: list[str], stdin: str | None = None) -> str:
@@ -319,22 +433,29 @@ def upsert_comment(repo: str, pr: int, body: str, gh: Gh = run_gh) -> str:
 def main(argv: list[str] | None = None, gh: Gh = run_gh) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--guard-sha", required=True)
-    parser.add_argument("--primary-model", required=True)
-    parser.add_argument("--secondary-model", required=True)
+    parser.add_argument(
+        "--models", required=True, help="JSON array of the enabled model IDs, in slot order"
+    )
     parser.add_argument("--repo", required=True)
     parser.add_argument("--pr", type=int, required=True)
     parser.add_argument("--publish", action="store_true")
     args = parser.parse_args(argv)
 
-    models = (args.primary_model, args.secondary_model)
+    try:
+        models = json.loads(args.models)
+    except ValueError:
+        models = None
+    if not (isinstance(models, list) and models and all(isinstance(m, str) for m in models)):
+        parser.error("--models must be a non-empty JSON array of model IDs")
+    # Slots are numbered from 1 in the order the guard job wrote them; a slot without an
+    # artifact loads as failed.
     results = [
-        load_result(RESULTS_DIR, role, model, args.guard_sha)
-        for role, model in zip(ROLES, models, strict=True)
+        load_result(RESULTS_DIR, slot, model, args.guard_sha)
+        for slot, model in enumerate(models, 1)
     ]
+    prices = fetch_pricing() if any(r["usage"] for r in results) else None
     for r in results:
-        r["estimated_cost"] = estimate_cost(
-            r["usage"], fetch_pricing(r["model"]) if r["usage"] else None
-        )
+        r["estimated_cost"] = estimate_cost(r["usage"], (prices or {}).get(r["model"]))
     head = (
         None
         if not args.publish
@@ -344,7 +465,10 @@ def main(argv: list[str] | None = None, gh: Gh = run_gh) -> int:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     (OUT_DIR / "consolidated.md").write_text(body, encoding="utf-8")
     (OUT_DIR / "consolidated.json").write_text(
-        json.dumps({"sha": args.guard_sha, "results": results}, indent=2), encoding="utf-8"
+        json.dumps(
+            {"sha": args.guard_sha, "results": results, "findings": dedupe(results)}, indent=2
+        ),
+        encoding="utf-8",
     )
 
     if not args.publish:
