@@ -362,8 +362,10 @@ def test_config_version_is_deterministic_and_ignores_whitespace_in_review_models
     write_config(tmp_path)
     compact = rm.parse('[{"id":"vendor/model","enabled":true,"reasoning":"none"}]')
     spaced = rm.parse('[\n  { "reasoning": "none", "enabled": true, "id": "vendor/model" }\n]')
-    assert rm.config_version(compact, tmp_path) == rm.config_version(spaced, tmp_path)
-    assert rm.config_version(compact, tmp_path) == rm.config_version(compact, tmp_path)
+    first = rm.config_version(compact, tmp_path)
+    again = rm.config_version(compact, tmp_path)
+    assert first == again
+    assert first == rm.config_version(spaced, tmp_path)
 
 
 @pytest.mark.parametrize(
