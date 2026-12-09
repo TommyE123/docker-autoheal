@@ -22,6 +22,13 @@ on: # yamllint disable-line rule:truthy
 
 permissions: {}
 
+env:
+  # The CLI image, not the github_action one: it is the variant that can write a review
+  # to a file without publishing it. Its entrypoint uses a relative path, so it runs with
+  # docker run, not as a `uses: docker://` step. Renovate tracks the pin (see renovate.json).
+  # Workflow-level so the consolidate job can record which image ran.
+  PR_AGENT_IMAGE: pragent/pr-agent:0.51.0@sha256:efc0620032694a336ab3d66720fed59507f5098c0a403244e200b1d976538007
+
 jobs:
   guard:
     name: Check review eligibility
@@ -49,9 +56,15 @@ jobs:
       head-sha: ${{ steps.check.outputs.head-sha }}
       matrix: ${{ steps.models.outputs.matrix }}
       models: ${{ steps.models.outputs.models }}
+      config-version: ${{ steps.models.outputs.config_version }}
+      changed-files: ${{ steps.check.outputs.changed-files }}
+      additions: ${{ steps.check.outputs.additions }}
+      deletions: ${{ steps.check.outputs.deletions }}
     steps:
       # No ref: the guard only runs on the default branch, so this is the default branch's
       # copy of the script. A pull request cannot change how its models are validated.
+      # Cone mode also checks out the root files, so .pr_agent.toml and REVIEW.md are there
+      # for the configuration version.
       - name: Check out the model validation script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,7 +73,8 @@ jobs:
 
       # Fails the run on invalid configuration, before any model is called. There are no
       # built-in models: an unset or empty REVIEW_MODELS fails too. Passed through env, never
-      # inlined into the script.
+      # inlined into the script. Also writes config_version, a hash of the review
+      # configuration recorded in the telemetry.
       - name: Validate the review models
         id: models
         env:
@@ -75,12 +89,18 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           pr_info="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" \
-            --jq '[(.head.repo.full_name // ""), .state, .head.sha] | @tsv')"
-          IFS=$'\t' read -r head_repo pr_state head_sha <<< "${pr_info}"
+            --jq '[(.head.repo.full_name // ""), .state, .head.sha, .changed_files, .additions, .deletions] | @tsv')"
+          IFS=$'\t' read -r head_repo pr_state head_sha changed_files additions deletions <<< "${pr_info}"
           # A replay may target a closed pull request; every other trigger needs an open one.
           if [[ "${head_repo}" == "${GITHUB_REPOSITORY}" && ( "${pr_state}" == "open" || "${EVENT_NAME}" == "workflow_dispatch" ) ]]; then
-            echo "same-repo=true" >> "${GITHUB_OUTPUT}"
-            echo "head-sha=${head_sha}" >> "${GITHUB_OUTPUT}"
+            {
+              echo "same-repo=true"
+              echo "head-sha=${head_sha}"
+              # The PR's size, for the telemetry only.
+              echo "changed-files=${changed_files}"
+              echo "additions=${additions}"
+              echo "deletions=${deletions}"
+            } >> "${GITHUB_OUTPUT}"
           else
             echo "::notice::Skipping PR-Agent: the pull request is from a fork or is not open."
             echo "same-repo=false" >> "${GITHUB_OUTPUT}"
@@ -113,11 +133,6 @@ jobs:
     concurrency:
       group: ${{ github.workflow }}-slot-${{ matrix.slot }}-${{ inputs.pr_number && github.run_id || github.event.issue.number }}
       cancel-in-progress: true
-    env:
-      # The CLI image, not the github_action one: it is the variant that can write a review
-      # to a file without publishing it. Its entrypoint uses a relative path, so it runs with
-      # docker run, not as a `uses: docker://` step. Renovate tracks the pin (see renovate.json).
-      PR_AGENT_IMAGE: pragent/pr-agent:0.51.0@sha256:efc0620032694a336ab3d66720fed59507f5098c0a403244e200b1d976538007
     steps:
       # PR-Agent cannot pin a commit: it reviews whatever the PR head is when it fetches the
       # diff. The head is checked before and after the run and both values go into meta.json,
@@ -161,11 +176,14 @@ jobs:
           # the upload step could not read. Do not remove.
           sudo chown -R "$(id -u):$(id -g)" out
           head_after="$(pr_head)" || head_after="unknown"
+          # reasoning is the configured effort; PR-Agent does not report the effective one.
           jq -n --argjson slot "${SLOT}" --arg model "${MODEL}" --arg guard "${GUARD_SHA}" \
             --arg before "${head_before}" --arg after "${head_after}" \
             --argjson code "${exit_code}" --argjson secs "$((SECONDS - started))" \
+            --arg reasoning "${OPENROUTER__REASONING_EFFORT}" \
             '{slot: $slot, model: $model, guard_sha: $guard, head_before: $before,
-              head_after: $after, exit_code: $code, latency_seconds: $secs}' > "${dir}/meta.json"
+              head_after: $after, exit_code: $code, latency_seconds: $secs,
+              reasoning: $reasoning}' > "${dir}/meta.json"
           # A failed review must not fail the job: the consolidated comment reports it.
 
       - name: Upload the raw review
@@ -221,13 +239,29 @@ jobs:
           GUARD_SHA: ${{ needs.guard.outputs.head-sha }}
           MODELS: ${{ needs.guard.outputs.models }}
           EVENT_NAME: ${{ github.event_name }}
+          # Telemetry only. GITHUB_SHA, GITHUB_EVENT_NAME and PR_AGENT_IMAGE are read directly.
+          CONFIG_VERSION: ${{ needs.guard.outputs.config-version }}
+          PR_CHANGED_FILES: ${{ needs.guard.outputs.changed-files }}
+          PR_ADDITIONS: ${{ needs.guard.outputs.additions }}
+          PR_DELETIONS: ${{ needs.guard.outputs.deletions }}
         run: |
           publish=(--publish)
           # A replay writes artifacts only.
           if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then publish=(); fi
           python3 .github/scripts/consolidate_pr_review.py \
             --guard-sha "${GUARD_SHA}" --models "${MODELS}" \
-            --repo "${GITHUB_REPOSITORY}" --pr "${PR_NUMBER}" "${publish[@]}"
+            --repo "${GITHUB_REPOSITORY}" --pr "${PR_NUMBER}" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            "${publish[@]}"
+
+      # Per-model timing, tokens and estimated cost, kept out of the comment. The script
+      # writes summary.md before it calls GitHub, so this runs even if publishing failed.
+      - name: Write the job summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [[ -f consolidated/summary.md ]]; then
+            cat consolidated/summary.md >> "${GITHUB_STEP_SUMMARY}"
+          fi
 
       - name: Upload the consolidated review
         if: ${{ !cancelled() }}
