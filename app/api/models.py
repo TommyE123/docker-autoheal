@@ -11,6 +11,8 @@ from pydantic import BaseModel
 
 from app.config.config_manager import (
     AutoHealConfig,  # noqa: TC001 (Pydantic needs this at runtime to build the model schema)
+    NotificationService,  # noqa: TC001 (Pydantic needs this at runtime to build the model schema)
+    UptimeKumaMapping,  # noqa: TC001 (Pydantic needs this at runtime to build the model schema)
 )
 
 
@@ -71,3 +73,42 @@ class EventInfo(BaseModel):
     restart_count: int
     status: str
     message: str
+
+
+class NotificationsConfigInfo(BaseModel):
+    enabled: bool
+    services: list[NotificationService]
+    event_filters: list[str]
+
+
+class NotificationsConfigUpdate(ActionResult):
+    config: NotificationsConfigInfo
+
+
+class NotificationServiceChange(ActionResult):
+    service: NotificationService
+
+
+class SuccessResult(BaseModel):
+    success: bool
+
+
+class UptimeKumaTestResult(SuccessResult):
+    message: str
+    monitor_count: int | None = None
+
+
+class UptimeKumaMonitors(BaseModel):
+    monitors: list[dict[str, Any]]
+
+
+class UptimeKumaEnableResult(UptimeKumaMonitors, SuccessResult):
+    auto_mappings: list[UptimeKumaMapping]
+
+
+class UptimeKumaMappings(BaseModel):
+    mappings: list[UptimeKumaMapping]
+
+
+class UptimeKumaMappingResult(SuccessResult):
+    mapping: UptimeKumaMapping
