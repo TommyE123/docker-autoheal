@@ -172,16 +172,26 @@ default. The log line
 check the warnings logged before it for any step that failed. Notifications still queued when
 the 5 seconds run out are dropped, with a warning in the log.
 
-The deadline is not guaranteed. Some work runs in background worker threads, for example a
-manual container restart from the web UI or a Docker call made by a monitoring check. Cancelling
-the request or the monitoring does not stop that thread, and the Python runtime waits for those
-threads before the process exits, so the process can still outlive the stop timeout and be
-killed by Docker. This is a known limitation of the current shutdown, tracked in
-[#343](https://github.com/TommyE123/docker-autoheal/issues/343).
+Some work runs in background worker threads, for example a manual container restart from the
+web UI or a Docker call made by a monitoring check. Cancelling the request or the monitoring does
+not stop such a thread. So that a stuck thread cannot hold the process past the stop timeout,
+Docker Autoheal waits at most 0.5 seconds for those threads once the service has stopped, then
+gives any thread still running 0.1 seconds more. If one is still running after that, the process
+logs a warning naming it (`Forcing exit with code N; threads still running at exit: ...`),
+flushes its logs and exits at once with its normal exit code, without waiting for the thread.
+This adds at most 0.6 seconds to the estimates above, and only when a thread is stuck, so the
+stop still fits in Docker's default: about 8.7 seconds, or about 9.7 seconds when the stop
+arrives during startup.
 
-To give it more time, set `stop_grace_period` in Compose to a value above the 10 second default
-(the commented example in `docker-compose.yml` shows the setting; `10s` is the default, so use a
-larger value) or pass `docker stop --time <seconds>`.
+A thread abandoned this way is not finished. The Docker daemon carries on with a request it has
+already received (checked with Docker Engine 29.9.3: a restart still completed after the client
+disconnected), but Docker Autoheal no longer records the outcome, such as the restart count, the
+event and the notification.
+
+If you set a stop timeout shorter than the estimates above, for example with
+`docker stop --time <seconds>` or a smaller `stop_grace_period` in Compose, the process can still
+be killed before the steps finish. A larger `stop_grace_period` does not give worker threads more
+time, because they are abandoned about 0.6 seconds after the service stops.
 
 ## Try it with a sample container
 
