@@ -1,5 +1,5 @@
 """
-HTTP-level shape tests for the events and maintenance response models (issue #310).
+HTTP-level shape tests for the API response models (issue #310).
 
 The endpoint tests call the coroutines directly, which skips ``response_model``
 validation, so these go through the ASGI app to pin the exact JSON the frontend
@@ -109,6 +109,12 @@ async def test_events_shape_and_clear(isolated_config_manager):
         ("post", "/api/containers/select", "ActionResult"),
         ("post", "/api/containers/{container_id}/restart", "ActionResult"),
         ("post", "/api/containers/{container_id}/unquarantine", "ActionResult"),
+        ("get", "/health", "HealthCheck"),
+        ("put", "/api/config", "ActionResult"),
+        ("put", "/api/config/monitor", "ActionResult"),
+        ("put", "/api/config/restart", "ActionResult"),
+        ("put", "/api/config/observability", "ActionResult"),
+        ("post", "/api/config/import", "ActionResult"),
         ("post", "/api/maintenance/enable", "MaintenanceChange"),
         ("post", "/api/maintenance/disable", "MaintenanceChange"),
         ("get", "/api/maintenance/status", "MaintenanceStatus"),
@@ -398,3 +404,57 @@ async def test_container_action_routes_shape(web_container):
         "status": "success",
         "message": "Container web removed from quarantine",
     }
+
+
+async def test_config_update_routes_shape(isolated_config_manager):
+    config = config_manager.get_config().model_dump(mode="json")
+    assert await _send("PUT", "/api/config", config) == {
+        "status": "success",
+        "message": "Configuration updated",
+    }
+    assert await _send("PUT", "/api/config/monitor", config["monitor"]) == {
+        "status": "success",
+        "message": "Monitor configuration updated",
+    }
+    assert await _send("PUT", "/api/config/restart", config["restart"]) == {
+        "status": "success",
+        "message": "Restart configuration updated",
+    }
+    assert await _send("PUT", "/api/config/observability", {"prometheus_enabled": True}) == {
+        "status": "success",
+        "message": "Observability configuration updated",
+    }
+
+
+async def test_config_import_shape(isolated_config_manager):
+    boundary = "b"
+    exported = config_manager.export_config().encode()
+    body = (
+        (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="config.json"\r\n'
+            "Content-Type: application/json\r\n\r\n"
+        ).encode()
+        + exported
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+    status, raw, _ = await _request(
+        "POST",
+        "/api/config/import",
+        {"content-type": f"multipart/form-data; boundary={boundary}"},
+        body=body,
+    )
+    assert status == 200
+    assert json.loads(raw) == {
+        "status": "success",
+        "message": "Configuration imported successfully",
+    }
+
+
+async def test_health_shape(isolated_config_manager):
+    body = await _json("GET", "/health")
+    assert set(body) == {"status", "timestamp", "docker_connected", "monitoring_active"}
+    assert body["status"] == "healthy"
+    assert isinstance(body["timestamp"], str)
+    assert body["docker_connected"] is False
+    assert body["monitoring_active"] is False

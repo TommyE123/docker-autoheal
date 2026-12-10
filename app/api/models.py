@@ -40,6 +40,13 @@ class ContainerInfo(BaseModel):
     uptime_kuma_monitor_name: str | None = None
 
 
+class HealthCheck(BaseModel):
+    status: str
+    timestamp: str
+    docker_connected: bool
+    monitoring_active: bool
+
+
 class SystemStatus(BaseModel):
     monitoring_active: bool
     docker_connected: bool
