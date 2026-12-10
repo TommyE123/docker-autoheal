@@ -179,9 +179,11 @@ Docker Autoheal waits at most 0.5 seconds for those threads once the service has
 gives any thread still running 0.1 seconds more. If one is still running after that, the process
 logs a warning naming it (`Forcing exit with code N; threads still running at exit: ...`),
 flushes its logs and exits at once with its normal exit code, without waiting for the thread.
-This adds at most 0.6 seconds to the estimates above, and only when a thread is stuck, so the
-stop still fits in Docker's default: about 8.7 seconds, or about 9.7 seconds when the stop
-arrives during startup.
+This adds at most 0.7 seconds to the estimates above, and only when a thread is stuck, so the
+stop still fits in Docker's default: about 8.8 seconds, or about 9.8 seconds when the stop
+arrives during startup. If logging the warning and flushing the logs take longer than 0.1
+seconds, for example because a stuck thread holds the log lock, the process exits without
+finishing them.
 
 A thread abandoned this way is not finished. The Docker daemon carries on with a request it has
 already received (checked with Docker Engine 29.9.3: a restart still completed after the client

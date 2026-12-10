@@ -73,7 +73,7 @@ STARTUP_STOP_GRACE_SECONDS = 1.0
 # not a guarantee. A stop that arrives during startup adds up to STARTUP_STOP_GRACE_SECONDS
 # more (about 9s in total). Stuck worker threads add EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS and
 # EXIT_THREAD_GRACE_SECONDS at the very end, after which `_exit_bounded` abandons them (about
-# 9.7s in total).
+# 9.7s in total, or 9.8s if its diagnostics use all of EXIT_DIAGNOSTICS_TIMEOUT_SECONDS).
 UVICORN_GRACEFUL_SHUTDOWN_SECONDS = 3  # uvicorn types this setting as an int
 
 
@@ -88,6 +88,11 @@ EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS = 0.5
 # when `asyncio.run()` returns. `_exit_bounded` gives them this long, shared, before it treats
 # them as stuck.
 EXIT_THREAD_GRACE_SECONDS = 0.1
+
+# How long the forced exit gives its own diagnostics (the warning, `logging.shutdown()` and the
+# stream flushes). Those take log-handler locks that a stuck thread may hold, so they must not be
+# able to keep the process from reaching `os._exit`: a timer exits without them after this long.
+EXIT_DIAGNOSTICS_TIMEOUT_SECONDS = 0.1
 
 
 class BoundedExecutorShutdownLoop(asyncio.SelectorEventLoop):
@@ -107,9 +112,9 @@ def _exit_bounded(exit_code: int) -> NoReturn:
     """Exit with `exit_code`, without waiting for non-daemon threads that are still running.
 
     A normal `sys.exit` is used unless threads outlived the loop's bounded executor shutdown.
-    Those would block interpreter exit, so log them, flush, and exit immediately. Docker's
-    restart is not cancelled by us dropping the connection, but its outcome is no longer
-    recorded here.
+    Those would block interpreter exit, so log them, flush, and exit immediately; if the
+    diagnostics themselves block, a timer exits without them. Docker's restart is not cancelled
+    by us dropping the connection, but its outcome is no longer recorded here.
     """
     candidates = [
         thread
@@ -121,15 +126,21 @@ def _exit_bounded(exit_code: int) -> NoReturn:
         thread.join(max(0.0, deadline - time.monotonic()))
     stuck = sorted(thread.name for thread in candidates if thread.is_alive())
     if stuck:
-        logger.warning(
-            "Forcing exit with code %s; threads still running at exit: %s",
-            exit_code,
-            ", ".join(stuck),
-        )
-        logging.shutdown()
-        for stream in (sys.stdout, sys.stderr):
-            with contextlib.suppress(Exception):  # a broken stream must not stop the exit
-                stream.flush()
+        watchdog = threading.Timer(EXIT_DIAGNOSTICS_TIMEOUT_SECONDS, os._exit, (exit_code,))
+        watchdog.daemon = True
+        watchdog.start()
+        # Nothing the diagnostics raise (a handler error, a second Ctrl-C) may stop the exit.
+        with contextlib.suppress(BaseException):
+            logger.warning(
+                "Forcing exit with code %s; threads still running at exit: %s",
+                exit_code,
+                ", ".join(stuck),
+            )
+            logging.shutdown()
+            for stream in (sys.stdout, sys.stderr):
+                with contextlib.suppress(Exception):  # a broken stream must not stop the exit
+                    stream.flush()
+        watchdog.cancel()
         os._exit(exit_code)
     sys.exit(exit_code)
 

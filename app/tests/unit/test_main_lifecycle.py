@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +29,7 @@ import app.main as main_module
 from app.config.config_manager import AutoHealEvent
 from app.main import (
     EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS,
+    EXIT_DIAGNOSTICS_TIMEOUT_SECONDS,
     EXIT_THREAD_GRACE_SECONDS,
     STARTUP_STOP_GRACE_SECONDS,
     UVICORN_GRACEFUL_SHUTDOWN_SECONDS,
@@ -925,6 +927,7 @@ class TestShutdownBudget:
             + cleanup
             + EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS
             + EXIT_THREAD_GRACE_SECONDS
+            + EXIT_DIAGNOSTICS_TIMEOUT_SECONDS
         )
         assert worst_case < 10
 
@@ -972,6 +975,7 @@ class TestExitBounded:
         with (
             patch.object(main_module.threading, "enumerate", return_value=threads),
             patch.object(main_module.threading, "main_thread", return_value=threads[0]),
+            patch.object(main_module.threading, "Timer", calls.Timer),
             patch.object(main_module.os, "_exit", calls.os_exit),
             patch.object(main_module.sys, "exit", calls.sys_exit),
             patch.object(main_module.logging, "shutdown", calls.logging_shutdown),
@@ -1005,16 +1009,90 @@ class TestExitBounded:
     def test_threads_share_one_bounded_grace_to_stop(self, caplog):
         main = _fake_thread("MainThread")
         workers = [_fake_thread("asyncio_0"), _fake_thread("asyncio_1")]
+        # Deadline = 100.0 + grace. The first join happens 0.04s in, the second after it ran out.
+        clock = MagicMock()
+        clock.monotonic.side_effect = [100.0, 100.04, 100.0 + EXIT_THREAD_GRACE_SECONDS + 0.1]
 
-        self._run([main, *workers], caplog)
+        with patch.object(main_module, "time", clock):
+            self._run([main, *workers], caplog)
 
-        # Each join waits for the time left of one shared deadline, never unbounded.
+        # Each join waits for the time left of one shared deadline, never unbounded and never
+        # negative once the deadline has passed.
         for worker in workers:
             worker.join.assert_called_once()
-            (timeout,) = worker.join.call_args.args
-            assert 0 < timeout <= EXIT_THREAD_GRACE_SECONDS
         first, second = (worker.join.call_args.args[0] for worker in workers)
-        assert second <= first
+        assert first == pytest.approx(EXIT_THREAD_GRACE_SECONDS - 0.04)
+        assert second == 0.0
+
+    def test_diagnostics_are_guarded_by_a_watchdog_timer(self, caplog):
+        main = _fake_thread("MainThread")
+
+        calls = self._run([main, _fake_thread("asyncio_0")], caplog)
+
+        calls.Timer.assert_called_once_with(EXIT_DIAGNOSTICS_TIMEOUT_SECONDS, calls.os_exit, (3,))
+        watchdog = calls.Timer.return_value
+        assert watchdog.daemon is True
+        watchdog.start.assert_called_once_with()
+        names = [c[0] for c in calls.mock_calls]
+        assert names.index("Timer().start") < names.index("logging_shutdown")
+        assert names.index("Timer().cancel") < names.index("os_exit")
+
+    @pytest.mark.parametrize("error", [RuntimeError("handler failed"), KeyboardInterrupt()])
+    def test_diagnostics_that_raise_still_force_the_exit(self, error):
+        main = _fake_thread("MainThread")
+        calls = MagicMock()
+        calls.logging_shutdown.side_effect = error
+        calls.os_exit.side_effect = _ExitedError
+        with (
+            patch.object(
+                main_module.threading, "enumerate", return_value=[main, _fake_thread("w")]
+            ),
+            patch.object(main_module.threading, "main_thread", return_value=main),
+            patch.object(main_module.threading, "Timer", calls.Timer),
+            patch.object(main_module.os, "_exit", calls.os_exit),
+            patch.object(main_module.logging, "shutdown", calls.logging_shutdown),
+            pytest.raises(_ExitedError),
+        ):
+            _exit_bounded(3)
+
+        calls.os_exit.assert_called_once_with(3)
+        calls.Timer.return_value.cancel.assert_called_once_with()
+
+    def test_blocked_diagnostics_cannot_prevent_the_forced_exit(self):
+        main = _fake_thread("MainThread")
+        release = threading.Event()
+        exited = threading.Event()
+        exit_codes = []
+
+        def fake_exit(code):
+            exit_codes.append(code)
+            exited.set()
+
+        with (
+            patch.object(
+                main_module.threading, "enumerate", return_value=[main, _fake_thread("w")]
+            ),
+            patch.object(main_module.threading, "main_thread", return_value=main),
+            patch.object(main_module, "EXIT_DIAGNOSTICS_TIMEOUT_SECONDS", 0.05),
+            patch.object(main_module.os, "_exit", fake_exit),
+            patch.object(main_module.sys, "exit", MagicMock()),
+            patch.object(main_module.logging, "shutdown", MagicMock()),
+            patch.object(main_module.sys, "stdout", MagicMock()),
+            patch.object(main_module.sys, "stderr", MagicMock()),
+            # The warning blocks, as when a stuck thread holds a log handler's lock.
+            patch.object(main_module.logger, "warning", side_effect=lambda *a: release.wait(10)),
+        ):
+            runner = threading.Thread(target=_exit_bounded, args=(3,), daemon=True)
+            runner.start()
+            try:
+                assert exited.wait(5), "the watchdog did not force the exit"
+            finally:
+                release.set()
+                runner.join(5)
+                # It must be done while `os._exit` is still patched.
+                assert not runner.is_alive()
+
+        assert exit_codes[0] == 3
 
     def test_only_main_and_daemon_threads_exit_normally(self, caplog):
         main = _fake_thread("MainThread")
@@ -1048,18 +1126,24 @@ class TestExitBounded:
         threads = [main, _fake_thread("asyncio_0")]
         broken = MagicMock()
         broken.flush.side_effect = ValueError("I/O operation on closed file")
+        healthy = MagicMock()
         calls = MagicMock()
         calls.os_exit.side_effect = _ExitedError
         with (
             patch.object(main_module.threading, "enumerate", return_value=threads),
             patch.object(main_module.threading, "main_thread", return_value=main),
+            patch.object(main_module.threading, "Timer", calls.Timer),
             patch.object(main_module.os, "_exit", calls.os_exit),
             patch.object(main_module.logging, "shutdown"),
             patch.object(main_module.sys, "stdout", broken),
-            patch.object(main_module.sys, "stderr", broken),
+            patch.object(main_module.sys, "stderr", healthy),
             pytest.raises(_ExitedError),
         ):
             _exit_bounded(1)
+
+        # The failing stdout flush neither stops the stderr flush nor the exit.
+        healthy.flush.assert_called_once_with()
+        calls.os_exit.assert_called_once_with(1)
 
         calls.os_exit.assert_called_once_with(1)
 
