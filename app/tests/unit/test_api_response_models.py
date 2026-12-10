@@ -1,5 +1,5 @@
 """
-HTTP-level shape tests for the events and maintenance response models (issue #310).
+HTTP-level shape tests for the API response models (issue #310).
 
 The endpoint tests call the coroutines directly, which skips ``response_model``
 validation, so these go through the ASGI app to pin the exact JSON the frontend
@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.api.api import app
-from app.config.config_manager import AutoHealEvent
+from app.config.config_manager import AutoHealEvent, HealthCheckConfig, config_manager
 from app.tests.unit.conftest import FakeUptimeKumaClient, make_container
 from app.tests.unit.test_api_routing import _request
 
@@ -105,6 +105,16 @@ async def test_events_shape_and_clear(isolated_config_manager):
         ("post", "/api/uptime-kuma/mappings", "UptimeKumaMappingResult"),
         ("delete", "/api/uptime-kuma/mappings/{container_id}", "SuccessResult"),
         ("post", "/api/uptime-kuma/disable", "SuccessResult"),
+        ("get", "/api/containers/{container_id}", "ContainerDetails"),
+        ("post", "/api/containers/select", "ActionResult"),
+        ("post", "/api/containers/{container_id}/restart", "ActionResult"),
+        ("post", "/api/containers/{container_id}/unquarantine", "ActionResult"),
+        ("get", "/health", "HealthCheck"),
+        ("put", "/api/config", "ActionResult"),
+        ("put", "/api/config/monitor", "ActionResult"),
+        ("put", "/api/config/restart", "ActionResult"),
+        ("put", "/api/config/observability", "ActionResult"),
+        ("post", "/api/config/import", "ActionResult"),
         ("post", "/api/maintenance/enable", "MaintenanceChange"),
         ("post", "/api/maintenance/disable", "MaintenanceChange"),
         ("get", "/api/maintenance/status", "MaintenanceStatus"),
@@ -324,3 +334,127 @@ async def test_uptime_kuma_error_and_empty_monitor_shapes(web_container, monkeyp
     _use_kuma_client(monkeypatch, FakeUptimeKumaClient(get_all_monitors_fails=True))
     assert (await _send("POST", "/api/uptime-kuma/enable", body))["monitors"] == []
     assert await _json("GET", "/api/uptime-kuma/monitors") == {"monitors": []}
+
+
+async def test_container_details_keep_every_key(web_container):
+    # Every key of ``get_container_info`` plus the monitoring state must survive the model.
+    assert await _json("GET", "/api/containers/web") == {
+        "id": "aaaaaaaaaaaa",
+        "full_id": "a" * 64,
+        "name": "web",
+        "stable_id": "web",
+        "recovery_id": "web",
+        "image": "example:latest",
+        "image_id": "sha256:" + "b" * 64,
+        "status": "running",
+        "state": {"Status": "running", "ExitCode": 0},
+        "labels": {"autoheal": "true"},
+        "networks": ["bridge"],
+        "created": "2024-01-01T00:00:00Z",
+        "started_at": "2024-01-01T00:00:00Z",
+        "finished_at": "0001-01-01T00:00:00Z",
+        "exit_code": 0,
+        "restart_count": 0,
+        "health": None,
+        "restart_policy": {"Name": "no"},
+        "compose_project": None,
+        "compose_service": None,
+        "monitored": True,
+        "quarantined": False,
+        "recent_restart_count": 0,
+        "total_restart_count": 0,
+        "custom_health_check": None,
+    }
+
+
+async def test_container_details_pass_through_unknown_keys_and_health_check(
+    web_container, docker_client, isolated_config_manager
+):
+    config_manager.add_custom_health_check(
+        HealthCheckConfig(container_id="web", check_type="tcp", tcp_port=8080)
+    )
+    original = docker_client.get_container_info
+
+    def with_extra(container, refresh=True):
+        return {**original(container, refresh), "future_key": {"nested": [1]}}
+
+    docker_client.get_container_info = with_extra
+    details = await _json("GET", "/api/containers/web")
+    assert details["future_key"] == {"nested": [1]}
+    assert details["custom_health_check"] == {
+        "container_id": "web",
+        "check_type": "tcp",
+        "timeout_seconds": 10,
+        "http_endpoint": None,
+        "http_expected_status": 200,
+        "tcp_port": 8080,
+        "exec_command": None,
+    }
+
+
+async def test_container_action_routes_shape(web_container):
+    assert await _send(
+        "POST", "/api/containers/select", {"container_ids": ["web"], "enabled": True}
+    ) == {"status": "success", "message": "Updated 1 containers"}
+    assert await _json("POST", "/api/containers/web/restart") == {
+        "status": "success",
+        "message": "Container web restarted",
+    }
+    assert await _json("POST", "/api/containers/web/unquarantine") == {
+        "status": "success",
+        "message": "Container web removed from quarantine",
+    }
+
+
+async def test_config_update_routes_shape(isolated_config_manager):
+    config = config_manager.get_config().model_dump(mode="json")
+    assert await _send("PUT", "/api/config", config) == {
+        "status": "success",
+        "message": "Configuration updated",
+    }
+    assert await _send("PUT", "/api/config/monitor", config["monitor"]) == {
+        "status": "success",
+        "message": "Monitor configuration updated",
+    }
+    assert await _send("PUT", "/api/config/restart", config["restart"]) == {
+        "status": "success",
+        "message": "Restart configuration updated",
+    }
+    assert await _send("PUT", "/api/config/observability", {"prometheus_enabled": True}) == {
+        "status": "success",
+        "message": "Observability configuration updated",
+    }
+
+
+async def test_config_import_shape(isolated_config_manager):
+    boundary = "b"
+    exported = config_manager.export_config().encode()
+    body = (
+        (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="config.json"\r\n'
+            "Content-Type: application/json\r\n\r\n"
+        ).encode()
+        + exported
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+    status, raw, _ = await _request(
+        "POST",
+        "/api/config/import",
+        {"content-type": f"multipart/form-data; boundary={boundary}"},
+        body=body,
+    )
+    assert status == 200
+    assert json.loads(raw) == {
+        "status": "success",
+        "message": "Configuration imported successfully",
+    }
+
+
+async def test_health_shape(isolated_config_manager):
+    body = await _json("GET", "/health")
+    assert set(body) == {"status", "timestamp", "docker_connected", "monitoring_active"}
+    assert body["status"] == "healthy"
+    assert isinstance(body["timestamp"], str)
+    assert body["docker_connected"] is False
+    assert body["monitoring_active"] is False

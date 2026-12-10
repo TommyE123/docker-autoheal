@@ -16,6 +16,7 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 
 from app.api.errors import escape_for_log, invalid_input_as_422
+from app.api.models import ActionResult
 from app.config.config_manager import (
     AutoHealConfig,
     ConfigImportError,
@@ -47,14 +48,14 @@ async def get_config():
     return config_manager.get_config()
 
 
-@router.put("/api/config")
+@router.put("/api/config", response_model=ActionResult)
 async def update_config(config: AutoHealConfig):
     """Update configuration"""
     config_manager.update_config(config)
     return {"status": "success", "message": "Configuration updated"}
 
 
-@router.put("/api/config/monitor")
+@router.put("/api/config/monitor", response_model=ActionResult)
 async def update_monitor_config(monitor_config: MonitorConfig):
     """Update monitor configuration"""
     config = config_manager.get_config()
@@ -65,6 +66,7 @@ async def update_monitor_config(monitor_config: MonitorConfig):
 
 @router.put(
     "/api/config/restart",
+    response_model=ActionResult,
     # The body is a dict (see below), so point the documented schema back at the model.
     openapi_extra={
         "requestBody": {
@@ -109,6 +111,7 @@ async def export_config():
 
 @import_router.post(
     "/api/config/import",
+    response_model=ActionResult,
     responses={
         400: {"description": "More than one file, or any other form field, was uploaded"},
         403: {"description": "Import is disabled (ui.allow_import_json is false)"},
@@ -136,7 +139,7 @@ async def import_config(file: Annotated[UploadFile, File()]):
     return {"status": "success", "message": "Configuration imported successfully"}
 
 
-@router.put("/api/config/observability")
+@router.put("/api/config/observability", response_model=ActionResult)
 async def update_observability_config(observability_config: dict):
     """Update observability configuration including log level"""
     config = config_manager.get_config()
