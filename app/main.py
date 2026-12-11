@@ -284,8 +284,8 @@ class AutoHealService:
             # tasks (on SIGTERM, uvicorn has already finished or cancelled the API requests that
             # also send one). Each stop starts eagerly, so it runs up to its first await before
             # anything else can run: `MonitoringEngine.stop()` cancels both producer tasks there,
-            # before the notification manager's stop sets `_stopping`, and a cancellation of this
-            # coroutine cannot skip either stop before it begins. Keep the engine first. The
+            # before the notification manager's stop shuts its queue down, and a cancellation of
+            # this coroutine cannot skip either stop before it begins. Keep the engine first. The
             # event-reader thread joined afterwards only hands events to the cancelled listener.
             steps: list[tuple[str, asyncio.Task[None]]] = []
             if self.monitoring_engine:

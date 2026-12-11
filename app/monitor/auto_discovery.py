@@ -32,14 +32,15 @@ class _DockerEventReader:
     """
     Reads Docker's blocking event stream on a thread and publishes events to an asyncio queue.
 
-    ``None`` is published when the thread exits, so the consumer never waits on a dead reader.
+    The queue is shut down when the thread exits, so the consumer never waits on a dead reader.
+    Events already queued are still delivered before the consumer sees ``QueueShutDown``.
     """
 
     def __init__(
         self,
         docker_client: DockerClient,
         loop: asyncio.AbstractEventLoop,
-        event_queue: asyncio.Queue[dict | None],
+        event_queue: asyncio.Queue[dict],
         since: int,
         events: tuple[str, ...] = ("start",),
     ) -> None:
@@ -52,9 +53,17 @@ class _DockerEventReader:
         # The open stream, so a stop can close it and unblock the thread
         self.stream: Any = None
 
-    def _publish(self, item: dict | None) -> None:
+    def _publish(self, item: dict) -> None:
         try:
             self._loop.call_soon_threadsafe(self._queue.put_nowait, item)
+        except RuntimeError:
+            # The event loop is closed, so there is nobody left to read
+            self.stop.set()
+
+    def _close(self) -> None:
+        # Loop callbacks run in order, so this follows every event already published
+        try:
+            self._loop.call_soon_threadsafe(self._queue.shutdown)
         except RuntimeError:
             # The event loop is closed, so there is nobody left to read
             self.stop.set()
@@ -74,7 +83,7 @@ class _DockerEventReader:
                 # Back off after every stream end, however it ended, without delaying a stop
                 self.stop.wait(EVENT_RECONNECT_DELAY_SECONDS)
         finally:
-            self._publish(None)
+            self._close()
 
     def _read_stream(self) -> None:
         logger.debug("Starting Docker event listener thread...")
@@ -282,7 +291,7 @@ class AutoDiscovery:
             handle_event: Coroutine function that processes one event
             events: Container event names to subscribe to; defaults to ``("start",)``
         """
-        event_queue: asyncio.Queue[dict | None] = asyncio.Queue()
+        event_queue: asyncio.Queue[dict] = asyncio.Queue()
         reader = _DockerEventReader(
             self._docker_client,
             asyncio.get_running_loop(),
@@ -296,8 +305,9 @@ class AutoDiscovery:
 
         try:
             while is_running():
-                event = await event_queue.get()
-                if event is None:
+                try:
+                    event = await event_queue.get()
+                except asyncio.QueueShutDown:
                     logger.error("Docker event reader thread exited unexpectedly")
                     break
                 try:

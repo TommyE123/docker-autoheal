@@ -1396,6 +1396,14 @@ class TestDockerEventReader:
 
         assert reader.stop.is_set()
 
+    def test_closing_on_a_closed_event_loop_stops_the_reader(self, docker_client):
+        reader, loop = self.make_reader(docker_client)
+        loop.call_soon_threadsafe.side_effect = RuntimeError("Event loop is closed")
+
+        reader._close()
+
+        assert reader.stop.is_set()
+
     def test_errors_after_stop_are_not_logged(self, docker_client, caplog):
         reader, _ = self.make_reader(docker_client)
 
@@ -1422,8 +1430,9 @@ class TestDockerEventReader:
         docker_client.events = stream
         reader.run()
 
-        published = [call.args[1] for call in loop.call_soon_threadsafe.call_args_list]
-        assert published == [first, None]
+        calls = loop.call_soon_threadsafe.call_args_list
+        assert [call.args[1] for call in calls[:-1]] == [first]
+        assert calls[-1].args == (reader._queue.shutdown,)
 
     def test_stop_seen_right_after_connecting_closes_nothing_and_exits(self, docker_client):
         reader, loop = self.make_reader(docker_client)
@@ -1437,7 +1446,7 @@ class TestDockerEventReader:
 
         reader.run()
 
-        loop.call_soon_threadsafe.assert_called_once_with(reader._queue.put_nowait, None)
+        loop.call_soon_threadsafe.assert_called_once_with(reader._queue.shutdown)
 
 
 DEV_LABEL = "autoheal.dev"
