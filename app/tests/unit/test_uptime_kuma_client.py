@@ -1,17 +1,20 @@
 """
 Unit tests for ``UptimeKumaClient``.
 
-The client always opens a fresh ``aiohttp.ClientSession`` per call rather than
-keeping one on the instance, so the aiohttp layer is faked by monkeypatching
+The client lazily creates one ``aiohttp.ClientSession`` and reuses it across
+requests, so the aiohttp layer is faked by monkeypatching
 ``aiohttp.ClientSession`` in the client module to return a canned fake session
-(mirroring the approach in ``test_notification_manager.py``). No real network
-or WebSocket access is used.
+(mirroring the approach in ``test_notification_manager.py``). The DNS-lookup
+test uses a real session with a faked resolver call. No real network or
+WebSocket access is used.
 
 Real Uptime-Kuma ``/metrics`` output emits ``monitor_id`` (and any custom
 tags) before ``monitor_name`` in the label set. ``TestParseMonitorsFromMetrics``
 covers that ordering (issue #26) alongside ``METRICS_TEXT``'s simpler,
 name-first layout.
 """
+
+import asyncio
 
 import pytest
 
@@ -62,6 +65,12 @@ class _FakeSession:
         self._response = response
         self._exc = exc
         self.get_calls: list[dict] = []
+        self.closed = False
+        self.close_calls = 0
+
+    async def close(self) -> None:
+        self.closed = True
+        self.close_calls += 1
 
     def get(self, url, **kwargs):
         self.get_calls.append({"url": url, **kwargs})
@@ -395,6 +404,105 @@ class TestEscapedMonitorNameStatus:
         await monitor._update_status_cache()
 
         assert monitor._container_status_cache == {"database": 0}
+
+
+@pytest.mark.asyncio
+class TestSessionLifecycle:
+    """Tests that one aiohttp session is shared across requests and closed once."""
+
+    async def test_session_is_reused_across_requests(self, monkeypatch):
+        """Open the session once and reuse it for every metrics request."""
+        created: list[_FakeSession] = []
+        response = _FakeResponse(200, METRICS_TEXT)
+
+        def factory(*_args, **_kwargs):
+            created.append(_FakeSession(response=response))
+            return created[-1]
+
+        monkeypatch.setattr("app.uptime_kuma.uptime_kuma_client.aiohttp.ClientSession", factory)
+        client = UptimeKumaClient("http://kuma.example", "token")
+
+        assert await client.connect() is True
+        monitors = await client.get_all_monitors()
+        assert monitors is not None
+        assert {m["friendly_name"]: m["status"] for m in monitors} == {"Web": 1, "API": 0}
+        assert await client.get_monitor_status_by_name("Web") == 1
+
+        assert len(created) == 1
+        assert len(created[0].get_calls) == 3
+
+    async def test_close_closes_the_session_and_is_idempotent(self, monkeypatch):
+        """Close the shared session once, however many times close() is called."""
+        session = _patch_session(monkeypatch, response=_FakeResponse(200, METRICS_TEXT))
+        client = UptimeKumaClient("http://kuma.example", "token")
+        await client.connect()
+
+        await client.close()
+        await client.close()
+
+        assert session.close_calls == 1
+        assert client.session is None
+
+    async def test_close_without_a_session_is_a_noop(self):
+        """Closing a client that never made a request does nothing."""
+        client = UptimeKumaClient("http://kuma.example", "token")
+
+        await client.close()
+
+        assert client.session is None
+
+    async def test_request_after_close_opens_a_new_session(self, monkeypatch):
+        """Reconnect with a fresh session rather than reuse a closed one."""
+        created: list[_FakeSession] = []
+
+        def factory(*_args, **_kwargs):
+            created.append(_FakeSession(response=_FakeResponse(200, METRICS_TEXT)))
+            return created[-1]
+
+        monkeypatch.setattr("app.uptime_kuma.uptime_kuma_client.aiohttp.ClientSession", factory)
+        client = UptimeKumaClient("http://kuma.example", "token")
+        await client.connect()
+        await client.close()
+
+        assert await client.connect() is True
+        assert len(created) == 2
+
+    async def test_async_context_manager_closes_the_session(self, monkeypatch):
+        """Close the session when an ``async with`` block ends, even on error."""
+        session = _patch_session(monkeypatch, response=_FakeResponse(200, METRICS_TEXT))
+
+        async def use_client() -> None:
+            async with UptimeKumaClient("http://kuma.example", "token") as client:
+                await client.connect()
+                raise RuntimeError("boom")
+
+        with pytest.raises(RuntimeError, match="boom"):
+            await use_client()
+
+        assert session.close_calls == 1
+
+    async def test_close_during_dns_lookup_does_not_cancel_the_caller(self, monkeypatch):
+        """A close() mid-lookup is a failed fetch, not a CancelledError that ends the caller.
+
+        Uses a real session: the engine's monitor loop treats CancelledError as shutdown.
+        """
+        lookup_started = asyncio.Event()
+        finish_lookup = asyncio.Event()
+
+        async def slow_getaddrinfo(*_args, **_kwargs):
+            lookup_started.set()
+            await finish_lookup.wait()
+            raise OSError("lookup failed")
+
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", slow_getaddrinfo)
+        client = UptimeKumaClient("http://kuma.example", "token")
+        fetch = asyncio.create_task(client.get_all_monitors())
+        await asyncio.wait_for(lookup_started.wait(), timeout=5)
+
+        await client.close()
+        finish_lookup.set()
+
+        assert await fetch is None
 
 
 @pytest.mark.asyncio

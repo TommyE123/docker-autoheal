@@ -9,7 +9,12 @@ from fastapi import APIRouter, HTTPException
 
 from app.api import state
 from app.api.errors import DockerClientDep  # noqa: TC001  (FastAPI resolves it at runtime)
-from app.api.models import ContainerInfo, ContainerSelectionRequest
+from app.api.models import (
+    ActionResult,
+    ContainerDetails,
+    ContainerInfo,
+    ContainerSelectionRequest,
+)
 from app.config.config_manager import AutoHealEvent, ContainersConfig, config_manager
 from app.docker_client.docker_client_wrapper import RestartInProgressError
 from app.docker_client.identity import recovery_keys
@@ -117,6 +122,7 @@ async def list_containers(docker_client: DockerClientDep, include_stopped: bool 
 
 @router.get(
     "/api/containers/{container_id}",
+    response_model=ContainerDetails,
     responses={500: {"description": "Container could not be inspected or identified"}},
 )
 async def get_container_details(docker_client: DockerClientDep, container_id: str):
@@ -292,6 +298,7 @@ def _selection_conflict_detail(conflicts: dict[str, list[str]]) -> str:
 
 @router.post(
     "/api/containers/select",
+    response_model=ActionResult,
     responses={409: {"description": "A container would stay excluded; nothing was changed"}},
 )
 async def update_container_selection(
@@ -352,6 +359,7 @@ async def update_container_selection(
 
 @router.post(
     "/api/containers/{container_id}/restart",
+    response_model=ActionResult,
     responses={409: {"description": "A restart of this container is already in progress"}},
 )
 async def restart_container_manual(docker_client: DockerClientDep, container_id: str):
@@ -377,6 +385,7 @@ async def restart_container_manual(docker_client: DockerClientDep, container_id:
 
 @router.post(
     "/api/containers/{container_id}/unquarantine",
+    response_model=ActionResult,
     responses={500: {"description": "Container could not be inspected or identified"}},
 )
 async def unquarantine_container(docker_client: DockerClientDep, container_id: str):

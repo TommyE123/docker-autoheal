@@ -7,10 +7,11 @@ these without importing the whole API module.
 
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from app.config.config_manager import (
     AutoHealConfig,  # noqa: TC001 (Pydantic needs this at runtime to build the model schema)
+    HealthCheckConfig,  # noqa: TC001 (Pydantic needs this at runtime to build the model schema)
     NotificationService,  # noqa: TC001 (Pydantic needs this at runtime to build the model schema)
     UptimeKumaMapping,  # noqa: TC001 (Pydantic needs this at runtime to build the model schema)
 )
@@ -37,6 +38,13 @@ class ContainerInfo(BaseModel):
         None  # 0=down, 1=up, 2=pending, 3=maintenance, None=not mapped/disabled
     )
     uptime_kuma_monitor_name: str | None = None
+
+
+class HealthCheck(BaseModel):
+    status: str
+    timestamp: str
+    docker_connected: bool
+    monitoring_active: bool
 
 
 class SystemStatus(BaseModel):
@@ -112,3 +120,40 @@ class UptimeKumaMappings(BaseModel):
 
 class UptimeKumaMappingResult(SuccessResult):
     mapping: UptimeKumaMapping
+
+
+class ContainerDetails(BaseModel):
+    """One container as ``GET /api/containers/{container_id}`` returns it.
+
+    The fields are the keys of ``DockerClientWrapper.get_container_info`` plus the monitoring
+    state added by the route. ``extra="allow"`` keeps any other key that dict gains, so declaring
+    this model can never drop a field the frontend or a script reads.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    full_id: str
+    name: str
+    stable_id: str
+    recovery_id: str
+    image: str | None = None
+    image_id: str | None = None
+    status: str
+    state: dict[str, Any]
+    labels: dict[str, Any]
+    networks: list[str]
+    created: Any = None
+    started_at: Any = None
+    finished_at: Any = None
+    exit_code: Any = None
+    restart_count: int
+    health: dict[str, Any] | None
+    restart_policy: dict[str, Any]
+    compose_project: str | None = None
+    compose_service: str | None = None
+    monitored: bool
+    quarantined: bool
+    recent_restart_count: int
+    total_restart_count: int
+    custom_health_check: HealthCheckConfig | None
