@@ -4,6 +4,7 @@ Uses the /metrics endpoint with Basic Authentication
 
 import logging
 import math
+import re
 from http import HTTPStatus
 from typing import TYPE_CHECKING
 
@@ -21,16 +22,23 @@ logger = logging.getLogger(__name__)
 # when no monitors exist.
 _KUMA_METRIC_NAMES = frozenset({"monitor_status", "app_version"})
 
+# Uptime-Kuma turns tags into labels and keeps leading underscores, but the parser rejects
+# the whole response over a reserved "__" label name. Tag values are limited to word
+# characters (comma-joined), and tags are emitted before the monitor_* labels.
+_RESERVED_LABEL_PATTERN = re.compile(r'(?<=[{,])__\w*="[\w,]*",')
+
 
 def _parse_samples(metrics_text: str) -> list[Sample]:
     """Parse Prometheus text exposition into its samples.
+
+    Labels with reserved "__" names are dropped first.
 
     Raises ValueError when the text is not valid exposition format (for example an
     HTML login page served by a proxy).
     """
     return [
         sample
-        for family in text_string_to_metric_families(metrics_text)
+        for family in text_string_to_metric_families(_RESERVED_LABEL_PATTERN.sub("", metrics_text))
         for sample in family.samples
     ]
 

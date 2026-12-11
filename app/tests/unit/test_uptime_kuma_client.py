@@ -340,6 +340,27 @@ class TestParseMonitorsFromMetrics:
 
         assert [(m["friendly_name"], m["id"]) for m in monitors] == [("Web", None)]
 
+    @pytest.mark.parametrize(
+        "tags",
+        ['__env="prod",', '__env="",', '__env="a,b",', '__env="prod",__team="ops",'],
+    )
+    def test_tags_with_reserved_label_names_do_not_fail_the_parse(self, tags):
+        """Uptime-Kuma emits a "__env" tag as a label the parser treats as reserved."""
+        client = UptimeKumaClient("http://kuma.example", "token")
+        text = f'monitor_status{{{tags}monitor_id="1",monitor_name="Web"}} 1\n'
+
+        assert client._parse_monitors_from_metrics(text) == [
+            {"id": 1, "friendly_name": "Web", "status": 1}
+        ]
+
+    def test_monitor_name_resembling_a_reserved_label_is_kept(self):
+        client = UptimeKumaClient("http://kuma.example", "token")
+        text = 'monitor_status{monitor_id="1",monitor_name="a,__env=\\"b\\",c"} 1\n'
+
+        monitors = client._parse_monitors_from_metrics(text)
+
+        assert [m["friendly_name"] for m in monitors] == ['a,__env="b",c']
+
     def test_label_order_does_not_matter(self):
         client = UptimeKumaClient("http://kuma.example", "token")
         text = 'monitor_status{monitor_name="Web",monitor_url="",monitor_id="3"} 2\n'
