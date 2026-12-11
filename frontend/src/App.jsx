@@ -66,7 +66,7 @@ function App() {
     // Handle visibility change to refresh immediately when tab becomes visible
     const handleVisibilityChange = () => {
       if (!document.hidden) {
-        fetchSystemStatus();
+        void fetchSystemStatus();
       }
     };
 
