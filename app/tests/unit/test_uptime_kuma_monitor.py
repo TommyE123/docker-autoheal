@@ -171,6 +171,35 @@ class TestStart:
         assert monitor.client is second
         await monitor.stop()
 
+    async def test_start_superseded_while_releasing_previous_does_not_connect(self, monkeypatch):
+        """If another start() replaces this client during the previous close, don't connect."""
+        _enable_uptime_kuma()
+        previous = FakeUptimeKumaClient(connect_result=True)
+        first = FakeUptimeKumaClient(connect_result=True)
+        newer = FakeUptimeKumaClient(connect_result=True)
+        monitor = UptimeKumaMonitor()
+        monitor.client = cast("UptimeKumaClient", previous)
+        connects: list[str] = []
+
+        async def _connect_first():
+            connects.append("first")
+            return True
+
+        first.connect = _connect_first
+
+        async def _suspended_close():
+            # A second enable replaces the client while the first start is still closing
+            monitor.client = cast("UptimeKumaClient", newer)
+
+        previous.close = _suspended_close
+        monkeypatch.setattr(uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: first)
+
+        await monitor.start()
+
+        assert connects == []
+        assert monitor.client is newer
+        assert monitor._task is None
+
     async def test_failed_connect_tolerates_error_closing_the_session(self, monkeypatch):
         _enable_uptime_kuma()
         fake_client = FakeUptimeKumaClient(connect_result=False)

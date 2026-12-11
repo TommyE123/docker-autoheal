@@ -66,6 +66,10 @@ class UptimeKumaMonitor:
             if previous is not None and previous is not client:
                 # Overlapping enables can reach start() twice; don't orphan the earlier session.
                 await self._release_session(previous)
+                if self.client is not client:
+                    # A newer start() replaced this client while the close was suspended;
+                    # connecting now would open a session nothing tracks.
+                    return
 
             # Test connection
             logger.info(
