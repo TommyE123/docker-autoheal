@@ -1243,6 +1243,8 @@ async def test_worker_backs_off_one_second_after_a_failure_once_the_item_is_done
     # (delay, was an item still in flight when the worker backed off)
     assert [entry for entry in sleeps if entry[0] == 1] == [(1, False)]
     assert queue.empty()
+    # join() returns only if the failed item was marked done too
+    await asyncio.wait_for(queue.join(), timeout=1)
 
 
 @pytest.mark.asyncio
