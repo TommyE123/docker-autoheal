@@ -342,9 +342,13 @@ class AutoHealService:
         # closed in `finally` so a cancellation (not an Exception) during an
         # earlier step cannot skip it.
         try:
+            # A cancellation is held until the other components have been stopped too
+            interrupted: BaseException | None = None
             if self.uptime_kuma_monitor:
                 try:
                     await self.uptime_kuma_monitor.stop()
+                except asyncio.CancelledError as e:
+                    interrupted = e
                 except Exception as e:
                     logger.warning("Error stopping Uptime-Kuma monitor: %s", e, exc_info=True)
 
@@ -372,7 +376,6 @@ class AutoHealService:
 
             # Log every failed step, then re-raise a cancellation (a BaseException) so it still
             # propagates, after the cleanup in `finally`
-            interrupted: BaseException | None = None
             for (name, _), result in zip(steps, results, strict=True):
                 if isinstance(result, Exception):
                     logger.warning("Error stopping %s: %s", name, result, exc_info=result)
@@ -413,8 +416,6 @@ class AutoHealService:
         # Keep running until stopped
         try:
             await self._stop_event.wait()
-        except asyncio.CancelledError:
-            pass
         finally:
             await self.stop()
 

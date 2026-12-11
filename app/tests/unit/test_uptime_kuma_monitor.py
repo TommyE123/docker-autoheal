@@ -12,6 +12,7 @@ depends on real timing.
 import asyncio
 import logging
 from typing import cast
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -1047,6 +1048,45 @@ class TestMonitoringLoop:
         monkeypatch.setattr(asyncio, "sleep", fake_sleep)
 
         await monitor._monitoring_loop()  # must not raise
+
+    async def test_cancelled_loop_task_ends_as_cancelled(self):
+        monitor = UptimeKumaMonitor()
+        monitor._running = True
+        task = asyncio.create_task(monitor._monitoring_loop())
+        await asyncio.sleep(0)
+
+        task.cancel()
+        await asyncio.wait({task}, timeout=5)
+
+        assert task.cancelled()
+
+    async def test_stop_propagates_the_callers_timeout_and_still_cleans_up(self):
+        monitor = UptimeKumaMonitor()
+        monitor.client = AsyncMock()
+        monitor._container_status_cache["web"] = False
+        release = asyncio.Event()
+
+        async def slow_to_unwind():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await release.wait()
+                raise
+
+        task = asyncio.create_task(slow_to_unwind())
+        monitor._task = task
+        await asyncio.sleep(0)
+
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await monitor.stop()
+
+        assert not task.done()
+        assert monitor._container_status_cache == {}
+        monitor.client.close.assert_awaited_once()
+        release.set()
+        await asyncio.wait({task}, timeout=5)
+        assert task.cancelled()
 
     async def test_error_in_update_status_cache_is_logged_and_loop_continues(self, monkeypatch):
         monitor = UptimeKumaMonitor()
