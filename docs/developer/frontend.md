@@ -92,6 +92,8 @@ frontend/
 │   ├── hooks/                # Shared React hooks (useAlert, useConfigValidation)
 │   ├── services/api.js       # fetch client — one function per backend endpoint
 │   ├── styles/App.css
+│   ├── queries.js             # TanStack Query options (key + fetcher) per endpoint
+│   ├── queryClient.js         # QueryClient defaults and the polling interval
 │   ├── App.jsx                # Routes and top-level layout
 │   └── main.jsx                # Entry point
 ├── index.html
@@ -109,6 +111,11 @@ frontend/
   `npm run build`)
 - **react-bootstrap** / **Bootstrap 5** — UI components
 - **fetch** — HTTP client (`src/services/api.js`); dates use `Intl.DateTimeFormat`
+- **TanStack Query** — fetching and polling. A page reads its data with `useQuery` and
+  `refetchInterval` instead of its own timer; a query never has two requests in flight, pauses
+  while the tab is hidden, and aborts its request on unmount. Put new endpoints in
+  `src/queries.js`. In tests, render with `renderWithQueryClient` (`src/test/`), which gives each
+  test its own client. Only the Events page uses it so far (#288); the other polling pages follow.
 
 ## Linting and formatting
 

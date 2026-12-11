@@ -27,7 +27,11 @@ describe("main entry point", () => {
     expect(renderMock).toHaveBeenCalledTimes(1);
 
     const tree = renderMock.mock.calls[0][0];
-    expect(tree.props.children.type.name).toBe("BrowserRouter");
+    const router = tree.props.children;
+    expect(router.type.name).toBe("BrowserRouter");
+    const provider = router.props.children;
+    expect(provider.type.name).toBe("QueryClientProvider");
+    expect(provider.props.children.type.name).toBe("App");
   });
 
   it("registers the service worker immediately on startup", async () => {

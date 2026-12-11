@@ -42,7 +42,10 @@ function MonitorSettings({ config, onConfigChange, onSubmit }) {
               min="1"
               value={config.interval_seconds}
               onChange={(e) =>
-                handleChange("interval_seconds", parseInt(e.target.value))
+                handleChange(
+                  "interval_seconds",
+                  Number.parseInt(e.target.value),
+                )
               }
             />
             <Form.Text>How often to check containers</Form.Text>
