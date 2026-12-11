@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from fastapi import APIRouter
 
 from app.api import state
-from app.api.models import SystemStatus
+from app.api.models import HealthCheck, SystemStatus
 from app.api.routes.containers import _inspect_containers
 from app.config.config_manager import config_manager
 
@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.get("/health")
+@router.get("/health", response_model=HealthCheck)
 async def health_check():
     """Health check endpoint for the service itself"""
     docker_connected = (
