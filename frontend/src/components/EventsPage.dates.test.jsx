@@ -1,6 +1,7 @@
 import { Component } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
+import { renderWithQueryClient } from "../test/renderWithQueryClient";
 
 // EventsPage has no error boundary of its own; this one exists only so the
 // test can observe the render error synchronously instead of it surfacing
@@ -76,7 +77,7 @@ describe("EventsPage timestamp formatting (Intl.DateTimeFormat, en-US)", () => {
         data: [{ ...baseEvent, timestamp }],
       });
 
-      render(<EventsPage />);
+      renderWithQueryClient(<EventsPage />);
 
       expect(await screen.findByText(expected)).toBeInTheDocument();
     });
@@ -88,7 +89,7 @@ describe("EventsPage timestamp formatting (Intl.DateTimeFormat, en-US)", () => {
     });
     vi.stubEnv("TZ", "Asia/Tokyo");
     try {
-      render(<EventsPage />);
+      renderWithQueryClient(<EventsPage />);
       expect(
         await screen.findByText("Jan 1, 2024, 9:00:00 AM"),
       ).toBeInTheDocument();
@@ -110,7 +111,7 @@ describe("EventsPage timestamp formatting (Intl.DateTimeFormat, en-US)", () => {
         });
 
         const onError = vi.fn();
-        render(
+        renderWithQueryClient(
           <TestErrorBoundary onError={onError}>
             <EventsPage />
           </TestErrorBoundary>,
@@ -128,7 +129,7 @@ describe("EventsPage timestamp formatting (Intl.DateTimeFormat, en-US)", () => {
         data: [{ ...baseEvent, timestamp: null }],
       });
 
-      render(<EventsPage />);
+      renderWithQueryClient(<EventsPage />);
 
       expect(
         await screen.findByText("Jan 1, 1970, 12:00:00 AM"),

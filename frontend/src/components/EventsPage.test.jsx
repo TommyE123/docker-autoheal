@@ -1,12 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import {
-  render,
-  screen,
-  waitFor,
-  act,
-  fireEvent,
-} from "@testing-library/react";
+import { screen, waitFor, act, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { renderWithQueryClient } from "../test/renderWithQueryClient";
 
 vi.mock("../services/api", () => ({
   getEvents: vi.fn(),
@@ -68,11 +63,20 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// TanStack Query reads document.visibilityState and listens for
+// visibilitychange bubbling up to window.
+const setTabVisibility = (state) => {
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+};
+const showTab = () => act(() => setTabVisibility("visible"));
+const hideTab = () => act(() => setTabVisibility("hidden"));
+
 describe("EventsPage", () => {
   it('shows a "no events" message when there are none', async () => {
     getEvents.mockResolvedValue({ data: [] });
 
-    render(<EventsPage />);
+    renderWithQueryClient(<EventsPage />);
 
     expect(
       await screen.findByText(/no events recorded yet/i),
@@ -82,7 +86,7 @@ describe("EventsPage", () => {
   it("renders fetched events with their container name and status", async () => {
     getEvents.mockResolvedValue({ data: sampleEvents });
 
-    render(<EventsPage />);
+    renderWithQueryClient(<EventsPage />);
 
     expect(await screen.findByText("web-app")).toBeInTheDocument();
     expect(screen.getByText("success")).toBeInTheDocument();
@@ -94,7 +98,7 @@ describe("EventsPage", () => {
       .mockImplementation(() => {});
     getEvents.mockRejectedValue(new Error("network error"));
 
-    render(<EventsPage />);
+    renderWithQueryClient(<EventsPage />);
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       /failed to load events/i,
@@ -122,7 +126,7 @@ describe("EventsPage", () => {
       .mockRejectedValueOnce(new Error("network error"))
       .mockResolvedValueOnce({ data: sampleEvents });
 
-    render(<EventsPage />);
+    renderWithQueryClient(<EventsPage />);
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       /failed to load events/i,
@@ -142,7 +146,7 @@ describe("EventsPage", () => {
   it("renders multiple events of different types with their fields and timestamps", async () => {
     getEvents.mockResolvedValue({ data: multipleEvents });
 
-    render(<EventsPage />);
+    renderWithQueryClient(<EventsPage />);
 
     await screen.findByText("web-app");
     expect(screen.getByText("db")).toBeInTheDocument();
@@ -166,7 +170,7 @@ describe("EventsPage", () => {
     const user = userEvent.setup();
     getEvents.mockResolvedValue({ data: sampleEvents });
 
-    render(<EventsPage />);
+    renderWithQueryClient(<EventsPage />);
 
     await screen.findByText("web-app");
 
@@ -185,7 +189,7 @@ describe("EventsPage", () => {
     getEvents.mockResolvedValue({ data: sampleEvents });
     clearEvents.mockResolvedValue({});
 
-    render(<EventsPage />);
+    renderWithQueryClient(<EventsPage />);
 
     await screen.findByText("web-app");
     expect(getEvents).toHaveBeenCalledTimes(1);
@@ -218,7 +222,7 @@ describe("EventsPage", () => {
     getEvents.mockResolvedValue({ data: sampleEvents });
     clearEvents.mockRejectedValue(new Error("clear failed"));
 
-    render(<EventsPage />);
+    renderWithQueryClient(<EventsPage />);
 
     await screen.findByText("web-app");
 
@@ -235,7 +239,7 @@ describe("EventsPage", () => {
     const user = userEvent.setup();
     getEvents.mockResolvedValue({ data: [] });
 
-    render(<EventsPage />);
+    renderWithQueryClient(<EventsPage />);
 
     await screen.findByText(/no events recorded yet/i);
     expect(getEvents).toHaveBeenCalledTimes(1);
@@ -249,8 +253,9 @@ describe("EventsPage", () => {
   });
 
   describe("filters and limit", () => {
+    // Limit and filters only; the third argument is the abort signal.
     const lastCall = () =>
-      getEvents.mock.calls[getEvents.mock.calls.length - 1];
+      getEvents.mock.calls[getEvents.mock.calls.length - 1].slice(0, 2);
 
     const renderPage = async () => {
       getEvents.mockResolvedValue({ data: sampleEvents });
@@ -260,7 +265,7 @@ describe("EventsPage", () => {
           { id: "def456", name: "db" },
         ],
       });
-      render(<EventsPage />);
+      renderWithQueryClient(<EventsPage />);
       await screen.findByRole("heading", { name: "web-app" });
       await screen.findByRole("option", { name: "db" });
     };
@@ -276,10 +281,14 @@ describe("EventsPage", () => {
     it("requests limit 50 with no filters by default", async () => {
       await renderPage();
 
-      expect(getEvents).toHaveBeenCalledWith(50, {
-        eventType: "",
-        container: "",
-      });
+      expect(getEvents).toHaveBeenCalledWith(
+        50,
+        {
+          eventType: "",
+          container: "",
+        },
+        expect.anything(),
+      );
       expect(
         screen.queryByRole("button", { name: /clear filters/i }),
       ).not.toBeInTheDocument();
@@ -378,10 +387,14 @@ describe("EventsPage", () => {
       await user.click(screen.getByRole("button", { name: /refresh/i }));
 
       await waitFor(() =>
-        expect(getEvents).toHaveBeenCalledWith(25, {
-          eventType: "restart",
-          container: "db",
-        }),
+        expect(getEvents).toHaveBeenCalledWith(
+          25,
+          {
+            eventType: "restart",
+            container: "db",
+          },
+          expect.anything(),
+        ),
       );
     });
 
@@ -407,10 +420,14 @@ describe("EventsPage", () => {
         getEvents.mockClear();
         await vi.advanceTimersByTimeAsync(5000);
 
-        expect(getEvents).toHaveBeenCalledWith(100, {
-          eventType: "restart",
-          container: "db",
-        });
+        expect(getEvents).toHaveBeenCalledWith(
+          100,
+          {
+            eventType: "restart",
+            container: "db",
+          },
+          expect.anything(),
+        );
       } finally {
         vi.useRealTimers();
       }
@@ -423,7 +440,7 @@ describe("EventsPage", () => {
       getContainers.mockResolvedValue({
         data: [{ id: "abc123", name: "web-app" }],
       });
-      render(<EventsPage />);
+      renderWithQueryClient(<EventsPage />);
       await screen.findByText(/no events recorded yet/i);
 
       // Request for the first selection stays pending...
@@ -452,12 +469,12 @@ describe("EventsPage", () => {
       ).not.toBeInTheDocument();
     });
 
-    it("ignores an in-flight response once the selection changes, before the deferred fetch runs", async () => {
+    it("ignores an in-flight poll's response once the selection changes", async () => {
       vi.useFakeTimers();
       try {
         let resolveStale;
         getEvents.mockResolvedValueOnce({ data: [] });
-        render(<EventsPage />);
+        renderWithQueryClient(<EventsPage />);
         await act(async () => {
           await vi.advanceTimersByTimeAsync(0);
         });
@@ -470,7 +487,7 @@ describe("EventsPage", () => {
           await vi.advanceTimersByTimeAsync(5000);
         });
 
-        // Change the selection; its fetch is deferred and has not started.
+        // Change the selection while that poll is still pending.
         fireEvent.change(screen.getByLabelText("Event Type"), {
           target: { value: "restart" },
         });
@@ -490,7 +507,7 @@ describe("EventsPage", () => {
     it("does not filter the returned events client-side", async () => {
       const user = userEvent.setup();
       getEvents.mockResolvedValue({ data: multipleEvents });
-      render(<EventsPage />);
+      renderWithQueryClient(<EventsPage />);
       await screen.findByRole("heading", { name: "cache" });
 
       await user.selectOptions(screen.getByLabelText("Event Type"), "restart");
@@ -504,42 +521,32 @@ describe("EventsPage", () => {
     });
   });
 
-  it("keeps showing the loading state until the latest initial request settles", async () => {
+  it("keeps showing the loading state and sends no second request while the first is pending", async () => {
     let resolveFirst;
-    let resolveSecond;
-    getEvents
-      .mockImplementationOnce(
-        () => new Promise((resolve) => (resolveFirst = resolve)),
-      )
-      .mockImplementationOnce(
-        () => new Promise((resolve) => (resolveSecond = resolve)),
-      );
+    getEvents.mockImplementationOnce(
+      () => new Promise((resolve) => (resolveFirst = resolve)),
+    );
 
-    render(<EventsPage />);
+    renderWithQueryClient(<EventsPage />);
     await waitFor(() => expect(getEvents).toHaveBeenCalledTimes(1));
 
-    // A second request (here via the visibility handler) supersedes the first.
-    act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    await waitFor(() => expect(getEvents).toHaveBeenCalledTimes(2));
-
-    // The superseded response must not end the loading state or show an empty list.
-    await act(async () => {
-      resolveFirst({ data: multipleEvents });
-    });
+    // The tab becoming visible must not start a second, overlapping request.
+    showTab();
+    await act(async () => {});
+    expect(getEvents).toHaveBeenCalledTimes(1);
     expect(screen.getByText(/loading events/i)).toBeInTheDocument();
     expect(
       screen.queryByText(/no events recorded yet/i),
     ).not.toBeInTheDocument();
 
     await act(async () => {
-      resolveSecond({ data: sampleEvents });
+      resolveFirst({ data: sampleEvents });
     });
     expect(
       await screen.findByRole("heading", { name: "web-app" }),
     ).toBeInTheDocument();
     expect(screen.queryByText(/loading events/i)).not.toBeInTheDocument();
+    expect(getEvents).toHaveBeenCalledTimes(1);
   });
 
   it("ignores a stale request failure after a newer request succeeds", async () => {
@@ -551,7 +558,7 @@ describe("EventsPage", () => {
 
     getEvents.mockResolvedValueOnce({ data: sampleEvents });
 
-    render(<EventsPage />);
+    renderWithQueryClient(<EventsPage />);
 
     await screen.findByRole("heading", { name: "web-app" });
 
@@ -604,7 +611,7 @@ describe("EventsPage", () => {
         getEvents.mockResolvedValue({ data: sampleEvents });
         arrange();
 
-        render(<EventsPage />);
+        renderWithQueryClient(<EventsPage />);
         await screen.findByText("web-app");
         await clearAllEvents(user);
         expect(await screen.findByRole("alert")).toBeInTheDocument();
@@ -619,13 +626,42 @@ describe("EventsPage", () => {
       },
     );
 
+    it("does not let a poll that was in flight restore events after Clear All", async () => {
+      const user = userEvent.setup();
+      let resolvePoll;
+      getEvents.mockResolvedValueOnce({ data: sampleEvents });
+      clearEvents.mockResolvedValue({});
+
+      renderWithQueryClient(<EventsPage />);
+      await screen.findByText("web-app");
+
+      // A refresh is still pending, and will return the events about to be cleared.
+      getEvents.mockImplementationOnce(
+        () => new Promise((resolve) => (resolvePoll = resolve)),
+      );
+      await user.click(screen.getByRole("button", { name: /refresh/i }));
+      await waitFor(() => expect(resolvePoll).toBeDefined());
+
+      await clearAllEvents(user);
+      await screen.findByText(/no events recorded yet/i);
+
+      await act(async () => {
+        resolvePoll({ data: sampleEvents });
+        // TanStack Query notifies observers on a timer; let it run, or a
+        // restored list would not have rendered yet when we look.
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      expect(screen.queryByText("web-app")).not.toBeInTheDocument();
+      expect(screen.getByText(/no events recorded yet/i)).toBeInTheDocument();
+    });
+
     it("dismisses an alert when its close button is clicked", async () => {
       vi.spyOn(console, "error").mockImplementation(() => {});
       const user = userEvent.setup();
       getEvents.mockResolvedValue({ data: sampleEvents });
       clearEvents.mockRejectedValue(new Error("no"));
 
-      render(<EventsPage />);
+      renderWithQueryClient(<EventsPage />);
       await screen.findByText("web-app");
       await clearAllEvents(user);
       await screen.findByText(/failed to clear events/i);
@@ -644,7 +680,7 @@ describe("EventsPage", () => {
       getEvents.mockResolvedValue({ data: sampleEvents });
       getContainers.mockRejectedValue(new Error("containers down"));
 
-      render(<EventsPage />);
+      renderWithQueryClient(<EventsPage />);
 
       expect(await screen.findByText("web-app")).toBeInTheDocument();
       await waitFor(() =>
@@ -666,33 +702,63 @@ describe("EventsPage", () => {
         ],
       });
 
-      render(<EventsPage />);
+      renderWithQueryClient(<EventsPage />);
 
       expect(await screen.findByText("weird")).toHaveClass("bg-secondary");
       expect(document.querySelector(".bi-info-circle")).not.toBeNull();
     });
   });
 
-  it("refetches on visibilitychange only while the tab is visible", async () => {
+  it("refetches when the tab becomes visible, not when it becomes hidden", async () => {
     getEvents.mockResolvedValue({ data: sampleEvents });
-    render(<EventsPage />);
+    renderWithQueryClient(<EventsPage />);
     await screen.findByText("web-app");
-    const hidden = vi.spyOn(document, "hidden", "get");
     const callsBefore = getEvents.mock.calls.length;
 
-    try {
-      hidden.mockReturnValue(false);
-      document.dispatchEvent(new Event("visibilitychange"));
-      await waitFor(() =>
-        expect(getEvents).toHaveBeenCalledTimes(callsBefore + 1),
-      );
+    showTab();
+    await waitFor(() =>
+      expect(getEvents).toHaveBeenCalledTimes(callsBefore + 1),
+    );
 
-      hidden.mockReturnValue(true);
-      document.dispatchEvent(new Event("visibilitychange"));
-      await act(async () => {});
-      expect(getEvents).toHaveBeenCalledTimes(callsBefore + 1);
+    hideTab();
+    await act(async () => {});
+    expect(getEvents).toHaveBeenCalledTimes(callsBefore + 1);
+  });
+
+  it("does not poll while the tab is hidden and resumes when it is visible", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      getEvents.mockResolvedValue({ data: sampleEvents });
+      renderWithQueryClient(<EventsPage />);
+      await screen.findByText("web-app");
+
+      hideTab();
+      getEvents.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+      expect(getEvents).not.toHaveBeenCalled();
+
+      showTab();
+      await waitFor(() => expect(getEvents).toHaveBeenCalledTimes(1));
     } finally {
-      hidden.mockRestore();
+      vi.useRealTimers();
     }
+  });
+
+  it("aborts the request in flight when the page unmounts", async () => {
+    let signal;
+    getEvents.mockImplementationOnce((_limit, _filters, options) => {
+      signal = options.signal;
+      return new Promise(() => {});
+    });
+
+    const { unmount } = renderWithQueryClient(<EventsPage />);
+    await waitFor(() => expect(signal).toBeDefined());
+    expect(signal.aborted).toBe(false);
+
+    unmount();
+
+    await waitFor(() => expect(signal.aborted).toBe(true));
   });
 });
