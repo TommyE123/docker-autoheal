@@ -182,7 +182,14 @@ async def enable_uptime_kuma_integration(docker_client: DockerClientDep, integra
     }
 
 
-@router.get("/api/uptime-kuma/monitors", response_model=UptimeKumaMonitors)
+@router.get(
+    "/api/uptime-kuma/monitors",
+    response_model=UptimeKumaMonitors,
+    responses={
+        400: {"description": "Uptime-Kuma integration not enabled"},
+        502: {"description": "Uptime-Kuma monitors could not be fetched"},
+    },
+)
 async def get_uptime_kuma_monitors():
     """Get all Uptime-Kuma monitors"""
     from app.uptime_kuma.uptime_kuma_client import UptimeKumaClient
@@ -197,7 +204,9 @@ async def get_uptime_kuma_monitors():
         config.uptime_kuma.api_token,  # password (API key or user password)
         config.uptime_kuma.username,  # username (optional, empty for API key)
     ) as client:
-        monitors = await client.get_all_monitors() or []
+        monitors = await client.get_all_monitors()
+    if monitors is None:
+        raise HTTPException(status_code=502, detail="Unable to fetch monitors from Uptime-Kuma")
     return {"monitors": monitors}
 
 

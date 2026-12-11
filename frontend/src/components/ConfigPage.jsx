@@ -98,6 +98,7 @@ function ConfigPage() {
 
   // Uptime Kuma states
   const [monitors, setMonitors] = useState([]);
+  const [monitorsError, setMonitorsError] = useState(false);
   const [containers, setContainers] = useState([]);
   const [mappings, setMappings] = useState([]);
 
@@ -105,21 +106,38 @@ function ConfigPage() {
   const { alert, showAlert, clearAlert } = useAlert();
   const { validateTimingConfiguration } = useConfigValidation(config || {});
 
-  const loadUptimeKumaData = useCallback(async () => {
+  // Monitors come from the Uptime Kuma server, so they are loaded on their own:
+  // when it is unreachable, mappings and containers must still load.
+  const loadMonitors = useCallback(async () => {
     try {
-      const [monitorsRes, mappingsRes, containersRes] = await Promise.all([
-        api.get("/uptime-kuma/monitors"),
+      const response = await api.get("/uptime-kuma/monitors");
+      setMonitors(response.data.monitors || []);
+      setMonitorsError(false);
+    } catch (error) {
+      console.error("Failed to load Uptime Kuma monitors:", error);
+      setMonitors([]);
+      setMonitorsError(true);
+    }
+  }, []);
+
+  const loadMappingsAndContainers = useCallback(async () => {
+    try {
+      const [mappingsRes, containersRes] = await Promise.all([
         api.get("/uptime-kuma/mappings"),
         api.get("/containers"),
       ]);
 
-      setMonitors(monitorsRes.data.monitors || []);
       setMappings(mappingsRes.data.mappings || []);
       setContainers(containersRes.data || []);
     } catch (error) {
       console.error("Failed to load Uptime Kuma data:", error);
     }
   }, []);
+
+  const loadUptimeKumaData = useCallback(() => {
+    loadMonitors();
+    loadMappingsAndContainers();
+  }, [loadMonitors, loadMappingsAndContainers]);
 
   const fetchConfig = useCallback(async () => {
     try {
@@ -299,6 +317,7 @@ function ConfigPage() {
 
       if (response.data.success) {
         setMonitors(response.data.monitors);
+        setMonitorsError(false);
         setMappings(response.data.auto_mappings);
         showAlert(
           "success",
@@ -449,6 +468,7 @@ function ConfigPage() {
           <UptimeKumaIntegration
             config={config.uptime_kuma}
             monitors={monitors}
+            monitorsError={monitorsError}
             containers={containers}
             mappings={mappings}
             onConfigChange={handleUptimeKumaConfigChange}

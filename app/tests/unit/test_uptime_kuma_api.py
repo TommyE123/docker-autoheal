@@ -428,11 +428,27 @@ class TestUptimeKumaIntegration:
 
         assert fake_client.close_calls == 1
 
-    async def test_get_monitors_returns_empty_list_when_fetch_fails(self, monkeypatch):
+    async def test_get_monitors_returns_502_when_fetch_fails(self, monkeypatch):
         config = config_manager.get_config()
         config.uptime_kuma.enabled = True
         config_manager.update_config(config)
         fake_client = FakeUptimeKumaClient(get_all_monitors_fails=True)
+        monkeypatch.setattr(
+            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
+            lambda *a, **k: fake_client,
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await get_uptime_kuma_monitors()
+
+        assert exc_info.value.status_code == 502
+        assert exc_info.value.detail == "Unable to fetch monitors from Uptime-Kuma"
+
+    async def test_get_monitors_with_genuinely_empty_monitor_list_succeeds(self, monkeypatch):
+        config = config_manager.get_config()
+        config.uptime_kuma.enabled = True
+        config_manager.update_config(config)
+        fake_client = FakeUptimeKumaClient(monitors=[])
         monkeypatch.setattr(
             "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
             lambda *a, **k: fake_client,

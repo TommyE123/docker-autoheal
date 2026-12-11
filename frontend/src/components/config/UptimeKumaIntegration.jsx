@@ -11,6 +11,7 @@ import UptimeKumaMappings from "./UptimeKumaMappings";
  * @param {Object} props - Component props
  * @param {Object} props.config - Uptime Kuma configuration
  * @param {Array} props.monitors - List of available monitors
+ * @param {boolean} props.monitorsError - Whether the monitors could not be fetched
  * @param {Array} props.containers - List of available containers
  * @param {Array} props.mappings - List of container-monitor mappings
  * @param {Function} props.onConfigChange - Callback when config changes
@@ -23,6 +24,7 @@ import UptimeKumaMappings from "./UptimeKumaMappings";
 function UptimeKumaIntegration({
   config,
   monitors,
+  monitorsError,
   containers,
   mappings,
   onConfigChange,
@@ -93,8 +95,15 @@ function UptimeKumaIntegration({
                   <strong>Server:</strong> {config.server_url}
                 </div>
                 <div>
-                  <strong>Monitors:</strong> {monitors.length} |{" "}
-                  <strong>Mappings:</strong> {mappings.length}
+                  <strong>Monitors:</strong>{" "}
+                  {monitorsError ? (
+                    <span className="text-danger" role="alert">
+                      could not be fetched
+                    </span>
+                  ) : (
+                    monitors.length
+                  )}{" "}
+                  | <strong>Mappings:</strong> {mappings.length}
                 </div>
               </div>
             </div>
