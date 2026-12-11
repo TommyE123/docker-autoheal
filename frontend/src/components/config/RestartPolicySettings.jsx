@@ -54,7 +54,10 @@ function RestartPolicySettings({ config, onConfigChange, onSubmit }) {
               min="0"
               value={config.cooldown_seconds}
               onChange={(e) =>
-                handleChange("cooldown_seconds", parseInt(e.target.value))
+                handleChange(
+                  "cooldown_seconds",
+                  Number.parseInt(e.target.value),
+                )
               }
             />
             <Form.Text>Wait time between restart attempts</Form.Text>
@@ -67,7 +70,7 @@ function RestartPolicySettings({ config, onConfigChange, onSubmit }) {
               min="1"
               value={config.max_restarts}
               onChange={(e) =>
-                handleChange("max_restarts", parseInt(e.target.value))
+                handleChange("max_restarts", Number.parseInt(e.target.value))
               }
             />
             <Form.Text>Maximum restarts before quarantine</Form.Text>
@@ -82,7 +85,7 @@ function RestartPolicySettings({ config, onConfigChange, onSubmit }) {
               onChange={(e) =>
                 handleChange(
                   "max_restarts_window_seconds",
-                  parseInt(e.target.value),
+                  Number.parseInt(e.target.value),
                 )
               }
             />
