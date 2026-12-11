@@ -479,7 +479,8 @@ class TestShutdownNotificationSafety:
 
         with caplog.at_level("WARNING"):
             stop_task = asyncio.create_task(service.stop())
-            await wait_until(lambda: manager._stopping)
+            # stop() shuts the queue before its first await
+            await wait_until(lambda: manager._queue_shutdown)
             # The producer would now run if it had not been cancelled
             producer_gate.set()
             for _ in range(5):

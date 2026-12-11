@@ -42,6 +42,7 @@ class UptimeKumaMonitor:
 
     async def start(self) -> None:
         """Start Uptime-Kuma monitoring"""
+        client: UptimeKumaClient | None = None
         try:
             config = config_manager.get_config()
 
@@ -55,22 +56,32 @@ class UptimeKumaMonitor:
                 )
                 return
 
-            self.client = UptimeKumaClient(
+            client = UptimeKumaClient(
                 config.uptime_kuma.server_url,
                 config.uptime_kuma.api_token,  # password (API key or user password)
                 config.uptime_kuma.username,  # username (optional, empty for API key)
             )
+            previous = self.client
+            self.client = client
+            if previous is not None and previous is not client:
+                # Overlapping enables can reach start() twice; don't orphan the earlier session.
+                await self._release_session(previous)
+                if self.client is not client:
+                    # A newer start() replaced this client while the close was suspended;
+                    # connecting now would open a session nothing tracks.
+                    return
 
             # Test connection
             logger.info(
                 "Testing connection to Uptime-Kuma at %s...",
                 config.uptime_kuma.server_url,
             )
-            if not await self.client.connect():
+            if not await client.connect():
                 logger.warning("Cannot connect to Uptime-Kuma at %s", config.uptime_kuma.server_url)
                 logger.info(
                     "Uptime-Kuma monitoring will remain disabled until connection is successful"
                 )
+                await self._release_session(client)
                 return
 
             logger.info("Uptime-Kuma connection successful")
@@ -82,6 +93,7 @@ class UptimeKumaMonitor:
             self._running = True
             self._task = asyncio.create_task(self._monitoring_loop(), name="uptime-kuma-loop")
         except Exception as e:
+            await self._release_session(client)
             logger.warning("Failed to start Uptime-Kuma monitor: %s", e)
             logger.info(
                 "Uptime-Kuma integration is optional - the service will continue without it"
@@ -101,11 +113,31 @@ class UptimeKumaMonitor:
             except Exception as e:
                 logger.warning("Error stopping Uptime-Kuma task: %s", e)
 
+        # Keep the client: the integration can be re-enabled through config alone (no start()),
+        # and the session is recreated on the next request.
+        await self._release_session(self.client)
+
         # Drop cached statuses so a stale DOWN can never drive a restart after stopping
         self._container_status_cache.clear()
         self._container_status_mapping_cache.clear()
 
         logger.info("Uptime-Kuma monitoring stopped")
+
+    async def _release_session(self, client: UptimeKumaClient | None) -> None:
+        """Close the given client's HTTP session but keep ``self.client`` in place.
+
+        Used by stop() and when startup fails. The health evaluator can still ask this
+        monitor for a restart decision, and the integration can be re-enabled through
+        config alone, so the client must survive: its session is recreated on the next
+        request. start() passes the client it created, so an overlapping stop()/start()
+        that has since installed another client is not closed by mistake.
+        """
+        if client is None:
+            return
+        try:
+            await client.close()
+        except Exception as e:
+            logger.warning("Error closing Uptime-Kuma client: %s", e)
 
     async def _refresh_monitor_cache(self) -> None:
         """Refresh cache of monitor IDs by friendly name"""
