@@ -187,7 +187,7 @@ jobs:
 
       - name: Install UI E2E dependencies
         working-directory: frontend
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       # The lockfile-pinned Playwright from node_modules, not an npx download.
       - name: Install Chromium and its system dependencies
