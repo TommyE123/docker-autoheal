@@ -111,15 +111,6 @@ function EventsPage() {
     return icons[eventType] || "bi-info-circle";
   };
 
-  if (loading) {
-    return (
-      <div className="text-center py-5">
-        <Spinner animation="border" variant="primary" />
-        <div className="mt-2">Loading events...</div>
-      </div>
-    );
-  }
-
   return (
     <Card>
       <Card.Header className="d-flex flex-wrap justify-content-between align-items-center gap-2">
@@ -198,6 +189,13 @@ function EventsPage() {
       </Card.Header>
 
       <Card.Body style={{ maxHeight: "600px", overflowY: "auto" }}>
+        {loading && (
+          <div className="text-center py-5">
+            <Spinner animation="border" variant="primary" />
+            <div className="mt-2">Loading events...</div>
+          </div>
+        )}
+
         {eventsError && (
           <Alert variant="danger" className="mb-3">
             {eventsError}
@@ -214,7 +212,7 @@ function EventsPage() {
             {alert.message}
           </Alert>
         )}
-        {events.length === 0 ? (
+        {loading ? null : events.length === 0 ? (
           eventsError ? null : (
             <div className="text-center py-4 text-muted">
               No events recorded yet

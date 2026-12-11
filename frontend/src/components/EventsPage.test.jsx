@@ -521,6 +521,22 @@ describe("EventsPage", () => {
     });
   });
 
+  it("keeps the controls on screen when a filter changes after the first load failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const user = userEvent.setup();
+    getEvents.mockRejectedValueOnce(new Error("backend down"));
+    renderWithQueryClient(<EventsPage />);
+    await screen.findByText(/failed to load events/i);
+
+    // The next request, for the new filter, stays pending.
+    getEvents.mockImplementationOnce(() => new Promise(() => {}));
+    await user.selectOptions(screen.getByLabelText("Event Type"), "restart");
+
+    expect(await screen.findByText(/loading events/i)).toBeInTheDocument();
+    expect(screen.getByLabelText("Event Type")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /refresh/i })).toBeVisible();
+  });
+
   it("keeps showing the loading state and sends no second request while the first is pending", async () => {
     let resolveFirst;
     getEvents.mockImplementationOnce(
