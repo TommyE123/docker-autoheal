@@ -74,7 +74,10 @@ async def test_uptime_kuma_connection(config_data: dict):
 @router.post(
     "/api/uptime-kuma/enable",
     response_model=UptimeKumaEnableResult,
-    responses={400: {"description": "server_url and api_token are required"}},
+    responses={
+        400: {"description": "server_url and api_token are required"},
+        502: {"description": "Uptime-Kuma monitors could not be fetched"},
+    },
 )
 async def enable_uptime_kuma_integration(docker_client: DockerClientDep, integration_config: dict):
     """Enable Uptime-Kuma integration and fetch monitors"""
@@ -113,7 +116,11 @@ async def enable_uptime_kuma_integration(docker_client: DockerClientDep, integra
         api_token,  # password (API key or user password)
         username,  # username (optional, empty for API key)
     ) as client:
-        monitors = await client.get_all_monitors() or []
+        monitors = await client.get_all_monitors()
+    if monitors is None:
+        # A failed fetch is not an empty monitor list: continuing would enable the
+        # integration and delete every existing auto-mapping.
+        raise HTTPException(status_code=502, detail="Unable to fetch monitors from Uptime-Kuma")
 
     # Perform auto-mapping
     containers = await asyncio.to_thread(docker_client.list_containers, all_containers=False)

@@ -360,13 +360,38 @@ class TestUptimeKumaIntegration:
         } == {"web": ("Manual Web", False), "db": ("db", True)}
         assert [m["container_id"] for m in result["auto_mappings"]] == ["db"]
 
-    async def test_enable_with_failed_monitor_fetch_creates_no_auto_mappings(
-        self, wired_api, monkeypatch
-    ):
+    async def test_enable_with_failed_monitor_fetch_changes_nothing(self, wired_api, monkeypatch):
         docker_client, _engine = wired_api
         container, info = make_container(name="web", container_id="a" * 64)
         docker_client.add_container(container, info)
+        config = config_manager.get_config()
+        config.uptime_kuma.enabled = False
+        config.uptime_kuma.server_url = "http://old.example"
+        config.uptime_kuma_mappings = [
+            UptimeKumaMapping(container_id="a" * 64, monitor_friendly_name="web", auto_mapped=True)
+        ]
+        config_manager.update_config(config)
         fake_client = FakeUptimeKumaClient(get_all_monitors_fails=True)
+        monkeypatch.setattr(
+            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
+            lambda *a, **k: fake_client,
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await enable_uptime_kuma_integration(
+                get_docker_client(), {"server_url": "http://kuma.example", "api_token": "token"}
+            )
+
+        assert exc_info.value.status_code == 502
+        after = config_manager.get_config()
+        assert after.uptime_kuma.enabled is False
+        assert after.uptime_kuma.server_url == "http://old.example"
+        assert [(m.container_id, m.auto_mapped) for m in after.uptime_kuma_mappings] == [
+            ("a" * 64, True)
+        ]
+
+    async def test_enable_with_genuinely_empty_monitor_list_succeeds(self, wired_api, monkeypatch):
+        fake_client = FakeUptimeKumaClient(monitors=[])
         monkeypatch.setattr(
             "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
             lambda *a, **k: fake_client,

@@ -330,9 +330,20 @@ async def test_uptime_kuma_error_and_empty_monitor_shapes(web_container, monkeyp
         "message": "Connection error: boom",
     }
 
-    # A failed fetch returns None from the client; the routes report an empty list.
-    _use_kuma_client(monkeypatch, FakeUptimeKumaClient(get_all_monitors_fails=True))
+    _use_kuma_client(monkeypatch, FakeUptimeKumaClient(monitors=[]))
     assert (await _send("POST", "/api/uptime-kuma/enable", body))["monitors"] == []
+
+    # A failed fetch returns None from the client: enable rejects it, while the
+    # monitor list route reports an empty list.
+    _use_kuma_client(monkeypatch, FakeUptimeKumaClient(get_all_monitors_fails=True))
+    status, raw, _ = await _request(
+        "POST",
+        "/api/uptime-kuma/enable",
+        request_headers={"content-type": "application/json"},
+        body=json.dumps(body).encode(),
+    )
+    assert status == 502
+    assert json.loads(raw) == {"detail": "Unable to fetch monitors from Uptime-Kuma"}
     assert await _json("GET", "/api/uptime-kuma/monitors") == {"monitors": []}
 
 

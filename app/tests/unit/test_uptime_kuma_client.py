@@ -277,6 +277,23 @@ class TestGetAllMonitors:
 
         assert await client.get_all_monitors() is None
 
+    async def test_returns_none_when_a_line_is_malformed(self, monkeypatch):
+        """The body is parsed strictly as Prometheus text: one malformed line makes
+        the whole fetch a failure rather than a partial monitor list."""
+        text = 'monitor_status{monitor_id="5",monitor_name="Web"} 1\nthis is not a metric\n'
+        _patch_session(monkeypatch, response=_FakeResponse(200, text))
+        client = UptimeKumaClient("http://kuma.example", "token")
+
+        assert await client.get_all_monitors() is None
+        assert await client.connect() is False
+
+    async def test_returns_real_monitor_ids_from_response(self, monkeypatch):
+        text = 'monitor_status{monitor_id="5",monitor_name="Web"} 1\n'
+        _patch_session(monkeypatch, response=_FakeResponse(200, text))
+        client = UptimeKumaClient("http://kuma.example", "token")
+
+        assert await client.get_all_monitors() == [{"id": 5, "friendly_name": "Web", "status": 1}]
+
     async def test_parses_monitors_with_monitor_id_label_before_name(self, monkeypatch):
         """Regression test for #26 through the get_all_monitors() path used by
         the Uptime-Kuma monitor refresh loop."""
@@ -301,15 +318,99 @@ class TestGetAllMonitors:
 class TestParseMonitorsFromMetrics:
     """Direct tests of the parsing logic, independent of the HTTP layer."""
 
-    def test_generates_stable_id_for_same_name(self):
+    def test_uses_the_real_monitor_id_label(self):
+        """IDs come from the monitor_id label, so they are the same on every run
+        (a hash() of the name changes with PYTHONHASHSEED)."""
+        client = UptimeKumaClient("http://kuma.example", "token")
+        text = (
+            'monitor_status{monitor_id="5",monitor_name="Web"} 1\n'
+            'monitor_status{monitor_id="12",monitor_name="API"} 0\n'
+        )
+
+        monitors = client._parse_monitors_from_metrics(text)
+
+        assert {m["friendly_name"]: m["id"] for m in monitors} == {"Web": 5, "API": 12}
+
+    @pytest.mark.parametrize("label", ["", 'monitor_id="",', 'monitor_id="abc",'])
+    def test_missing_or_non_numeric_monitor_id_is_none(self, label):
+        client = UptimeKumaClient("http://kuma.example", "token")
+        text = f'monitor_status{{{label}monitor_name="Web"}} 1\n'
+
+        monitors = client._parse_monitors_from_metrics(text)
+
+        assert [(m["friendly_name"], m["id"]) for m in monitors] == [("Web", None)]
+
+    @pytest.mark.parametrize(
+        "tags",
+        ['__env="prod",', '__env="",', '__env="a,b",', '__env="prod",__team="ops",'],
+    )
+    def test_tags_with_reserved_label_names_do_not_fail_the_parse(self, tags):
+        """Uptime-Kuma emits a "__env" tag as a label the parser treats as reserved."""
+        client = UptimeKumaClient("http://kuma.example", "token")
+        text = f'monitor_status{{{tags}monitor_id="1",monitor_name="Web"}} 1\n'
+
+        assert client._parse_monitors_from_metrics(text) == [
+            {"id": 1, "friendly_name": "Web", "status": 1}
+        ]
+
+    def test_monitor_name_resembling_a_reserved_label_is_kept(self):
+        client = UptimeKumaClient("http://kuma.example", "token")
+        text = 'monitor_status{monitor_id="1",monitor_name="a,__env=\\"b\\",c"} 1\n'
+
+        monitors = client._parse_monitors_from_metrics(text)
+
+        assert [m["friendly_name"] for m in monitors] == ['a,__env="b",c']
+
+    def test_label_order_does_not_matter(self):
+        client = UptimeKumaClient("http://kuma.example", "token")
+        text = 'monitor_status{monitor_name="Web",monitor_url="",monitor_id="3"} 2\n'
+
+        assert client._parse_monitors_from_metrics(text) == [
+            {"id": 3, "friendly_name": "Web", "status": 2}
+        ]
+
+    def test_ignores_comments_and_other_metrics(self):
+        client = UptimeKumaClient("http://kuma.example", "token")
+        text = (
+            "# HELP monitor_status Status of monitor\n"
+            "# TYPE monitor_status gauge\n"
+            'monitor_status{monitor_id="1",monitor_name="Web"} 1\n'
+            'monitor_response_time{monitor_id="1",monitor_name="Web"} 120\n'
+            'app_version{version="2.0.0"} 1\n'
+        )
+
+        monitors = client._parse_monitors_from_metrics(text)
+
+        assert [(m["friendly_name"], m["status"]) for m in monitors] == [("Web", 1)]
+
+    def test_metrics_listed_before_monitor_status_do_not_end_the_parse(self):
+        """Uptime-Kuma lists other monitor_* metrics ahead of monitor_status."""
+        client = UptimeKumaClient("http://kuma.example", "token")
+        text = (
+            'monitor_response_time{monitor_id="1",monitor_name="Web"} 120\n'
+            'monitor_status{monitor_id="1",monitor_name="Web"} 1\n'
+        )
+
+        assert client._parse_monitors_from_metrics(text) == [
+            {"id": 1, "friendly_name": "Web", "status": 1}
+        ]
+
+    def test_non_finite_status_is_skipped(self):
+        client = UptimeKumaClient("http://kuma.example", "token")
+        text = (
+            'monitor_status{monitor_id="1",monitor_name="Web"} NaN\n'
+            'monitor_status{monitor_id="2",monitor_name="API"} 1\n'
+        )
+
+        monitors = client._parse_monitors_from_metrics(text)
+
+        assert [m["friendly_name"] for m in monitors] == ["API"]
+
+    def test_non_metrics_body_raises_value_error(self):
         client = UptimeKumaClient("http://kuma.example", "token")
 
-        first = client._parse_monitors_from_metrics(METRICS_TEXT)
-        second = client._parse_monitors_from_metrics(METRICS_TEXT)
-
-        first_web = next(m for m in first if m["friendly_name"] == "Web")
-        second_web = next(m for m in second if m["friendly_name"] == "Web")
-        assert first_web["id"] == second_web["id"]
+        with pytest.raises(ValueError, match="metric"):
+            client._parse_monitors_from_metrics("<html>Please log in</html>")
 
     def test_duplicate_monitor_names_are_both_preserved(self):
         """Uptime-Kuma allows two monitors to share a friendly name. Both must
@@ -508,13 +609,15 @@ class TestSessionLifecycle:
 @pytest.mark.asyncio
 class TestGetMonitorStatus:
     async def test_returns_status_for_matching_id(self, monkeypatch):
-        _patch_session(monkeypatch, response=_FakeResponse(200, METRICS_TEXT))
+        text = (
+            'monitor_status{monitor_id="5",monitor_name="Web"} 1\n'
+            'monitor_status{monitor_id="6",monitor_name="API"} 0\n'
+        )
+        _patch_session(monkeypatch, response=_FakeResponse(200, text))
         client = UptimeKumaClient("http://kuma.example", "token")
-        monitors = await client.get_all_monitors()
-        assert monitors is not None
-        web_id = next(m["id"] for m in monitors if m["friendly_name"] == "Web")
 
-        assert await client.get_monitor_status(web_id) == 1
+        assert await client.get_monitor_status(5) == 1
+        assert await client.get_monitor_status(6) == 0
 
     async def test_returns_none_for_unknown_id(self, monkeypatch):
         _patch_session(monkeypatch, response=_FakeResponse(200, METRICS_TEXT))
