@@ -115,8 +115,8 @@ frontend/
   `refetchInterval` instead of its own timer; a query never has two requests in flight, pauses
   while the tab is hidden, and aborts its request on unmount. Put new endpoints in
   `src/queries.js`. In tests, render with `renderWithQueryClient` (`src/test/`), which gives each
-  test its own client. The Events and Containers pages use it so far (#288); the system status
-  poll in `App.jsx` follows.
+  test its own client. Every polling page uses it: Events, Containers and the system status in
+  `App.jsx` (#288).
 
 ## Linting and formatting
 

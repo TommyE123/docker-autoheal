@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 
@@ -35,6 +35,15 @@ const activeStatus = {
 beforeEach(() => {
   vi.clearAllMocks();
 });
+
+// TanStack Query reads document.visibilityState and listens for
+// visibilitychange bubbling up to window.
+const setTabVisibility = (state) => {
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+};
+const showTab = () => act(() => setTabVisibility("visible"));
+const hideTab = () => act(() => setTabVisibility("hidden"));
 
 describe("App", () => {
   it("redirects the root route to /containers and renders the Dashboard once status loads", async () => {
@@ -93,7 +102,7 @@ describe("App error, toast and refresh handling", () => {
 
   afterEach(() => {
     consoleError.mockRestore();
-    delete document.hidden;
+    vi.restoreAllMocks();
   });
 
   it("logs the failure and renders no dashboard when the status request fails", async () => {
@@ -135,11 +144,7 @@ describe("App error, toast and refresh handling", () => {
     await act(async () => {});
     expect(screen.queryByText("Dashboard")).not.toBeInTheDocument();
 
-    Object.defineProperty(document, "hidden", {
-      configurable: true,
-      value: false,
-    });
-    document.dispatchEvent(new Event("visibilitychange"));
+    showTab();
 
     expect(await screen.findByText("Dashboard")).toBeInTheDocument();
     expect(getSystemStatus).toHaveBeenCalledTimes(2);
@@ -248,20 +253,77 @@ describe("App error, toast and refresh handling", () => {
 
     const callsBefore = getSystemStatus.mock.calls.length;
 
-    Object.defineProperty(document, "hidden", {
-      configurable: true,
-      value: true,
-    });
-    document.dispatchEvent(new Event("visibilitychange"));
+    hideTab();
+    await act(async () => {});
     expect(getSystemStatus).toHaveBeenCalledTimes(callsBefore);
 
-    Object.defineProperty(document, "hidden", {
-      configurable: true,
-      value: false,
-    });
-    document.dispatchEvent(new Event("visibilitychange"));
+    showTab();
     await waitFor(() =>
       expect(getSystemStatus).toHaveBeenCalledTimes(callsBefore + 1),
     );
+  });
+
+  it("polls every 5 seconds, stops while the tab is hidden and closes the modal when maintenance ends", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      getSystemStatus
+        .mockResolvedValueOnce({
+          data: {
+            ...activeStatus,
+            maintenance_mode: true,
+            maintenance_start_time: new Date().toISOString(),
+          },
+        })
+        .mockResolvedValue({ data: activeStatus });
+
+      renderWithQueryClient(
+        <MemoryRouter initialEntries={["/containers"]}>
+          <App />
+        </MemoryRouter>,
+      );
+      expect(
+        await screen.findByText("Maintenance Mode Active"),
+      ).toBeInTheDocument();
+      expect(getSystemStatus).toHaveBeenCalledTimes(1);
+
+      // The next poll reports maintenance over, so the modal follows it
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(getSystemStatus).toHaveBeenCalledTimes(2);
+      await waitFor(() =>
+        expect(
+          screen.queryByText("Maintenance Mode Active"),
+        ).not.toBeInTheDocument(),
+      );
+
+      hideTab();
+      getSystemStatus.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+      expect(getSystemStatus).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshes status when the Dashboard refresh button is pressed", async () => {
+    getSystemStatus.mockResolvedValue({ data: activeStatus });
+    const user = userEvent.setup();
+
+    renderWithQueryClient(
+      <MemoryRouter initialEntries={["/containers"]}>
+        <App />
+      </MemoryRouter>,
+    );
+    await screen.findByText("Dashboard");
+    getSystemStatus.mockClear();
+
+    // The Containers page has its own Refresh button, so use the Dashboard's
+    const card = screen.getByText("Service Status").closest(".card");
+    await user.click(within(card).getByRole("button", { name: /refresh/i }));
+
+    await waitFor(() => expect(getSystemStatus).toHaveBeenCalledTimes(1));
   });
 });
