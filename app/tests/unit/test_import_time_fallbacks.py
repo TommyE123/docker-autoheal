@@ -12,6 +12,7 @@ nothing is written outside ``tmp_path``.
 import asyncio
 import logging
 import runpy
+import threading
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -67,12 +68,17 @@ def test_main_logs_to_a_size_bounded_rotating_file(sandboxed_import, monkeypatch
 def test_main_entry_point_runs_the_service(sandboxed_import, monkeypatch):
     started = []
 
-    def fake_run(coroutine):
+    loop_factories = []
+
+    def fake_run(coroutine, *, loop_factory=None):
         started.append(coroutine.cr_code.co_name)
+        loop_factories.append(loop_factory)
         coroutine.close()
         return 3
 
     monkeypatch.setattr(asyncio, "run", fake_run)
+    # No leftover test threads: a live non-daemon one would turn the exit into os._exit().
+    monkeypatch.setattr(threading, "enumerate", list)
 
     # The exit code from main() becomes the process exit code, so a failure reaches Docker.
     with pytest.raises(SystemExit) as exc_info:
@@ -81,6 +87,8 @@ def test_main_entry_point_runs_the_service(sandboxed_import, monkeypatch):
     assert exc_info.value.code == 3
     # mutmut wraps functions in a trampoline, so the name differs in mutation runs.
     assert started in (["main"], ["_trampoline_wrapper"])
+    # The runner bounds the executor shutdown, so a stuck worker can't hold process exit.
+    assert [factory.__name__ for factory in loop_factories] == ["BoundedExecutorShutdownLoop"]
 
 
 def test_api_survives_a_missing_ui_build(sandboxed_import, caplog):
