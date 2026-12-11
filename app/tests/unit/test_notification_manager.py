@@ -808,7 +808,7 @@ async def test_notification_worker_recovers_after_processing_error(
     manager._running = True
     await manager._notification_queue.put(_make_event("restart"))
     await manager._notification_queue.put(_make_event("restart"))
-    worker = asyncio.create_task(manager._notification_worker())
+    worker = asyncio.create_task(manager._notification_worker(manager._notification_queue))
 
     for _ in range(200):
         if len(fake_session(manager).calls) >= 1:
@@ -825,46 +825,42 @@ async def test_notification_worker_recovers_after_processing_error(
 
 
 @pytest.mark.asyncio
-async def test_notification_worker_keeps_polling_after_queue_wait_timeout(
-    caplog, monkeypatch, isolated_config_manager, manager
+async def test_notification_worker_delivers_queued_events_then_exits_on_shutdown(
+    caplog, isolated_config_manager, manager
 ):
-    """A queue-wait timeout must make the worker poll again, not stop."""
+    """A graceful queue shutdown lets the worker finish what is queued, then end."""
     _configure_webhook(isolated_config_manager)
 
-    real_wait_for = asyncio.wait_for
-    timeouts_raised = 0
-
-    async def wait_for_timing_out_once(awaitable, **kwargs):
-        nonlocal timeouts_raised
-        if timeouts_raised == 0:
-            timeouts_raised += 1
-            awaitable.close()
-            raise TimeoutError
-        return await real_wait_for(awaitable, **kwargs)
-
-    monkeypatch.setattr(
-        "app.notifications.notification_manager.asyncio.wait_for",
-        wait_for_timing_out_once,
-    )
-
-    manager._running = True
-    await manager._notification_queue.put(_make_event("restart"))
+    queue = manager._notification_queue
+    await queue.put(_make_event("restart"))
     with caplog.at_level(logging.ERROR):
-        worker = asyncio.create_task(manager._notification_worker())
+        worker = asyncio.create_task(manager._notification_worker(queue))
+        queue.shutdown()
+        await asyncio.wait_for(worker, timeout=5)
 
-        for _ in range(200):
-            if fake_session(manager).calls:
-                break
-            await asyncio.sleep(0.01)
-
-        manager._running = False
-        worker.cancel()
-        with suppress(asyncio.CancelledError):
-            await worker
-
-    assert timeouts_raised == 1
     assert len(fake_session(manager).calls) == 1
+    assert queue.empty()
     assert not any("Error in notification worker" in r.message for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_notification_worker_processes_the_queue_argument(monkeypatch, manager):
+    queue = asyncio.Queue()
+    queued_event = _make_event("restart")
+    manager_event = _make_event("quarantine")
+    await queue.put(queued_event)
+    await manager._notification_queue.put(manager_event)
+    queue.shutdown()
+    manager._notification_queue.shutdown()
+    process_notification = AsyncMock()
+    monkeypatch.setattr(manager, "_process_notification", process_notification)
+
+    await manager._notification_worker(queue)
+
+    process_notification.assert_awaited_once_with(queued_event)
+    assert queue.empty()
+    assert manager._notification_queue.qsize() == 1
+    manager._notification_queue.shutdown(immediate=True)
 
 
 @pytest.mark.asyncio
@@ -1032,7 +1028,8 @@ async def test_send_event_notification_during_drain_is_dropped_and_logged(
     await _wait_until(lambda: session.started)
 
     stop_task = asyncio.create_task(instance.stop())
-    await _wait_until(lambda: instance._stopping)
+    # stop() shuts the queue before its first await
+    await _wait_until(lambda: instance._queue_shutdown)
     assert not stop_task.done()
 
     with caplog.at_level(logging.WARNING):
@@ -1131,6 +1128,168 @@ async def test_cancelled_stop_still_releases_worker_and_session(
     assert instance._worker_task.done()
     assert session.closed is True
     assert instance._session is None
+
+
+@pytest.mark.asyncio
+async def test_stop_cancelled_while_awaiting_the_worker_propagates_cancellation():
+    """stop() must not swallow its own cancellation while the worker unwinds (#286),
+    and must still release the HTTP session."""
+    instance = NotificationManager()
+    instance._running = True
+    session = _GatedSession()
+    instance._session = session
+
+    async def slow_to_unwind():
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.3)
+            raise
+
+    instance._worker_task = asyncio.create_task(slow_to_unwind())
+    await asyncio.sleep(0)
+
+    stop_task = asyncio.create_task(instance.stop())
+    await asyncio.sleep(0.05)
+    assert not stop_task.done()
+    stop_task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await stop_task
+    assert instance._running is False
+    assert session.closed is True
+    assert instance._session is None
+    await asyncio.wait({instance._worker_task})
+
+
+@pytest.mark.asyncio
+async def test_event_sent_before_first_start_is_delivered_after_start(
+    monkeypatch, isolated_config_manager
+):
+    """The API can queue an event before start(); start() must keep it."""
+    session = _GatedSession()
+    session.release.set()
+    monkeypatch.setattr(
+        "app.notifications.notification_manager.aiohttp.ClientSession",
+        lambda *args, **kwargs: session,
+    )
+    _configure_webhook(isolated_config_manager)
+    instance = NotificationManager()
+
+    await instance.send_event_notification(_named_event("before-start"))
+    await instance.start()
+    await _wait_until(lambda: session.completed)
+    await asyncio.wait_for(instance.stop(), timeout=5)
+
+    assert session.completed == ["before-start"]
+
+
+@pytest.mark.asyncio
+async def test_restart_uses_a_fresh_queue_and_the_old_worker_is_gone(
+    monkeypatch, isolated_config_manager
+):
+    """A shut-down queue cannot be reopened, so start() after stop() replaces it."""
+    session = _GatedSession()
+    session.release.set()
+    instance = await _started_manager(monkeypatch, isolated_config_manager, session)
+    first_queue = instance._notification_queue
+    first_worker = instance._worker_task
+
+    await asyncio.wait_for(instance.stop(), timeout=5)
+    assert first_worker is not None
+    assert first_worker.done()
+
+    await instance.start()
+    assert instance._notification_queue is not first_queue
+
+    await instance.send_event_notification(_named_event("after-restart"))
+    await _wait_until(lambda: session.completed)
+    await asyncio.wait_for(instance.stop(), timeout=5)
+
+    assert session.completed == ["after-restart"]
+
+
+@pytest.mark.asyncio
+async def test_queue_shutdown_flag_tracks_start_stop_and_restart(
+    monkeypatch, isolated_config_manager
+):
+    """The flag is False while the queue is open, True once stop() shut it down,
+    and False again after a restart gave the manager a new queue."""
+    session = _GatedSession()
+    session.release.set()
+    instance = await _started_manager(monkeypatch, isolated_config_manager, session)
+    assert instance._queue_shutdown is False
+
+    await asyncio.wait_for(instance.stop(), timeout=5)
+    assert instance._queue_shutdown is True
+
+    await instance.start()
+    assert instance._queue_shutdown is False
+    await asyncio.wait_for(instance.stop(), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_worker_backs_off_one_second_after_a_failure_once_the_item_is_done(
+    monkeypatch, manager
+):
+    """A failed notification is marked done first, then the worker waits 1 s, once.
+    The worker keeps going and delivers the next event."""
+    sleeps: list[tuple[float | None, bool]] = []
+    real_sleep = asyncio.sleep
+
+    async def recording_sleep(delay, *args):
+        sleeps.append((delay, manager._in_flight))
+        await real_sleep(0)
+
+    monkeypatch.setattr("app.notifications.notification_manager.asyncio.sleep", recording_sleep)
+
+    processed: list[str] = []
+
+    async def flaky_process(event):
+        processed.append(event.container_name)
+        if len(processed) == 1:
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(manager, "_process_notification", flaky_process)
+
+    queue = manager._notification_queue
+    await queue.put(_named_event("first"))
+    await queue.put(_named_event("second"))
+    worker = asyncio.create_task(manager._notification_worker(queue))
+    queue.shutdown()
+    await asyncio.wait_for(worker, timeout=5)
+
+    assert processed == ["first", "second"]
+    # (delay, was an item still in flight when the worker backed off)
+    assert [entry for entry in sleeps if entry[0] == 1] == [(1, False)]
+    assert queue.empty()
+    # join() returns only if the failed item was marked done too
+    await asyncio.wait_for(queue.join(), timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_start_after_stop_without_a_worker_gets_a_working_queue(
+    monkeypatch, isolated_config_manager
+):
+    """stop() shuts the queue even when no worker was ever created; start() must replace it."""
+    session = _GatedSession()
+    session.release.set()
+    monkeypatch.setattr(
+        "app.notifications.notification_manager.aiohttp.ClientSession",
+        lambda *args, **kwargs: session,
+    )
+    _configure_webhook(isolated_config_manager)
+    instance = NotificationManager()
+    instance._running = True
+    assert instance._worker_task is None
+
+    await asyncio.wait_for(instance.stop(), timeout=5)
+    await instance.start()
+    await instance.send_event_notification(_named_event("after-restart"))
+    await _wait_until(lambda: session.completed)
+    await asyncio.wait_for(instance.stop(), timeout=5)
+
+    assert session.completed == ["after-restart"]
 
 
 @pytest.mark.asyncio

@@ -89,9 +89,9 @@ database — all state is JSON files under `/data`.
 
 3. **REST API** (`app/api/api.py`, routes in `app/api/routes/`): a FastAPI app exposing
    `/api/*` endpoints for containers, configuration, health checks, maintenance mode,
-   notifications, and Uptime Kuma integration, plus static file serving for the built
-   React app (with a catch-all route so React Router's client-side routes work on
-   refresh).
+   notifications, and Uptime Kuma integration, plus the built React app,
+   served with `FastAPI.frontend()` (browser navigations to client-side routes get
+   `index.html`, so React Router works on refresh).
 
 4. **Persistence** (`app/config/config_manager.py`): a `ConfigManager` singleton, guarded
    by a re-entrant lock, that owns `/data/config.json`, `/data/events.json`,
@@ -141,7 +141,10 @@ database — all state is JSON files under `/data`.
    has begun draining, and cancelling `stop()` can't skip a stop before it begins. The
    budget and its limits are described in
    [Installation: Shutdown](../user/installation.md#shutdown): worker threads started with
-   `asyncio.to_thread` are not stopped by cancellation, and `asyncio.run()` waits for them at exit.
+   `asyncio.to_thread` are not stopped by cancellation. `BoundedExecutorShutdownLoop` caps the
+   wait for them at `EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS`, and `_exit_bounded` gives any thread
+   still running `EXIT_THREAD_GRACE_SECONDS` more before it exits with `os._exit`, keeping the
+   exit code and flushing the logs first.
 
 ## Stable container identity
 

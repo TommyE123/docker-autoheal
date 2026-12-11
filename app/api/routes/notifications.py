@@ -8,6 +8,12 @@ from pydantic import ValidationError
 
 from app.api import state
 from app.api.errors import invalid_input_as_422
+from app.api.models import (
+    ActionResult,
+    NotificationsConfigInfo,
+    NotificationsConfigUpdate,
+    NotificationServiceChange,
+)
 from app.config.config_manager import NotificationsConfig, NotificationService, config_manager
 
 logger = logging.getLogger(__name__)
@@ -15,7 +21,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.get("/api/notifications/config")
+@router.get("/api/notifications/config", response_model=NotificationsConfigInfo)
 async def get_notifications_config():
     """Get current notification configuration"""
     config = config_manager.get_config()
@@ -26,7 +32,7 @@ async def get_notifications_config():
     }
 
 
-@router.put("/api/notifications/config")
+@router.put("/api/notifications/config", response_model=NotificationsConfigUpdate)
 async def update_notifications_config(notifications_config: dict):
     """Update notification configuration"""
     config = config_manager.get_config()
@@ -56,7 +62,7 @@ async def update_notifications_config(notifications_config: dict):
     }
 
 
-@router.post("/api/notifications/services")
+@router.post("/api/notifications/services", response_model=NotificationServiceChange)
 async def add_notification_service(service: dict):
     """Add a new notification service"""
     config = config_manager.get_config()
@@ -83,7 +89,7 @@ async def add_notification_service(service: dict):
     }
 
 
-@router.put("/api/notifications/services/{service_name}")
+@router.put("/api/notifications/services/{service_name}", response_model=NotificationServiceChange)
 async def update_notification_service(service_name: str, service: dict):
     """Update an existing notification service"""
     config = config_manager.get_config()
@@ -112,7 +118,7 @@ async def update_notification_service(service_name: str, service: dict):
     }
 
 
-@router.delete("/api/notifications/services/{service_name}")
+@router.delete("/api/notifications/services/{service_name}", response_model=ActionResult)
 async def delete_notification_service(service_name: str):
     """Delete a notification service"""
     config = config_manager.get_config()
@@ -135,6 +141,7 @@ async def delete_notification_service(service_name: str):
 
 @router.post(
     "/api/notifications/test",
+    response_model=ActionResult,
     responses={
         400: {"description": "Test notification was not delivered"},
         422: {"description": "Service values are invalid"},
@@ -172,6 +179,7 @@ async def test_unsaved_notification_service(service: Annotated[Any, Body()]):
 
 @router.post(
     "/api/notifications/test/{service_name}",
+    response_model=ActionResult,
     responses={
         400: {"description": "Service not found, disabled, or the test was not delivered"},
         500: {"description": "Unexpected error while sending the test notification"},

@@ -12,6 +12,14 @@ from app.api.errors import (
     escape_for_log,
     invalid_input_as_422,
 )
+from app.api.models import (
+    SuccessResult,
+    UptimeKumaEnableResult,
+    UptimeKumaMappingResult,
+    UptimeKumaMappings,
+    UptimeKumaMonitors,
+    UptimeKumaTestResult,
+)
 from app.config.config_manager import UptimeKumaConfig, UptimeKumaMapping, config_manager
 
 logger = logging.getLogger(__name__)
@@ -24,7 +32,12 @@ def _stripped(value: Any) -> Any:
     return value.strip() if isinstance(value, str) else value
 
 
-@router.post("/api/uptime-kuma/test-connection")
+# ``monitor_count`` is only returned on success, so unset fields are left out of the response.
+@router.post(
+    "/api/uptime-kuma/test-connection",
+    response_model=UptimeKumaTestResult,
+    response_model_exclude_unset=True,
+)
 async def test_uptime_kuma_connection(config_data: dict):
     """Test connection to Uptime-Kuma server"""
     # Imported here (rather than at module level) so that patching
@@ -33,21 +46,21 @@ async def test_uptime_kuma_connection(config_data: dict):
     from app.uptime_kuma.uptime_kuma_client import UptimeKumaClient
 
     try:
-        client = UptimeKumaClient(
+        async with UptimeKumaClient(
             _stripped(config_data.get("server_url")) or "",
             _stripped(config_data.get("api_token")) or "",  # password (API key or user password)
             _stripped(config_data.get("username", "")),  # username (optional, empty for API key)
-        )
-        success = await client.connect()
+        ) as client:
+            success = await client.connect()
 
-        if success:
-            # Fetch monitors to validate full access
-            monitors = await client.get_all_monitors() or []
-            return {
-                "success": True,
-                "message": "Connection successful",
-                "monitor_count": len(monitors),
-            }
+            if success:
+                # Fetch monitors to validate full access
+                monitors = await client.get_all_monitors() or []
+                return {
+                    "success": True,
+                    "message": "Connection successful",
+                    "monitor_count": len(monitors),
+                }
     except Exception as e:
         logger.error("Uptime-Kuma connection test failed: %s", e)
         return {"success": False, "message": f"Connection error: {e!s}"}
@@ -60,6 +73,7 @@ async def test_uptime_kuma_connection(config_data: dict):
 
 @router.post(
     "/api/uptime-kuma/enable",
+    response_model=UptimeKumaEnableResult,
     responses={
         400: {"description": "server_url and api_token are required"},
         502: {"description": "Uptime-Kuma monitors could not be fetched"},
@@ -97,17 +111,16 @@ async def enable_uptime_kuma_integration(docker_client: DockerClientDep, integra
     monitoring_engine = state.monitoring_engine
 
     # Fetch monitors
-    client = UptimeKumaClient(
+    async with UptimeKumaClient(
         server_url,
         api_token,  # password (API key or user password)
         username,  # username (optional, empty for API key)
-    )
-    fetched = await client.get_all_monitors()
-    if fetched is None:
+    ) as client:
+        monitors = await client.get_all_monitors()
+    if monitors is None:
         # A failed fetch is not an empty monitor list: continuing would enable the
         # integration and delete every existing auto-mapping.
         raise HTTPException(status_code=502, detail="Unable to fetch monitors from Uptime-Kuma")
-    monitors = fetched
 
     # Perform auto-mapping
     containers = await asyncio.to_thread(docker_client.list_containers, all_containers=False)
@@ -169,7 +182,7 @@ async def enable_uptime_kuma_integration(docker_client: DockerClientDep, integra
     }
 
 
-@router.get("/api/uptime-kuma/monitors")
+@router.get("/api/uptime-kuma/monitors", response_model=UptimeKumaMonitors)
 async def get_uptime_kuma_monitors():
     """Get all Uptime-Kuma monitors"""
     from app.uptime_kuma.uptime_kuma_client import UptimeKumaClient
@@ -179,16 +192,16 @@ async def get_uptime_kuma_monitors():
     if not config.uptime_kuma.enabled:
         raise HTTPException(status_code=400, detail="Uptime-Kuma integration not enabled")
 
-    client = UptimeKumaClient(
+    async with UptimeKumaClient(
         config.uptime_kuma.server_url,
         config.uptime_kuma.api_token,  # password (API key or user password)
         config.uptime_kuma.username,  # username (optional, empty for API key)
-    )
-    monitors = await client.get_all_monitors() or []
+    ) as client:
+        monitors = await client.get_all_monitors() or []
     return {"monitors": monitors}
 
 
-@router.get("/api/uptime-kuma/mappings")
+@router.get("/api/uptime-kuma/mappings", response_model=UptimeKumaMappings)
 async def get_uptime_kuma_mappings():
     """Get all container-to-monitor mappings"""
     config = config_manager.get_config()
@@ -197,6 +210,7 @@ async def get_uptime_kuma_mappings():
 
 @router.post(
     "/api/uptime-kuma/mappings",
+    response_model=UptimeKumaMappingResult,
     responses={
         400: {"description": "container_id and monitor_friendly_name are required"},
         404: {"description": "Container not found"},
@@ -250,7 +264,7 @@ async def create_uptime_kuma_mapping(docker_client: DockerClientDep, mapping: di
     return {"success": True, "mapping": new_mapping.model_dump()}
 
 
-@router.delete("/api/uptime-kuma/mappings/{container_id}")
+@router.delete("/api/uptime-kuma/mappings/{container_id}", response_model=SuccessResult)
 async def delete_uptime_kuma_mapping(container_id: str):
     """Delete a container-to-monitor mapping (container_id is actually stable_id)"""
     config = config_manager.get_config()
@@ -263,7 +277,7 @@ async def delete_uptime_kuma_mapping(container_id: str):
     return {"success": True}
 
 
-@router.post("/api/uptime-kuma/disable")
+@router.post("/api/uptime-kuma/disable", response_model=SuccessResult)
 async def disable_uptime_kuma_integration():
     """Disable Uptime-Kuma integration"""
     monitoring_engine = state.monitoring_engine

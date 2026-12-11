@@ -107,8 +107,151 @@ class TestStart:
 
         await monitor.start()
 
+        # The client is kept so the integration recovers once Uptime-Kuma is reachable
         assert monitor.client is fake_client
+        assert fake_client.close_calls == 1
         assert monitor._running is False
+        assert monitor._task is None
+
+    async def test_restart_still_works_after_failed_startup_connection(self, monkeypatch):
+        """A failed initial connect must not stop later DOWN monitors requesting a restart."""
+        _enable_uptime_kuma()
+        _add_mapping("web", "Web")
+        fake_client = FakeUptimeKumaClient(
+            connect_result=False, monitors=[{"friendly_name": "Web", "status": 0}]
+        )
+        monkeypatch.setattr(
+            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: fake_client
+        )
+        monitor = UptimeKumaMonitor()
+        await monitor.start()
+
+        assert await monitor.should_restart_from_uptime_kuma("web") is True
+
+    async def test_failed_start_does_not_close_a_newer_startups_client(self, monkeypatch):
+        """An overlapping stop()/start() must not have its client closed by an older failure."""
+        _enable_uptime_kuma()
+        client_a = FakeUptimeKumaClient(connect_result=False)
+        client_b = FakeUptimeKumaClient(connect_result=True)
+        monitor = UptimeKumaMonitor()
+
+        async def _connect_a():
+            # While A is connecting, another request stops and starts the monitor
+            await monitor.stop()
+            monitor.client = cast("UptimeKumaClient", client_b)
+            return False
+
+        client_a.connect = _connect_a
+        monkeypatch.setattr(
+            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: client_a
+        )
+
+        await monitor.start()
+
+        assert client_a.close_calls == 2  # closed by stop() and by its own failed start
+        assert client_b.close_calls == 0
+        assert monitor.client is client_b
+
+    async def test_start_releases_the_previous_clients_session(self, monkeypatch):
+        """A second start() must close the client it replaces instead of orphaning its session."""
+        _enable_uptime_kuma()
+        first = FakeUptimeKumaClient(connect_result=True)
+        second = FakeUptimeKumaClient(connect_result=True)
+        clients = iter([first, second])
+        monkeypatch.setattr(
+            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: next(clients)
+        )
+        monitor = UptimeKumaMonitor()
+
+        await monitor.start()
+        await monitor.start()
+
+        assert first.close_calls == 1
+        assert second.close_calls == 0
+        assert monitor.client is second
+        await monitor.stop()
+
+    async def test_start_superseded_while_releasing_previous_does_not_connect(self, monkeypatch):
+        """If another start() replaces this client during the previous close, don't connect."""
+        _enable_uptime_kuma()
+        previous = FakeUptimeKumaClient(connect_result=True)
+        first = FakeUptimeKumaClient(connect_result=True)
+        newer = FakeUptimeKumaClient(connect_result=True)
+        monitor = UptimeKumaMonitor()
+        monitor.client = cast("UptimeKumaClient", previous)
+        connects: list[str] = []
+
+        async def _connect_first():
+            connects.append("first")
+            return True
+
+        first.connect = _connect_first
+
+        async def _suspended_close():
+            # A second enable replaces the client while the first start is still closing
+            monitor.client = cast("UptimeKumaClient", newer)
+
+        previous.close = _suspended_close
+        monkeypatch.setattr(uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: first)
+
+        await monitor.start()
+
+        assert connects == []
+        assert monitor.client is newer
+        assert monitor._task is None
+
+    async def test_failed_connect_tolerates_error_closing_the_session(self, monkeypatch):
+        _enable_uptime_kuma()
+        fake_client = FakeUptimeKumaClient(connect_result=False)
+
+        async def _failing_close():
+            raise RuntimeError("close failed")
+
+        fake_client.close = _failing_close
+        monkeypatch.setattr(
+            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: fake_client
+        )
+        monitor = UptimeKumaMonitor()
+
+        await monitor.start()  # must not raise
+
+        assert monitor.client is fake_client
+        assert monitor._task is None
+
+    async def test_error_during_connect_releases_session_and_keeps_client(self, monkeypatch):
+        _enable_uptime_kuma()
+        fake_client = FakeUptimeKumaClient(connect_result=True)
+
+        async def _raise():
+            raise RuntimeError("boom")
+
+        fake_client.connect = _raise
+        monkeypatch.setattr(
+            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: fake_client
+        )
+        monitor = UptimeKumaMonitor()
+
+        await monitor.start()  # must not raise
+
+        assert monitor.client is fake_client
+        assert fake_client.close_calls == 1
+        assert monitor._task is None
+
+    async def test_error_after_connect_releases_session_and_keeps_client(self, monkeypatch):
+        _enable_uptime_kuma()
+        fake_client = FakeUptimeKumaClient(
+            connect_result=True, get_all_monitors_error=RuntimeError("boom")
+        )
+        monkeypatch.setattr(
+            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: fake_client
+        )
+        monitor = UptimeKumaMonitor()
+        monitor._refresh_monitor_cache = fake_client.get_all_monitors  # type: ignore[method-assign]
+
+        await monitor.start()  # must not raise
+
+        assert monitor.client is fake_client
+        assert fake_client.close_calls == 1
         assert monitor._task is None
 
     async def test_unexpected_error_is_caught_and_logged(self, monkeypatch):
@@ -149,6 +292,38 @@ class TestStop:
 
         assert monitor._running is False
         assert task.cancelled() or task.done()
+        assert fake_client.close_calls == 1
+        assert monitor.client is fake_client
+
+    async def test_restart_still_works_after_stop_without_start(self, monkeypatch):
+        """After stop(), with no start() (re-enabled via config alone), restarts must still work."""
+        _enable_uptime_kuma()
+        _add_mapping("web", "Web")
+        fake_client = FakeUptimeKumaClient(
+            connect_result=True, monitors=[{"friendly_name": "Web", "status": 0}]
+        )
+        monkeypatch.setattr(
+            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: fake_client
+        )
+        monitor = UptimeKumaMonitor()
+        await monitor.start()
+        await monitor.stop()
+
+        assert await monitor.should_restart_from_uptime_kuma("web") is True
+
+    async def test_stop_swallows_error_closing_the_client(self):
+        monitor = UptimeKumaMonitor()
+        fake_client = FakeUptimeKumaClient()
+
+        async def _failing_close():
+            raise RuntimeError("close failed")
+
+        fake_client.close = _failing_close
+        monitor.client = cast("UptimeKumaClient", fake_client)
+
+        await monitor.stop()  # must not raise
+
+        assert monitor.client is fake_client
 
     async def test_stop_logs_and_swallows_unexpected_task_error(self):
         monitor = UptimeKumaMonitor()

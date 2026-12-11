@@ -52,6 +52,7 @@ class TestUptimeKumaConnection:
 
         assert result["success"] is True
         assert result["monitor_count"] == 2
+        assert fake_client.close_calls == 1
 
     async def test_connection_test_strips_surrounding_whitespace(self, monkeypatch):
         captured = []
@@ -414,8 +415,9 @@ class TestUptimeKumaIntegration:
         config = config_manager.get_config()
         config.uptime_kuma.enabled = True
         config_manager.update_config(config)
-        fake_client = MagicMock()
-        fake_client.get_all_monitors = AsyncMock(side_effect=RuntimeError("server unavailable"))
+        fake_client = FakeUptimeKumaClient(
+            get_all_monitors_error=RuntimeError("server unavailable")
+        )
         monkeypatch.setattr(
             "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
             lambda *a, **k: fake_client,
@@ -423,6 +425,8 @@ class TestUptimeKumaIntegration:
 
         with pytest.raises(RuntimeError, match="server unavailable"):
             await get_uptime_kuma_monitors()
+
+        assert fake_client.close_calls == 1
 
     async def test_get_monitors_returns_empty_list_when_fetch_fails(self, monkeypatch):
         config = config_manager.get_config()
@@ -454,8 +458,9 @@ class TestUptimeKumaIntegration:
         assert result == {"monitors": monitors}
 
     async def test_enable_client_error_propagates(self, wired_api, monkeypatch):
-        fake_client = MagicMock()
-        fake_client.get_all_monitors = AsyncMock(side_effect=RuntimeError("server unavailable"))
+        fake_client = FakeUptimeKumaClient(
+            get_all_monitors_error=RuntimeError("server unavailable")
+        )
         monkeypatch.setattr(
             "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
             lambda *a, **k: fake_client,
@@ -465,6 +470,8 @@ class TestUptimeKumaIntegration:
             await enable_uptime_kuma_integration(
                 get_docker_client(), {"server_url": "http://kuma.example", "api_token": "token"}
             )
+
+        assert fake_client.close_calls == 1
 
     async def test_enable_restarts_initialized_monitor(self, wired_api, monkeypatch):
         _docker_client, engine = wired_api

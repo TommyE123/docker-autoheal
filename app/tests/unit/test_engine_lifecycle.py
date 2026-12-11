@@ -1231,6 +1231,27 @@ class TestEventListenerLoop:
         assert stream.close_calls == 1
         assert event_threads() == []
 
+    async def test_event_reader_thread_is_daemon(self, engine, docker_client, monkeypatch):
+        stream = BlockingStream()
+        docker_client.events = stream
+        real_thread = threading.Thread
+        reader_threads = []
+
+        def capture_thread(*args, **kwargs):
+            thread = real_thread(*args, **kwargs)
+            reader_threads.append(thread)
+            return thread
+
+        monkeypatch.setattr("app.monitor.auto_discovery.threading.Thread", capture_thread)
+        engine._running = True
+        task = asyncio.create_task(engine._event_listener_loop())
+        try:
+            await wait_until(lambda: reader_threads)
+            assert reader_threads[0].daemon is True
+        finally:
+            engine._running = False
+            await cancel_and_wait(task)
+
     async def test_close_raising_does_not_stop_the_shutdown(
         self, engine, docker_client, caplog, monkeypatch
     ):
@@ -1363,6 +1384,35 @@ class TestEventListenerLoop:
 
         assert "Docker event reader thread exited unexpectedly" in caplog.text
 
+    async def test_reader_thread_drain_published_events_before_shutdown(
+        self, engine, docker_client, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(threading, "excepthook", lambda args: None)
+        events = [start_event("a" * 64, "web"), start_event("b" * 64, "worker")]
+
+        def publish_then_die():
+            yield from events
+            raise SystemExit
+
+        docker_client.events = publish_then_die
+        processed = []
+
+        async def record_event(event):
+            # Hold the consumer until the reader has exited, so the second event is
+            # still queued when the shutdown lands
+            await wait_until(lambda: not event_threads())
+            await asyncio.sleep(0)
+            processed.append(event)
+
+        monkeypatch.setattr(engine._auto_discovery, "process_start_event", record_event)
+        engine._running = True
+
+        await asyncio.wait_for(engine._event_listener_loop(), timeout=10)
+
+        assert processed == events
+        assert "Docker event reader thread exited unexpectedly" in caplog.text
+        assert event_threads() == []
+
     async def test_cancelling_the_listener_ends_the_loop(self, engine, docker_client, monkeypatch):
         docker_client.events = BlockingStream([start_event("a" * 64, "web")])
 
@@ -1396,6 +1446,14 @@ class TestDockerEventReader:
 
         assert reader.stop.is_set()
 
+    def test_closing_on_a_closed_event_loop_stops_the_reader(self, docker_client):
+        reader, loop = self.make_reader(docker_client)
+        loop.call_soon_threadsafe.side_effect = RuntimeError("Event loop is closed")
+
+        reader._close()
+
+        assert reader.stop.is_set()
+
     def test_errors_after_stop_are_not_logged(self, docker_client, caplog):
         reader, _ = self.make_reader(docker_client)
 
@@ -1422,8 +1480,9 @@ class TestDockerEventReader:
         docker_client.events = stream
         reader.run()
 
-        published = [call.args[1] for call in loop.call_soon_threadsafe.call_args_list]
-        assert published == [first, None]
+        calls = loop.call_soon_threadsafe.call_args_list
+        assert [call.args[1] for call in calls[:-1]] == [first]
+        assert calls[-1].args == (reader._queue.shutdown,)
 
     def test_stop_seen_right_after_connecting_closes_nothing_and_exits(self, docker_client):
         reader, loop = self.make_reader(docker_client)
@@ -1437,7 +1496,7 @@ class TestDockerEventReader:
 
         reader.run()
 
-        loop.call_soon_threadsafe.assert_called_once_with(reader._queue.put_nowait, None)
+        loop.call_soon_threadsafe.assert_called_once_with(reader._queue.shutdown)
 
 
 DEV_LABEL = "autoheal.dev"
