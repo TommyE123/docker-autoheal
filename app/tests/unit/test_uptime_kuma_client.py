@@ -383,6 +383,18 @@ class TestParseMonitorsFromMetrics:
 
         assert [(m["friendly_name"], m["status"]) for m in monitors] == [("Web", 1)]
 
+    def test_metrics_listed_before_monitor_status_do_not_end_the_parse(self):
+        """Uptime-Kuma lists other monitor_* metrics ahead of monitor_status."""
+        client = UptimeKumaClient("http://kuma.example", "token")
+        text = (
+            'monitor_response_time{monitor_id="1",monitor_name="Web"} 120\n'
+            'monitor_status{monitor_id="1",monitor_name="Web"} 1\n'
+        )
+
+        assert client._parse_monitors_from_metrics(text) == [
+            {"id": 1, "friendly_name": "Web", "status": 1}
+        ]
+
     def test_non_finite_status_is_skipped(self):
         client = UptimeKumaClient("http://kuma.example", "token")
         text = (
