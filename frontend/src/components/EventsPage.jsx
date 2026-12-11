@@ -100,7 +100,7 @@ function EventsPage() {
         console.error("Failed to load containers:", error);
       }
     };
-    loadContainers();
+    void loadContainers();
   }, []);
 
   const handleClearFilters = () => {
@@ -122,7 +122,7 @@ function EventsPage() {
     // Handle visibility change to refresh immediately when tab becomes visible
     const handleVisibilityChange = () => {
       if (!document.hidden) {
-        fetchEvents();
+        void fetchEvents();
       }
     };
 

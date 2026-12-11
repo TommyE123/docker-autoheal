@@ -186,7 +186,7 @@ function NotificationsPage() {
     const updated = current.includes(eventType)
       ? current.filter((e) => e !== eventType)
       : [...current, eventType];
-    handleEventFiltersChange(updated);
+    void handleEventFiltersChange(updated);
   };
 
   const handleOpenModal = (service = null) => {
