@@ -13,7 +13,7 @@ mise upgrade --yes
 # install behind); prune is a no-op when nothing is superseded.
 mise prune --yes || echo "Warning: mise prune failed; superseded tool versions were kept"
 
-python -m pip install -r requirements-dev.txt
+python -m pip install --only-binary :all: -r requirements-dev.txt
 npm ci --prefer-offline --no-audit --prefix frontend
 npm install --no-package-lock --ignore-scripts --no-audit --prefix .devcontainer
 # `install` leaves packages already in the workspace's node_modules alone, so update them too.
