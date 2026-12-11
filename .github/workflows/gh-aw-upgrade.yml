@@ -55,7 +55,7 @@ jobs:
       - name: Install gh-aw CLI
         if: steps.existing.outputs.pr == ''
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/install-gh-aw.sh" https://raw.githubusercontent.com/github/gh-aw/main/install-gh-aw.sh
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/install-gh-aw.sh" https://raw.githubusercontent.com/github/gh-aw/main/install-gh-aw.sh
           bash "$RUNNER_TEMP/install-gh-aw.sh"
 
       # engine.version in issue-triage.md is not touched by `gh aw upgrade`, and

@@ -1,4 +1,9 @@
-import { useState, useEffect, useRef, useId } from "react";
+import { useState, useId } from "react";
+import {
+  useQuery,
+  useQueryClient,
+  keepPreviousData,
+} from "@tanstack/react-query";
 import {
   Card,
   Button,
@@ -8,7 +13,9 @@ import {
   Modal,
   Form,
 } from "react-bootstrap";
-import { getEvents, clearEvents, getContainers } from "../services/api";
+import { clearEvents } from "../services/api";
+import { eventsQuery, containersQuery } from "../queries";
+import { POLL_INTERVAL_MS } from "../queryClient";
 import { EVENT_TYPES } from "../constants/eventTypes";
 
 // Medium date and time in the viewer's own locale, e.g. "Jan 3, 2024, 8:15:00 AM"
@@ -24,43 +31,31 @@ const formatTimestamp = (timestamp) =>
 function EventsPage() {
   const id = useId();
   const confirmationTitleId = `${id}-confirm-clear-events-title`;
-  const [events, setEvents] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
   const [alert, setAlert] = useState(null);
-  const [eventsError, setEventsError] = useState(null);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [eventType, setEventType] = useState("");
   const [container, setContainer] = useState("");
   const [limit, setLimit] = useState(50);
-  const [containers, setContainers] = useState([]);
-
-  const latestRequestId = useRef(0);
 
   const filtersActive = eventType !== "" || container !== "";
 
-  const fetchEvents = async () => {
-    // Only the most recently issued request may update state, so a slow
-    // response for an earlier selection cannot overwrite newer results.
-    const requestId = ++latestRequestId.current;
-    try {
-      const response = await getEvents(limit, { eventType, container });
+  // Polled every few seconds. The query key holds the filters, so a changed
+  // selection fetches under a new key and a slow response for an earlier one
+  // can never replace newer results. The previous results stay on screen
+  // while the new selection loads.
+  const eventsResult = useQuery({
+    ...eventsQuery(limit, { eventType, container }),
+    refetchInterval: POLL_INTERVAL_MS,
+    placeholderData: keepPreviousData,
+  });
+  const events = eventsResult.data ?? [];
+  const loading = eventsResult.isPending;
+  const eventsError = eventsResult.isError
+    ? "Failed to load events. Please try again."
+    : null;
 
-      if (requestId === latestRequestId.current) {
-        setEvents(response.data);
-        setEventsError(null);
-      }
-    } catch (error) {
-      console.error("Failed to load events:", error);
-
-      if (requestId === latestRequestId.current) {
-        setEventsError("Failed to load events. Please try again.");
-      }
-    } finally {
-      if (requestId === latestRequestId.current) {
-        setLoading(false);
-      }
-    }
-  };
+  const { data: containers = [] } = useQuery(containersQuery(true));
 
   const handleClearEventsClick = () => {
     setShowConfirmModal(true);
@@ -75,7 +70,9 @@ function EventsPage() {
 
     try {
       await clearEvents();
-      setEvents([]);
+      // Drop any poll still in flight: it may carry the events just deleted.
+      await queryClient.cancelQueries({ queryKey: ["events"] });
+      queryClient.setQueriesData({ queryKey: ["events"] }, []);
       setAlert({
         type: "success",
         message: "All events cleared successfully!",
@@ -91,50 +88,10 @@ function EventsPage() {
     }
   };
 
-  useEffect(() => {
-    const loadContainers = async () => {
-      try {
-        const response = await getContainers(true);
-        setContainers(response.data);
-      } catch (error) {
-        console.error("Failed to load containers:", error);
-      }
-    };
-    loadContainers();
-  }, []);
-
   const handleClearFilters = () => {
     setEventType("");
     setContainer("");
   };
-
-  useEffect(() => {
-    // Invalidate any in-flight request for the previous selection right away,
-    // since the fetch below is deferred and may not have started yet.
-    latestRequestId.current += 1;
-
-    // Deferred so the initial load does not set state synchronously in the effect
-    const initialLoad = setTimeout(fetchEvents, 0);
-
-    // Auto-refresh every 5 seconds
-    const interval = setInterval(fetchEvents, 5000);
-
-    // Handle visibility change to refresh immediately when tab becomes visible
-    const handleVisibilityChange = () => {
-      if (!document.hidden) {
-        fetchEvents();
-      }
-    };
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-
-    return () => {
-      clearTimeout(initialLoad);
-      clearInterval(interval);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [eventType, container, limit]);
 
   const getEventVariant = (status) => {
     const variants = {
@@ -153,15 +110,6 @@ function EventsPage() {
     };
     return icons[eventType] || "bi-info-circle";
   };
-
-  if (loading) {
-    return (
-      <div className="text-center py-5">
-        <Spinner animation="border" variant="primary" />
-        <div className="mt-2">Loading events...</div>
-      </div>
-    );
-  }
 
   return (
     <Card>
@@ -210,7 +158,11 @@ function EventsPage() {
             <option value={50}>50</option>
             <option value={100}>100</option>
           </Form.Select>
-          <Button variant="primary" size="sm" onClick={fetchEvents}>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => eventsResult.refetch()}
+          >
             <i className="bi bi-arrow-clockwise me-1"></i>
             Refresh
           </Button>
@@ -237,6 +189,13 @@ function EventsPage() {
       </Card.Header>
 
       <Card.Body style={{ maxHeight: "600px", overflowY: "auto" }}>
+        {loading && (
+          <div className="text-center py-5">
+            <Spinner animation="border" variant="primary" />
+            <div className="mt-2">Loading events...</div>
+          </div>
+        )}
+
         {eventsError && (
           <Alert variant="danger" className="mb-3">
             {eventsError}
@@ -253,7 +212,7 @@ function EventsPage() {
             {alert.message}
           </Alert>
         )}
-        {events.length === 0 ? (
+        {loading ? null : events.length === 0 ? (
           eventsError ? null : (
             <div className="text-center py-4 text-muted">
               No events recorded yet

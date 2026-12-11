@@ -1,0 +1,32 @@
+import { queryOptions } from "@tanstack/react-query";
+import { getContainers, getEvents } from "./services/api";
+
+// Log a failed request and rethrow so the query reports the error. An aborted
+// request (the query was cancelled or its component unmounted) is not a failure.
+async function load(signal, message, fetcher) {
+  try {
+    const response = await fetcher();
+    return response.data;
+  } catch (error) {
+    if (!signal.aborted) console.error(message, error);
+    throw error;
+  }
+}
+
+export const eventsQuery = (limit, { eventType, container }) =>
+  queryOptions({
+    queryKey: ["events", { limit, eventType, container }],
+    queryFn: ({ signal }) =>
+      load(signal, "Failed to load events:", () =>
+        getEvents(limit, { eventType, container }, { signal }),
+      ),
+  });
+
+export const containersQuery = (includeStopped) =>
+  queryOptions({
+    queryKey: ["containers", { includeStopped }],
+    queryFn: ({ signal }) =>
+      load(signal, "Failed to load containers:", () =>
+        getContainers(includeStopped, { signal }),
+      ),
+  });

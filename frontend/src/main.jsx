@@ -1,8 +1,10 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { registerSW } from "virtual:pwa-register";
 import App from "./App.jsx";
+import { createQueryClient } from "./queryClient.js";
 import "bootstrap/dist/css/bootstrap.min.css";
 import "bootstrap-icons/font/bootstrap-icons.css";
 import "./styles/App.css";
@@ -19,7 +21,9 @@ if (import.meta.env.MODE === "demo") {
   root.render(
     <React.StrictMode>
       <BrowserRouter>
-        <App />
+        <QueryClientProvider client={createQueryClient()}>
+          <App />
+        </QueryClientProvider>
       </BrowserRouter>
     </React.StrictMode>,
   );

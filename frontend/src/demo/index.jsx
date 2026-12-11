@@ -4,7 +4,9 @@
 
 import React from "react";
 import { BrowserRouter } from "react-router";
+import { QueryClientProvider } from "@tanstack/react-query";
 import App from "../App.jsx";
+import { createQueryClient } from "../queryClient.js";
 import { createDemoState, createMockFetch } from "./mockApi.js";
 import DemoBanner from "./DemoBanner.jsx";
 
@@ -34,7 +36,9 @@ export function renderDemo(root, env = import.meta.env) {
     <React.StrictMode>
       <BrowserRouter basename={basename}>
         <DemoBanner version={env.VITE_DEMO_VERSION || "a development build"} />
-        <App />
+        <QueryClientProvider client={createQueryClient()}>
+          <App />
+        </QueryClientProvider>
       </BrowserRouter>
     </React.StrictMode>,
   );
