@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, within, act } from "@testing-library/react";
+import { screen, waitFor, within, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("../services/api", () => ({
@@ -18,6 +18,7 @@ import {
   getContainerDetails,
 } from "../services/api";
 import ContainersPage from "./ContainersPage";
+import { renderWithQueryClient } from "../test/renderWithQueryClient";
 
 const containers = [
   {
@@ -42,7 +43,7 @@ describe("ContainersPage", () => {
   it('shows a "no containers" message when none are returned', async () => {
     getContainers.mockResolvedValue({ data: [] });
 
-    render(<ContainersPage />);
+    renderWithQueryClient(<ContainersPage />);
 
     expect(await screen.findByText(/no containers found/i)).toBeInTheDocument();
   });
@@ -50,7 +51,7 @@ describe("ContainersPage", () => {
   it("lists fetched containers with their name and status", async () => {
     getContainers.mockResolvedValue({ data: containers });
 
-    render(<ContainersPage />);
+    renderWithQueryClient(<ContainersPage />);
 
     expect(await screen.findByText("web-app")).toBeInTheDocument();
     expect(screen.getByText("running")).toBeInTheDocument();
@@ -61,7 +62,7 @@ describe("ContainersPage", () => {
     getContainers.mockResolvedValue({ data: containers });
     restartContainer.mockResolvedValue({});
 
-    render(<ContainersPage />);
+    renderWithQueryClient(<ContainersPage />);
 
     await screen.findByText("web-app");
 
@@ -77,7 +78,7 @@ describe("ContainersPage", () => {
     it("shows a loading indicator until the first fetch resolves", async () => {
       getContainers.mockResolvedValue({ data: containers });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
 
       expect(screen.getByText(/loading containers/i)).toBeInTheDocument();
       expect(await screen.findByText("web-app")).toBeInTheDocument();
@@ -87,7 +88,7 @@ describe("ContainersPage", () => {
     it("shows an error alert when containers fail to load", async () => {
       getContainers.mockRejectedValue(new Error("boom"));
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
 
       expect(
         await screen.findByText(/failed to load containers/i),
@@ -98,13 +99,15 @@ describe("ContainersPage", () => {
       const user = userEvent.setup();
       getContainers.mockResolvedValue({ data: containers });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
       getContainers.mockClear();
 
       await user.click(screen.getByRole("button", { name: /refresh/i }));
 
-      await waitFor(() => expect(getContainers).toHaveBeenCalledWith(true));
+      await waitFor(() =>
+        expect(getContainers).toHaveBeenCalledWith(true, expect.anything()),
+      );
     });
 
     it("polls every 5 seconds and stops polling on unmount", async () => {
@@ -112,8 +115,7 @@ describe("ContainersPage", () => {
       try {
         getContainers.mockResolvedValue({ data: containers });
 
-        const { unmount } = render(<ContainersPage />);
-        // The initial load is deferred by a zero-delay timer
+        const { unmount } = renderWithQueryClient(<ContainersPage />);
         await act(async () => {
           await vi.advanceTimersByTimeAsync(0);
         });
@@ -132,25 +134,64 @@ describe("ContainersPage", () => {
       }
     });
 
+    // TanStack Query reads document.visibilityState and listens for
+    // visibilitychange bubbling up to window.
+    const setTabVisibility = (state) => {
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    };
+
     it("refetches when the tab becomes visible but not while hidden", async () => {
       getContainers.mockResolvedValue({ data: containers });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
       getContainers.mockClear();
 
-      const hidden = vi.spyOn(document, "hidden", "get");
-      try {
-        hidden.mockReturnValue(true);
-        document.dispatchEvent(new Event("visibilitychange"));
-        expect(getContainers).not.toHaveBeenCalled();
+      act(() => setTabVisibility("hidden"));
+      await act(async () => {});
+      expect(getContainers).not.toHaveBeenCalled();
 
-        hidden.mockReturnValue(false);
-        document.dispatchEvent(new Event("visibilitychange"));
-        await waitFor(() => expect(getContainers).toHaveBeenCalledTimes(1));
+      act(() => setTabVisibility("visible"));
+      await waitFor(() => expect(getContainers).toHaveBeenCalledTimes(1));
+    });
+
+    it("does not poll while the tab is hidden", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        getContainers.mockResolvedValue({ data: containers });
+        renderWithQueryClient(<ContainersPage />);
+        await screen.findByText("web-app");
+
+        act(() => setTabVisibility("hidden"));
+        getContainers.mockClear();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15000);
+        });
+        expect(getContainers).not.toHaveBeenCalled();
       } finally {
-        hidden.mockRestore();
+        vi.useRealTimers();
       }
+    });
+
+    it("shows a dismissible alert when loading fails, then recovers", async () => {
+      const user = userEvent.setup();
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      getContainers.mockRejectedValueOnce(new Error("boom"));
+      getContainers.mockResolvedValue({ data: containers });
+
+      renderWithQueryClient(<ContainersPage />);
+      expect(
+        await screen.findByText("Failed to load containers"),
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: /close alert/i }));
+      expect(
+        screen.queryByText("Failed to load containers"),
+      ).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: /refresh/i }));
+      expect(await screen.findByText("web-app")).toBeInTheDocument();
     });
   });
 
@@ -167,7 +208,7 @@ describe("ContainersPage", () => {
           data: [{ ...containers[0], status }],
         });
 
-        render(<ContainersPage />);
+        renderWithQueryClient(<ContainersPage />);
 
         expect(await screen.findByText(status)).toHaveClass(`bg-${variant}`);
       },
@@ -183,7 +224,7 @@ describe("ContainersPage", () => {
         data: [{ ...containers[0], health: { status } }],
       });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
 
       expect(await screen.findByText(status)).toHaveClass(`bg-${variant}`);
     });
@@ -191,7 +232,7 @@ describe("ContainersPage", () => {
     it("shows N/A when a container has no health information", async () => {
       getContainers.mockResolvedValue({ data: containers });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
 
       expect(await screen.findByText("N/A")).toBeInTheDocument();
     });
@@ -214,7 +255,7 @@ describe("ContainersPage", () => {
         ],
       });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
 
       expect(await screen.findByText(text)).toHaveAttribute("title", "mon");
     });
@@ -230,7 +271,7 @@ describe("ContainersPage", () => {
         ],
       });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
 
       const badge = await screen.findByText("Disabled");
       expect(badge).toHaveClass("bg-secondary");
@@ -240,7 +281,7 @@ describe("ContainersPage", () => {
     it("shows Not Mapped when there is no status and no monitor", async () => {
       getContainers.mockResolvedValue({ data: containers });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
 
       expect(await screen.findByText("Not Mapped")).toBeInTheDocument();
     });
@@ -256,7 +297,7 @@ describe("ContainersPage", () => {
         ],
       });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
 
       expect(await screen.findByText("Unknown")).toHaveAttribute(
         "title",
@@ -277,7 +318,7 @@ describe("ContainersPage", () => {
         ],
       });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
 
       await screen.findByText("quarantined-app");
       expect(screen.getAllByText("Quarantined")).toHaveLength(1);
@@ -290,7 +331,7 @@ describe("ContainersPage", () => {
     it("names the select-all and container selection checkboxes", async () => {
       getContainers.mockResolvedValue({ data: two });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
 
       expect(
@@ -308,7 +349,7 @@ describe("ContainersPage", () => {
       const user = userEvent.setup();
       getContainers.mockResolvedValue({ data: two });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
 
       const enable = screen.getByRole("button", { name: /enable auto-heal/i });
@@ -331,7 +372,7 @@ describe("ContainersPage", () => {
       const user = userEvent.setup();
       getContainers.mockResolvedValue({ data: two });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
 
       const [selectAll, ...rows] = screen.getAllByRole("checkbox");
@@ -348,8 +389,9 @@ describe("ContainersPage", () => {
       getContainers.mockResolvedValue({ data: two });
       updateContainerSelection.mockResolvedValue({});
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
+      getContainers.mockClear();
 
       await user.click(screen.getAllByRole("checkbox")[0]);
       await user.click(
@@ -362,6 +404,8 @@ describe("ContainersPage", () => {
           true,
         ),
       );
+      // The list is refetched after the change
+      await waitFor(() => expect(getContainers).toHaveBeenCalled());
       expect(
         await screen.findByText(/enabled auto-heal for 2 container/i),
       ).toBeInTheDocument();
@@ -373,7 +417,7 @@ describe("ContainersPage", () => {
       getContainers.mockResolvedValue({ data: two });
       updateContainerSelection.mockResolvedValue({});
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
 
       await user.click(screen.getAllByRole("checkbox")[1]);
@@ -402,7 +446,7 @@ describe("ContainersPage", () => {
         getContainers.mockResolvedValue({ data: two });
         updateContainerSelection.mockRejectedValue(new Error("nope"));
 
-        render(<ContainersPage />);
+        renderWithQueryClient(<ContainersPage />);
         await screen.findByText("web-app");
 
         await user.click(screen.getAllByRole("checkbox")[1]);
@@ -421,7 +465,7 @@ describe("ContainersPage", () => {
       const user = userEvent.setup();
       getContainers.mockResolvedValue({ data: containers });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
 
       await user.click(screen.getByRole("button", { name: "Restart web-app" }));
@@ -446,7 +490,7 @@ describe("ContainersPage", () => {
       getContainers.mockResolvedValue({ data: containers });
       restartContainer.mockResolvedValue({});
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
 
       await user.click(screen.getByRole("button", { name: "Restart web-app" }));
@@ -465,7 +509,7 @@ describe("ContainersPage", () => {
       getContainers.mockResolvedValue({ data: containers });
       restartContainer.mockRejectedValue(new Error("nope"));
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
 
       await user.click(screen.getByRole("button", { name: "Restart web-app" }));
@@ -479,7 +523,7 @@ describe("ContainersPage", () => {
     it("only offers Unquarantine for quarantined containers", async () => {
       getContainers.mockResolvedValue({ data: containers });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
 
       expect(
@@ -492,7 +536,7 @@ describe("ContainersPage", () => {
       getContainers.mockResolvedValue({ data: quarantined });
       unquarantineContainer.mockResolvedValue({});
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
 
       await user.click(
@@ -516,7 +560,7 @@ describe("ContainersPage", () => {
       getContainers.mockResolvedValue({ data: quarantined });
       unquarantineContainer.mockRejectedValue(new Error("nope"));
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
 
       await user.click(
@@ -533,7 +577,7 @@ describe("ContainersPage", () => {
       const user = userEvent.setup();
       getContainers.mockResolvedValue({ data: containers });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
 
       await user.click(screen.getByRole("button", { name: "Restart web-app" }));
@@ -563,7 +607,7 @@ describe("ContainersPage", () => {
       getContainers.mockResolvedValue({ data: containers });
       getContainerDetails.mockResolvedValue({ data: details });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await user.click(await screen.findByText("web-app"));
 
       await waitFor(() =>
@@ -590,7 +634,7 @@ describe("ContainersPage", () => {
         data: { ...details, health: null, monitored: false, quarantined: true },
       });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await user.click(await screen.findByText("web-app"));
 
       const dialog = await screen.findByRole("dialog");
@@ -610,7 +654,7 @@ describe("ContainersPage", () => {
       getContainers.mockResolvedValue({ data: containers });
       getContainerDetails.mockRejectedValue(new Error("nope"));
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await user.click(await screen.findByText("web-app"));
 
       expect(
@@ -624,7 +668,7 @@ describe("ContainersPage", () => {
       getContainers.mockResolvedValue({ data: containers });
       getContainerDetails.mockResolvedValue({ data: details });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await user.click(await screen.findByText("web-app"));
       const dialog = await screen.findByRole("dialog");
 
@@ -646,7 +690,7 @@ describe("ContainersPage", () => {
         data: { ...details, exit_code: exitCode },
       });
 
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await user.click(await screen.findByText("web-app"));
 
       const dialog = await screen.findByRole("dialog", {
@@ -662,7 +706,7 @@ describe("ContainersPage", () => {
     const restartWebApp = async (user) => {
       getContainers.mockResolvedValue({ data: containers });
       restartContainer.mockResolvedValue({});
-      render(<ContainersPage />);
+      renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
       await user.click(screen.getByRole("button", { name: "Restart web-app" }));
       await user.click(screen.getByRole("button", { name: /^confirm$/i }));

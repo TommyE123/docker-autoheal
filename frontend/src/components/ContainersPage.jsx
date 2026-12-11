@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback, useId } from "react";
+import { useState, useCallback, useId } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Card,
   Table,
@@ -9,8 +10,9 @@ import {
   Modal,
   Alert,
 } from "react-bootstrap";
+import { containersQuery } from "../queries";
+import { POLL_INTERVAL_MS } from "../queryClient";
 import {
-  getContainers,
   updateContainerSelection,
   restartContainer,
   unquarantineContainer,
@@ -21,8 +23,7 @@ function ContainersPage() {
   const id = useId();
   const containerDetailsTitleId = `${id}-container-details-title`;
   const confirmationTitleId = `${id}-confirmation-title`;
-  const [containers, setContainers] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
   const [selectedContainers, setSelectedContainers] = useState(new Set());
   const [showModal, setShowModal] = useState(false);
   const [modalContainer, setModalContainer] = useState(null);
@@ -39,39 +40,28 @@ function ContainersPage() {
     setTimeout(() => setAlert(null), 5000);
   }, []);
 
-  const fetchContainers = useCallback(async () => {
-    try {
-      const response = await getContainers(true); // Include stopped containers
-      setContainers(response.data);
-    } catch {
-      showAlert("danger", "Failed to load containers");
-    } finally {
-      setLoading(false);
-    }
-  }, [showAlert]);
+  // Polled every few seconds. Polling pauses while the tab is hidden and the
+  // query refetches when it becomes visible again. The query is shared with
+  // the Events page filter, so both use one cache entry.
+  const containersResult = useQuery({
+    ...containersQuery(true), // Include stopped containers
+    refetchInterval: POLL_INTERVAL_MS,
+  });
+  const containers = containersResult.data ?? [];
+  const loading = containersResult.isPending;
 
-  useEffect(() => {
-    // Deferred so the initial load does not set state synchronously in the effect
-    const initialLoad = setTimeout(fetchContainers, 0);
+  // A failed poll shows an alert until it is dismissed or a poll succeeds.
+  // Dismissal is remembered per failure, so the next failed poll shows it again.
+  const [dismissedErrorAt, setDismissedErrorAt] = useState(0);
+  const errorUpdatedAt = containersResult.errorUpdatedAt;
+  const loadError =
+    containersResult.isError && errorUpdatedAt !== dismissedErrorAt
+      ? { variant: "danger", message: "Failed to load containers" }
+      : null;
+  const shownAlert = alert ?? loadError;
 
-    // Auto-refresh every 5 seconds (matching EventsPage and Dashboard)
-    const interval = setInterval(fetchContainers, 5000);
-
-    // Handle visibility change to pause/resume polling
-    const handleVisibilityChange = () => {
-      if (!document.hidden) {
-        fetchContainers(); // Refresh immediately when tab becomes visible
-      }
-    };
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-
-    return () => {
-      clearTimeout(initialLoad);
-      clearInterval(interval);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, [fetchContainers]);
+  const fetchContainers = () =>
+    queryClient.invalidateQueries({ queryKey: ["containers"] });
 
   const showConfirm = (title, message, onConfirm) => {
     setConfirmModal({ show: true, title, message, onConfirm });
@@ -254,14 +244,17 @@ function ContainersPage() {
 
   return (
     <>
-      {alert && (
+      {shownAlert && (
         <Alert
-          variant={alert.variant}
+          variant={shownAlert.variant}
           dismissible
           className="alert-floating"
-          onClose={() => setAlert(null)}
+          onClose={() => {
+            setAlert(null);
+            setDismissedErrorAt(errorUpdatedAt);
+          }}
         >
-          {alert.message}
+          {shownAlert.message}
         </Alert>
       )}
 
