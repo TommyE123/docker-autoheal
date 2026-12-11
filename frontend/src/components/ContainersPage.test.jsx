@@ -36,7 +36,9 @@ const containers = [
 ];
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  // Reset implementations too, so a persistent mockRejectedValue or a queued
+  // "once" value from one test cannot reach the next
+  vi.resetAllMocks();
 });
 
 afterEach(() => {
@@ -229,17 +231,24 @@ describe("ContainersPage", () => {
       const user = userEvent.setup();
       vi.spyOn(console, "error").mockImplementation(() => {});
       updateContainerSelection.mockResolvedValue({});
-      getContainers.mockResolvedValueOnce({ data: containers });
+      // Driven by mode rather than call order, so an extra request cannot
+      // shift the sequence
+      let mode = "ok";
+      getContainers.mockImplementation(() => {
+        if (mode === "fail") return Promise.reject(new Error("boom"));
+        if (mode === "hang") return new Promise(() => {});
+        return Promise.resolve({ data: containers });
+      });
 
       renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
 
       // One failed refresh, then every later request stays pending so the
       // error state (and its timestamp) does not change again.
-      getContainers.mockRejectedValueOnce(new Error("boom"));
-      getContainers.mockReturnValue(new Promise(() => {}));
+      mode = "fail";
       await user.click(screen.getByRole("button", { name: /refresh/i }));
       await screen.findByText("Failed to load containers");
+      mode = "hang";
 
       await user.click(screen.getAllByRole("checkbox")[1]);
       await user.click(

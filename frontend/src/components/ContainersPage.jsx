@@ -246,6 +246,10 @@ function ContainersPage() {
     <>
       {shownAlert && (
         <Alert
+          // react-bootstrap's Alert hides itself when closed. A separate key
+          // per source gives the load failure a fresh Alert after an action
+          // alert was closed, instead of reusing the hidden one.
+          key={shownAlert === alert ? "action" : "load-error"}
           variant={shownAlert.variant}
           dismissible
           className="alert-floating"
