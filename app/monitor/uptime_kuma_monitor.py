@@ -61,7 +61,11 @@ class UptimeKumaMonitor:
                 config.uptime_kuma.api_token,  # password (API key or user password)
                 config.uptime_kuma.username,  # username (optional, empty for API key)
             )
+            previous = self.client
             self.client = client
+            if previous is not None and previous is not client:
+                # Overlapping enables can reach start() twice; don't orphan the earlier session.
+                await self._release_session(previous)
 
             # Test connection
             logger.info(

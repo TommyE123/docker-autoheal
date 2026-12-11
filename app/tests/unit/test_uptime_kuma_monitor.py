@@ -152,6 +152,25 @@ class TestStart:
         assert client_b.close_calls == 0
         assert monitor.client is client_b
 
+    async def test_start_releases_the_previous_clients_session(self, monkeypatch):
+        """A second start() must close the client it replaces instead of orphaning its session."""
+        _enable_uptime_kuma()
+        first = FakeUptimeKumaClient(connect_result=True)
+        second = FakeUptimeKumaClient(connect_result=True)
+        clients = iter([first, second])
+        monkeypatch.setattr(
+            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: next(clients)
+        )
+        monitor = UptimeKumaMonitor()
+
+        await monitor.start()
+        await monitor.start()
+
+        assert first.close_calls == 1
+        assert second.close_calls == 0
+        assert monitor.client is second
+        await monitor.stop()
+
     async def test_failed_connect_tolerates_error_closing_the_session(self, monkeypatch):
         _enable_uptime_kuma()
         fake_client = FakeUptimeKumaClient(connect_result=False)
