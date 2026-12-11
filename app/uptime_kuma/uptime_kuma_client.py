@@ -58,7 +58,11 @@ class UptimeKumaClient:
     def _get_session(self) -> aiohttp.ClientSession:
         """Return the shared session, creating it on first use so connections are pooled."""
         if self.session is None or self.session.closed:
-            self.session = aiohttp.ClientSession()
+            # No DNS cache: aiohttp runs a cached lookup in a task that close() cancels, which
+            # raises CancelledError in the waiting caller and ends the engine's monitor loop.
+            self.session = aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(use_dns_cache=False)
+            )
         return self.session
 
     async def _fetch_metrics(self) -> str | None:

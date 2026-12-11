@@ -4,14 +4,17 @@ Unit tests for ``UptimeKumaClient``.
 The client lazily creates one ``aiohttp.ClientSession`` and reuses it across
 requests, so the aiohttp layer is faked by monkeypatching
 ``aiohttp.ClientSession`` in the client module to return a canned fake session
-(mirroring the approach in ``test_notification_manager.py``). No real network
-or WebSocket access is used.
+(mirroring the approach in ``test_notification_manager.py``). The DNS-lookup
+test uses a real session with a faked resolver call. No real network or
+WebSocket access is used.
 
 Real Uptime-Kuma ``/metrics`` output emits ``monitor_id`` (and any custom
 tags) before ``monitor_name`` in the label set. ``TestParseMonitorsFromMetrics``
 covers that ordering (issue #26) alongside ``METRICS_TEXT``'s simpler,
 name-first layout.
 """
+
+import asyncio
 
 import pytest
 
@@ -477,6 +480,29 @@ class TestSessionLifecycle:
             await use_client()
 
         assert session.close_calls == 1
+
+    async def test_close_during_dns_lookup_does_not_cancel_the_caller(self, monkeypatch):
+        """A close() mid-lookup is a failed fetch, not a CancelledError that ends the caller.
+
+        Uses a real session: the engine's monitor loop treats CancelledError as shutdown.
+        """
+        lookup_started = asyncio.Event()
+        finish_lookup = asyncio.Event()
+
+        async def slow_getaddrinfo(*_args, **_kwargs):
+            lookup_started.set()
+            await finish_lookup.wait()
+            raise OSError("lookup failed")
+
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", slow_getaddrinfo)
+        client = UptimeKumaClient("http://kuma.example", "token")
+        fetch = asyncio.create_task(client.get_all_monitors())
+        await asyncio.wait_for(lookup_started.wait(), timeout=5)
+
+        await client.close()
+        finish_lookup.set()
+
+        assert await fetch is None
 
 
 @pytest.mark.asyncio
