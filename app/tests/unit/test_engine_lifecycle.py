@@ -1398,6 +1398,10 @@ class TestEventListenerLoop:
         processed = []
 
         async def record_event(event):
+            # Hold the consumer until the reader has exited, so the second event is
+            # still queued when the shutdown lands
+            await wait_until(lambda: not event_threads())
+            await asyncio.sleep(0)
             processed.append(event)
 
         monkeypatch.setattr(engine._auto_discovery, "process_start_event", record_event)
