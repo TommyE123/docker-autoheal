@@ -844,6 +844,26 @@ async def test_notification_worker_delivers_queued_events_then_exits_on_shutdown
 
 
 @pytest.mark.asyncio
+async def test_notification_worker_processes_the_queue_argument(monkeypatch, manager):
+    queue = asyncio.Queue()
+    queued_event = _make_event("restart")
+    manager_event = _make_event("quarantine")
+    await queue.put(queued_event)
+    await manager._notification_queue.put(manager_event)
+    queue.shutdown()
+    manager._notification_queue.shutdown()
+    process_notification = AsyncMock()
+    monkeypatch.setattr(manager, "_process_notification", process_notification)
+
+    await manager._notification_worker(queue)
+
+    process_notification.assert_awaited_once_with(queued_event)
+    assert queue.empty()
+    assert manager._notification_queue.qsize() == 1
+    manager._notification_queue.shutdown(immediate=True)
+
+
+@pytest.mark.asyncio
 async def test_start_stop_lifecycle_delivers_queued_notification(
     monkeypatch, isolated_config_manager
 ):
