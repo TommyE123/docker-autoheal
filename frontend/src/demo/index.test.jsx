@@ -46,9 +46,10 @@ describe("renderDemo", () => {
     const router = root.render.mock.calls[0][0].props.children;
     expect(router.type.name).toBe("BrowserRouter");
     expect(router.props.basename).toBe("/docker-autoheal");
-    const [banner, app] = router.props.children;
+    const [banner, queryProvider] = router.props.children;
     expect(banner.props).toMatchObject({ version: "v2.7.0" });
-    expect(app.type.name).toBe("App");
+    expect(queryProvider.type.name).toBe("QueryClientProvider");
+    expect(queryProvider.props.children.type.name).toBe("App");
   });
 
   it("falls back to the root path and a development label", () => {

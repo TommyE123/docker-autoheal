@@ -69,8 +69,11 @@ export const getSystemStatus = () => api.get("/status");
 export const getHealth = () => request("GET", "/health", { baseUrl: "" });
 
 // Containers
-export const getContainers = (includeStopped = false) =>
-  api.get("/containers", { params: { include_stopped: includeStopped } });
+export const getContainers = (includeStopped = false, { signal } = {}) =>
+  api.get("/containers", {
+    params: { include_stopped: includeStopped },
+    signal,
+  });
 
 export const getContainerDetails = (containerId) =>
   api.get(`/containers/${containerId}`);
@@ -112,11 +115,15 @@ export const deleteHealthCheck = (containerId) =>
   api.delete(`/healthchecks/${containerId}`);
 
 // Events
-export const getEvents = (limit = 50, { eventType, container } = {}) => {
+export const getEvents = (
+  limit = 50,
+  { eventType, container } = {},
+  { signal } = {},
+) => {
   const params = { limit };
   if (eventType) params.event_type = eventType;
   if (container) params.container = container;
-  return api.get("/events", { params });
+  return api.get("/events", { params, signal });
 };
 export const clearEvents = () => api.delete("/events");
 
