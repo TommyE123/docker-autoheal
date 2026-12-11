@@ -250,8 +250,10 @@ function ContainersPage() {
           dismissible
           className="alert-floating"
           onClose={() => {
-            setAlert(null);
-            setDismissedErrorAt(errorUpdatedAt);
+            // Dismiss only the alert on screen: a toast must not also
+            // dismiss a load failure that is still outstanding behind it.
+            if (alert) setAlert(null);
+            else setDismissedErrorAt(errorUpdatedAt);
           }}
         >
           {shownAlert.message}

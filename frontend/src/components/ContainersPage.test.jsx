@@ -39,6 +39,11 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+afterEach(() => {
+  // Restore spies such as document.visibilityState and console.error
+  vi.restoreAllMocks();
+});
+
 describe("ContainersPage", () => {
   it('shows a "no containers" message when none are returned', async () => {
     getContainers.mockResolvedValue({ data: [] });
@@ -192,6 +197,62 @@ describe("ContainersPage", () => {
 
       await user.click(screen.getByRole("button", { name: /refresh/i }));
       expect(await screen.findByText("web-app")).toBeInTheDocument();
+    });
+
+    it("shows a dismissed load-failure alert again after the next failed poll", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        getContainers.mockRejectedValue(new Error("boom"));
+
+        renderWithQueryClient(<ContainersPage />);
+        await screen.findByText("Failed to load containers");
+
+        await user.click(screen.getByRole("button", { name: /close alert/i }));
+        expect(
+          screen.queryByText("Failed to load containers"),
+        ).not.toBeInTheDocument();
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5000);
+        });
+        expect(
+          await screen.findByText("Failed to load containers"),
+        ).toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps an outstanding load-failure alert when a success alert is dismissed", async () => {
+      const user = userEvent.setup();
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      updateContainerSelection.mockResolvedValue({});
+      getContainers.mockResolvedValueOnce({ data: containers });
+
+      renderWithQueryClient(<ContainersPage />);
+      await screen.findByText("web-app");
+
+      // One failed refresh, then every later request stays pending so the
+      // error state (and its timestamp) does not change again.
+      getContainers.mockRejectedValueOnce(new Error("boom"));
+      getContainers.mockReturnValue(new Promise(() => {}));
+      await user.click(screen.getByRole("button", { name: /refresh/i }));
+      await screen.findByText("Failed to load containers");
+
+      await user.click(screen.getAllByRole("checkbox")[1]);
+      await user.click(
+        screen.getByRole("button", { name: /enable auto-heal/i }),
+      );
+      // The success alert takes the slot while the load failure waits behind it
+      await screen.findByText(/enabled auto-heal for 1 container/i);
+
+      await user.click(screen.getByRole("button", { name: /close alert/i }));
+
+      expect(
+        await screen.findByText("Failed to load containers"),
+      ).toBeInTheDocument();
     });
   });
 
