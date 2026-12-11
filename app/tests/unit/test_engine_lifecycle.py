@@ -1231,9 +1231,7 @@ class TestEventListenerLoop:
         assert stream.close_calls == 1
         assert event_threads() == []
 
-    async def test_event_reader_thread_is_daemon(
-        self, engine, docker_client, monkeypatch
-    ):
+    async def test_event_reader_thread_is_daemon(self, engine, docker_client, monkeypatch):
         stream = BlockingStream()
         docker_client.events = stream
         real_thread = threading.Thread
