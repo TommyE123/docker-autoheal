@@ -106,9 +106,10 @@ class UptimeKumaMonitor:
         self._running = False
 
         try:
-            if self._task:
-                await cancel_and_wait(self._task)
-                if not self._task.cancelled() and (error := self._task.exception()):
+            # Capture the task: an overlapping start() can replace self._task while we wait
+            if task := self._task:
+                await cancel_and_wait(task)
+                if not task.cancelled() and (error := task.exception()):
                     logger.warning("Error stopping Uptime-Kuma task: %s", error)
         finally:
             # Drop cached statuses so a stale DOWN can never drive a restart after stopping

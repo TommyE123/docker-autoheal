@@ -340,6 +340,31 @@ class TestStop:
 
         assert monitor._running is False
 
+    async def test_stop_inspects_the_task_it_awaited_not_a_replacement(self):
+        """An overlapping start() replacing ``_task`` mid-stop must not break stop()."""
+        monitor = UptimeKumaMonitor()
+        monitor._running = True
+
+        never = asyncio.Event()  # sleep() is patched in unit tests, so wait on an event
+
+        async def _old_loop():
+            try:
+                await never.wait()
+            finally:
+                # The overlapping start() installs a still-pending replacement
+                monitor._task = asyncio.create_task(never.wait())
+
+        monitor._task = asyncio.create_task(_old_loop())
+        await asyncio.sleep(0)
+
+        await monitor.stop()  # must not raise InvalidStateError
+
+        replacement = monitor._task
+        assert replacement is not None
+        assert not replacement.done()
+        replacement.cancel()
+        await asyncio.gather(replacement, return_exceptions=True)
+
 
 @pytest.mark.asyncio
 class TestRefreshMonitorCache:
