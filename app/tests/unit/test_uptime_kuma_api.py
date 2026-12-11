@@ -69,7 +69,7 @@ class TestUptimeKumaConnection:
 
         assert captured == [("http://kuma.example", "token", "user")]
 
-    async def test_failed_monitor_fetch_reports_zero_monitors(self, monkeypatch):
+    async def test_failed_monitor_fetch_reports_failure(self, monkeypatch):
         fake_client = FakeUptimeKumaClient(connect_result=True, get_all_monitors_fails=True)
         monkeypatch.setattr(
             "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
@@ -80,8 +80,27 @@ class TestUptimeKumaConnection:
             {"server_url": "http://kuma.example", "api_token": "token"}
         )
 
-        assert result["success"] is True
-        assert result["monitor_count"] == 0
+        assert result == {
+            "success": False,
+            "message": "Unable to fetch monitors from Uptime-Kuma",
+        }
+
+    async def test_empty_monitor_list_reports_success(self, monkeypatch):
+        fake_client = FakeUptimeKumaClient(connect_result=True, monitors=[])
+        monkeypatch.setattr(
+            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
+            lambda *a, **k: fake_client,
+        )
+
+        result = await api_test_uptime_kuma_connection(
+            {"server_url": "http://kuma.example", "api_token": "token"}
+        )
+
+        assert result == {
+            "success": True,
+            "message": "Connection successful",
+            "monitor_count": 0,
+        }
 
     async def test_failed_connection_reports_failure_without_raising(self, monkeypatch):
         fake_client = FakeUptimeKumaClient(connect_result=False)

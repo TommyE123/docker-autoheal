@@ -55,7 +55,12 @@ async def test_uptime_kuma_connection(config_data: dict):
 
             if success:
                 # Fetch monitors to validate full access
-                monitors = await client.get_all_monitors() or []
+                monitors = await client.get_all_monitors()
+                if monitors is None:
+                    return {
+                        "success": False,
+                        "message": "Unable to fetch monitors from Uptime-Kuma",
+                    }
                 return {
                     "success": True,
                     "message": "Connection successful",

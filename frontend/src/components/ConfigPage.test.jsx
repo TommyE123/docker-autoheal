@@ -273,6 +273,47 @@ describe("ConfigPage", () => {
       }
     });
 
+    it.each([
+      ["failure", (request) => request.reject(new Error("stale failure"))],
+      ["success", (request) => request.resolve({ data: { monitors: [] } })],
+    ])(
+      "ignores a %s from a monitor load that a newer one has replaced",
+      async (_outcome, settleOlderRequest) => {
+        const user = userEvent.setup();
+        getConfig.mockResolvedValue({ data: kumaEnabledConfig });
+        updateMonitorConfig.mockResolvedValue({});
+        mockKumaGets({ monitors, mappings, containers });
+        const workingGets = api.get.getMockImplementation();
+        const olderRequest = {};
+        const olderResponse = new Promise((resolve, reject) => {
+          Object.assign(olderRequest, { resolve, reject });
+        });
+        let monitorRequests = 0;
+        api.get.mockImplementation((url) =>
+          url === "/uptime-kuma/monitors" && ++monitorRequests === 1
+            ? olderResponse
+            : workingGets(url),
+        );
+
+        render(<ConfigPage />);
+        // Saving settings starts a second load while the first is still pending.
+        await user.click(
+          await screen.findByRole("button", {
+            name: /save monitor settings/i,
+          }),
+        );
+        const listTitle = "Available Uptime-Kuma Monitors";
+        expect(await screen.findByText(listTitle)).toBeInTheDocument();
+
+        await act(async () => settleOlderRequest(olderRequest));
+
+        expect(screen.getByText(listTitle)).toBeInTheDocument();
+        expect(
+          screen.queryByText("could not be fetched"),
+        ).not.toBeInTheDocument();
+      },
+    );
+
     it("renders the Uptime Kuma section when its endpoints return empty payloads", async () => {
       getConfig.mockResolvedValue({ data: kumaEnabledConfig });
       api.get.mockImplementation((url) => {
