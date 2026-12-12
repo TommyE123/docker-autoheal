@@ -107,6 +107,12 @@ class TestInit:
 
         assert client.auth_header == "Basic IEr2cmcgOiBw5DpzcyA="
 
+    def test_missing_username_is_sent_as_an_empty_username(self):
+        """A ``None`` username (an unset config field) must behave like the API-key form."""
+        client = UptimeKumaClient("http://kuma.example", "token", None)  # type: ignore[arg-type]
+
+        assert client.auth_header == UptimeKumaClient("http://kuma.example", "token").auth_header
+
     def test_server_url_trailing_slash_is_stripped(self):
         """Strip a trailing slash so metrics paths contain one separator."""
         client = UptimeKumaClient("http://kuma.example/", "token")

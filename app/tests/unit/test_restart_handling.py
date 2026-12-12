@@ -53,7 +53,7 @@ class TestRestartDecision:
         assert restarts[0].restart_count == 1
         assert restarts[0].container_name == "web (web)"
         assert restarts[0].container_id == info["full_id"]
-        assert "Container exited with code 1" in restarts[0].message
+        assert restarts[0].message == "Restart successful: Container exited with code 1"
 
     async def test_successful_restart_sends_notification(
         self, engine, docker_client, mock_notification_manager
@@ -98,7 +98,7 @@ class TestFailedRestart:
         restarts = events_of_type("restart")
         assert len(restarts) == 1
         assert restarts[0].status == "failure"
-        assert "Restart failed" in restarts[0].message
+        assert restarts[0].message == "Restart failed: unhealthy"
 
     async def test_failed_restart_still_counts_towards_the_threshold(self, engine, docker_client):
         """Existing behaviour: failures count, so a broken container is quarantined."""
