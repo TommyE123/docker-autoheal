@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
+import app.config.config_manager as config_manager_module
 from app.config.config_manager import (
     AutoHealEvent,
     ConfigManager,
@@ -25,7 +26,7 @@ def _redirect_manager_paths(monkeypatch, data_dir):
         "DATA_DIR": data_dir,
         "CONFIG_FILE": data_dir / "config.json",
         "EVENTS_FILE": data_dir / "events.json",
-        "RESTART_COUNTS_FILE": data_dir / "restart_counts.json",
+        "RESTART_STATE_FILE": data_dir / "restart_state.json",
         "QUARANTINE_FILE": data_dir / "quarantine.json",
         "MAINTENANCE_FILE": data_dir / "maintenance.json",
     }
@@ -116,7 +117,7 @@ def test_record_restart_prunes_history_older_than_the_window(isolated_config_man
     clock[0] += 100
     isolated_config_manager.record_restart("web", window_seconds=60)
 
-    history = isolated_config_manager.get_config().containers.restart_history["web"]
+    history = isolated_config_manager._restart_state.restart_history["web"]
     assert history == [clock[0]]
     assert isolated_config_manager.get_total_restart_count("web") == 2
 
@@ -149,7 +150,195 @@ def test_restart_history_persists_and_is_cleared_with_the_count(
 
     reloaded.clear_restart_history("web")
     assert reloaded.get_restart_count("web", window_seconds=60) == 0
-    assert "web" not in reloaded.get_config().containers.restart_history
+    assert "web" not in reloaded._restart_state.restart_history
+
+
+# Restart state as an older version stored it in config.json. The keys are in mixed
+# forms (#241) and must be moved exactly as they are.
+_LEGACY_COUNTS = {"web": 2, "compose:shop:db": 1, "a" * 64: 4}
+_LEGACY_HISTORY = {"web": [1_000.0, 2_000.0], "compose:shop:db": [3_000.0]}
+_FOREVER = 10**12  # a window wide enough to count the old timestamps above
+
+
+def _write_legacy_config(data_dir):
+    (data_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "monitor": {"interval_seconds": 42},
+                "containers": {
+                    "selected": ["web"],
+                    "restart_counts": _LEGACY_COUNTS,
+                    "restart_history": _LEGACY_HISTORY,
+                },
+                "custom_health_checks": {"web": _LEGACY_CHECK},
+            }
+        )
+    )
+
+
+def _saved(path):
+    return json.loads(path.read_text())
+
+
+def test_restart_state_in_config_json_moves_to_restart_state_json(
+    isolated_config_manager, monkeypatch, caplog
+):
+    data_dir = isolated_config_manager.DATA_DIR
+    _write_legacy_config(data_dir)
+
+    upgraded = _reloaded(monkeypatch, isolated_config_manager)
+
+    assert _saved(data_dir / "restart_state.json") == {
+        "restart_counts": _LEGACY_COUNTS,
+        "restart_history": _LEGACY_HISTORY,
+    }
+    config_json = _saved(data_dir / "config.json")
+    assert config_json["containers"] == {"selected": ["web"]}
+    assert config_json["monitor"] == {"interval_seconds": 42}
+    assert config_json["custom_health_checks"] == {"web": _LEGACY_CHECK}
+    assert upgraded.get_total_restart_count("a" * 64) == 4
+    assert upgraded.get_restart_count("web", window_seconds=_FOREVER) == 2
+    assert upgraded.get_config().containers.selected == ["web"]
+    assert "Moved restart counts and history from config.json" in caplog.text
+
+
+def test_restart_state_move_finishes_after_a_crash_between_the_two_writes(
+    isolated_config_manager, monkeypatch
+):
+    """restart_state.json was written but config.json still has the keys: the next
+    start keeps the rolling window and only removes the copy from config.json. Running
+    it again changes nothing."""
+    data_dir = isolated_config_manager.DATA_DIR
+    _write_legacy_config(data_dir)
+    expected = {"restart_counts": _LEGACY_COUNTS, "restart_history": _LEGACY_HISTORY}
+    (data_dir / "restart_state.json").write_text(json.dumps(expected))
+
+    for _ in range(2):
+        manager = _reloaded(monkeypatch, isolated_config_manager)
+
+        assert _saved(data_dir / "restart_state.json") == expected
+        assert _saved(data_dir / "config.json")["containers"] == {"selected": ["web"]}
+        assert manager.get_restart_count("web", window_seconds=_FOREVER) == 2
+        assert manager.get_total_restart_count("compose:shop:db") == 1
+
+
+def test_restart_state_json_wins_over_a_copy_left_in_config_json(
+    isolated_config_manager, monkeypatch, caplog
+):
+    data_dir = isolated_config_manager.DATA_DIR
+    _write_legacy_config(data_dir)
+    current = {"restart_counts": {"web": 9}, "restart_history": {"web": [5_000.0]}}
+    (data_dir / "restart_state.json").write_text(json.dumps(current))
+
+    with caplog.at_level("INFO"):
+        manager = _reloaded(monkeypatch, isolated_config_manager)
+
+    assert manager.get_total_restart_count("web") == 9
+    assert manager.get_total_restart_count("compose:shop:db") == 0
+    assert "Ignoring the restart state in config.json" in caplog.text
+    assert _saved(data_dir / "restart_state.json") == current
+    assert "restart_counts" not in _saved(data_dir / "config.json")["containers"]
+
+
+def _fail_writes_to(filename):
+    """Make ``_atomic_write_json`` fail for one file name and work for the others."""
+    real_write = config_manager_module._atomic_write_json
+
+    def write(path, data, **kwargs):
+        if path.name == filename:
+            raise OSError("disk full")
+        real_write(path, data, **kwargs)
+
+    return patch.object(config_manager_module, "_atomic_write_json", side_effect=write)
+
+
+def test_failed_restart_state_write_during_the_move_keeps_config_json_as_it_was(
+    isolated_config_manager, monkeypatch, caplog
+):
+    data_dir = isolated_config_manager.DATA_DIR
+    _write_legacy_config(data_dir)
+    config_before = (data_dir / "config.json").read_bytes()
+
+    with _fail_writes_to("restart_state.json"):
+        manager = _reloaded(monkeypatch, isolated_config_manager)
+
+    assert (data_dir / "config.json").read_bytes() == config_before
+    assert _saved(data_dir / "restart_state.json") == {"restart_counts": {}, "restart_history": {}}
+    assert manager.get_total_restart_count("web") == 2
+    assert manager.get_restart_count("web", window_seconds=_FOREVER) == 2
+    assert "keeping restart state in config.json for now: disk full" in caplog.text
+
+    # The next start completes the move
+    _reloaded(monkeypatch, isolated_config_manager)
+    assert _saved(data_dir / "restart_state.json")["restart_counts"] == _LEGACY_COUNTS
+    assert "restart_counts" not in _saved(data_dir / "config.json")["containers"]
+
+
+def test_failed_config_json_write_during_the_move_still_loads_the_state(
+    isolated_config_manager, monkeypatch, caplog
+):
+    data_dir = isolated_config_manager.DATA_DIR
+    _write_legacy_config(data_dir)
+
+    with _fail_writes_to("config.json"):
+        manager = _reloaded(monkeypatch, isolated_config_manager)
+
+    assert _saved(data_dir / "config.json")["containers"]["restart_counts"] == _LEGACY_COUNTS
+    assert _saved(data_dir / "restart_state.json")["restart_counts"] == _LEGACY_COUNTS
+    assert manager.get_total_restart_count("web") == 2
+    assert "Could not remove the old restart state from" in caplog.text
+    assert "Moved restart counts" not in caplog.text
+
+
+def test_unreadable_restart_state_in_config_json_is_dropped_without_resetting_containers(
+    isolated_config_manager, monkeypatch, caplog
+):
+    data_dir = isolated_config_manager.DATA_DIR
+    (data_dir / "config.json").write_text(
+        json.dumps({"containers": {"selected": ["web"], "restart_counts": {"web": "many"}}})
+    )
+
+    manager = _reloaded(monkeypatch, isolated_config_manager)
+
+    assert manager.get_config().containers.selected == ["web"]
+    assert manager.get_total_restart_count("web") == 0
+    assert "Discarding unreadable restart state in config.json" in caplog.text
+    assert "many" not in caplog.text
+    assert _saved(data_dir / "config.json")["containers"] == {"selected": ["web"]}
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "not json",
+        json.dumps(["web"]),
+        json.dumps({"restart_counts": {"web": "many"}}),
+        b"\xff\xfe".decode("latin-1"),
+    ],
+    ids=["invalid-json", "not-an-object", "wrong-types", "undecodable"],
+)
+def test_corrupt_restart_state_file_starts_empty_without_stopping_startup(
+    isolated_config_manager, monkeypatch, caplog, content
+):
+    isolated_config_manager.record_restart("db")
+    isolated_config_manager.RESTART_STATE_FILE.write_text(content, encoding="latin-1")
+
+    manager = _reloaded(monkeypatch, isolated_config_manager)
+
+    assert manager.get_total_restart_count("web") == 0
+    assert manager.get_total_restart_count("db") == 0
+    assert "Could not load restart state from" in caplog.text
+    manager.record_restart("web")
+    assert _saved(manager.RESTART_STATE_FILE)["restart_counts"] == {"web": 1}
+
+
+def test_missing_restart_state_file_starts_empty_with_a_warning(isolated_config_manager, caplog):
+    assert not isolated_config_manager.RESTART_STATE_FILE.exists()
+
+    state = isolated_config_manager._read_restart_state_file()
+
+    assert state.is_empty()
+    assert "not found, starting with no restart history" in caplog.text
 
 
 def test_fresh_manager_reports_empty_state_for_every_tracked_area(
@@ -307,7 +496,8 @@ def test_export_and_import_round_trip_reproduces_full_config_state(
     Quarantine, maintenance mode and the event log are intentionally left
     unasserted here: export_config() does not include them (they live in
     their own files), so asserting their survival would invent behavior the
-    implementation doesn't have."""
+    implementation doesn't have. Restart state is not exported either, so the
+    importing host keeps its own (here, none)."""
     config = isolated_config_manager.get_config()
     config.monitor.interval_seconds = 45
     config.containers.selected = ["web"]
@@ -369,7 +559,9 @@ def test_export_and_import_round_trip_reproduces_full_config_state(
         "web": http_check,
         "db": tcp_check,
     }
-    assert imported.get_total_restart_count("web") == 2
+    assert "restart_counts" not in json.loads(exported)["containers"]
+    assert "restart_history" not in json.loads(exported)["containers"]
+    assert imported.get_total_restart_count("web") == 0
 
 
 def test_import_config_with_invalid_custom_health_check_leaves_state_unchanged(
@@ -435,8 +627,13 @@ def _mutate_interval(manager, interval):
             "Failed to save maintenance mode to disk",
             "maintenance mode",
         ),
+        (
+            lambda m: m.record_restart("db"),
+            "Failed to save restart state to disk",
+            "restart state",
+        ),
     ],
-    ids=["config", "events", "quarantine", "maintenance"],
+    ids=["config", "events", "quarantine", "maintenance", "restart_state"],
 )
 def test_write_failure_is_logged_and_raised(
     isolated_config_manager, caplog, save, log_text, message
@@ -500,14 +697,27 @@ def test_restart_recorded_while_a_failed_mutate_was_open_is_kept(isolated_config
 def test_failed_record_restart_keeps_the_restart_in_memory(isolated_config_manager):
     """The restart already happened, so the quarantine threshold must still count it."""
     isolated_config_manager.record_restart("web")
-    saved_before = isolated_config_manager.CONFIG_FILE.read_bytes()
+    saved_before = isolated_config_manager.RESTART_STATE_FILE.read_bytes()
 
     with _failing_writes(), pytest.raises(PersistenceError):
         isolated_config_manager.record_restart("web", window_seconds=600)
 
     assert isolated_config_manager.get_total_restart_count("web") == 2
     assert isolated_config_manager.get_restart_count("web", window_seconds=600) == 2
-    assert isolated_config_manager.CONFIG_FILE.read_bytes() == saved_before
+    assert isolated_config_manager.RESTART_STATE_FILE.read_bytes() == saved_before
+
+
+def test_failed_clear_restart_history_keeps_the_clear_in_memory(isolated_config_manager):
+    """The clear is not rolled back; the file keeps the old entries until a later save."""
+    isolated_config_manager.record_restart("web")
+    saved_before = isolated_config_manager.RESTART_STATE_FILE.read_bytes()
+
+    with _failing_writes(), pytest.raises(PersistenceError, match="restart state"):
+        isolated_config_manager.clear_restart_history("web")
+
+    assert isolated_config_manager.get_total_restart_count("web") == 0
+    assert isolated_config_manager.get_restart_count("web", window_seconds=600) == 0
+    assert isolated_config_manager.RESTART_STATE_FILE.read_bytes() == saved_before
 
 
 def test_failed_add_event_keeps_the_event_in_memory(isolated_config_manager):
@@ -700,7 +910,7 @@ def test_record_restart_prune_keeps_only_restarts_strictly_inside_the_window(
     clock[0] += 60
     isolated_config_manager.record_restart("web", window_seconds=60)
 
-    history = isolated_config_manager.get_config().containers.restart_history["web"]
+    history = isolated_config_manager._restart_state.restart_history["web"]
     assert history == [clock[0]]
 
 
@@ -716,10 +926,10 @@ def test_record_restart_prune_keeps_only_restarts_strictly_inside_the_window(
 def test_clear_restart_history_saves_only_when_something_was_removed(
     isolated_config_manager, counts, history, saves
 ):
-    isolated_config_manager._config.containers.restart_counts.update(counts)
-    isolated_config_manager._config.containers.restart_history.update(history)
+    isolated_config_manager._restart_state.restart_counts.update(counts)
+    isolated_config_manager._restart_state.restart_history.update(history)
 
-    with patch.object(isolated_config_manager, "_save_config") as save:
+    with patch.object(isolated_config_manager, "_save_restart_state") as save:
         isolated_config_manager.clear_restart_history("web")
 
     assert save.called is saves
@@ -727,40 +937,26 @@ def test_clear_restart_history_saves_only_when_something_was_removed(
     assert isolated_config_manager.get_restart_count("web", window_seconds=60) == 0
 
 
-def test_update_config_keeps_restarts_recorded_after_get_config(
-    isolated_config_manager, monkeypatch
-):
-    """A config copy taken before a restart was recorded must not undo the restart
-    when it is written back, in memory or on disk (#436)."""
+def test_update_config_does_not_touch_restart_state(isolated_config_manager, monkeypatch):
+    """Restart state lives in restart_state.json, so writing a config copy taken
+    before a restart was recorded or cleared cannot undo that change (#436)."""
     stale = isolated_config_manager.get_config()
     isolated_config_manager.record_restart("web")
     isolated_config_manager.record_restart("web")
-    live = isolated_config_manager.get_config().containers
+    isolated_config_manager.record_restart("db")
+    isolated_config_manager.clear_restart_history("db")
     stale.monitor.interval_seconds = 45
 
     isolated_config_manager.update_config(stale)
 
     for manager in (isolated_config_manager, _reloaded(monkeypatch, isolated_config_manager)):
-        config = manager.get_config()
-        assert config.monitor.interval_seconds == 45
-        assert config.containers.restart_counts == {"web": 2}
-        assert config.containers.restart_history == live.restart_history
-        assert len(config.containers.restart_history["web"]) == 2
-
-
-def test_update_config_does_not_restore_a_cleared_restart_history(
-    isolated_config_manager, monkeypatch
-):
-    isolated_config_manager.record_restart("web")
-    stale = isolated_config_manager.get_config()
-    isolated_config_manager.clear_restart_history("web")
-
-    isolated_config_manager.update_config(stale)
-
-    for manager in (isolated_config_manager, _reloaded(monkeypatch, isolated_config_manager)):
-        containers = manager.get_config().containers
-        assert containers.restart_counts == {}
-        assert containers.restart_history == {}
+        assert manager.get_config().monitor.interval_seconds == 45
+        assert manager.get_total_restart_count("web") == 2
+        assert manager.get_restart_count("web", window_seconds=60) == 2
+        assert manager.get_total_restart_count("db") == 0
+    saved = json.loads(isolated_config_manager.CONFIG_FILE.read_text())
+    assert "restart_counts" not in saved["containers"]
+    assert "restart_history" not in saved["containers"]
 
 
 def test_update_config_does_not_alias_the_callers_config(isolated_config_manager):
@@ -772,17 +968,34 @@ def test_update_config_does_not_alias_the_callers_config(isolated_config_manager
     assert isolated_config_manager.get_config().monitor.interval_seconds != 99
 
 
-def test_import_config_replaces_restart_state(isolated_config_manager):
+def test_import_config_ignores_restart_keys_and_keeps_live_restart_state(
+    isolated_config_manager, monkeypatch
+):
+    """An older export still carries restart state; importing it must not replace the
+    live state of the host it is imported on (#241)."""
     isolated_config_manager.record_restart("web")
     payload = isolated_config_manager.get_config().model_dump()
+    payload["monitor"]["interval_seconds"] = 33
     payload["containers"]["restart_counts"] = {"db": 3}
     payload["containers"]["restart_history"] = {"db": [1.0]}
+    state_before = isolated_config_manager.RESTART_STATE_FILE.read_bytes()
 
     isolated_config_manager.import_config(json.dumps(payload))
 
-    containers = isolated_config_manager.get_config().containers
-    assert containers.restart_counts == {"db": 3}
-    assert containers.restart_history == {"db": [1.0]}
+    assert isolated_config_manager.RESTART_STATE_FILE.read_bytes() == state_before
+    for manager in (isolated_config_manager, _reloaded(monkeypatch, isolated_config_manager)):
+        assert manager.get_config().monitor.interval_seconds == 33
+        assert manager.get_total_restart_count("web") == 1
+        assert manager.get_total_restart_count("db") == 0
+
+
+def test_export_config_has_no_restart_state(isolated_config_manager):
+    isolated_config_manager.record_restart("web")
+
+    exported = json.loads(isolated_config_manager.export_config())
+
+    assert "restart_counts" not in exported["containers"]
+    assert "restart_history" not in exported["containers"]
 
 
 def test_mutate_applies_and_saves_the_change(isolated_config_manager, monkeypatch):
@@ -856,22 +1069,9 @@ def test_mutate_keeps_restart_state_recorded_before_and_during_the_block(
         config.monitor.interval_seconds = 12
 
     for manager in (isolated_config_manager, _reloaded(monkeypatch, isolated_config_manager)):
-        containers = manager.get_config().containers
-        assert containers.restart_counts == {"web": 1, "db": 1}
-        assert set(containers.restart_history) == {"web", "db"}
-
-
-def test_mutate_ignores_restart_state_edited_in_the_block(isolated_config_manager):
-    isolated_config_manager.record_restart("web")
-    live = isolated_config_manager.get_config().containers
-
-    with isolated_config_manager.mutate() as config:
-        config.containers.restart_counts = {"fake": 9}
-        config.containers.restart_history = {"fake": [1.0]}
-
-    containers = isolated_config_manager.get_config().containers
-    assert containers.restart_counts == live.restart_counts == {"web": 1}
-    assert containers.restart_history == live.restart_history
+        assert manager.get_config().monitor.interval_seconds == 12
+        assert manager.get_total_restart_count("web") == 1
+        assert manager.get_total_restart_count("db") == 1
 
 
 def _reloaded(monkeypatch, manager):

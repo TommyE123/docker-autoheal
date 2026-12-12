@@ -66,6 +66,11 @@ PERSISTENCE_CASES = {
         lambda m: m.enable_maintenance_mode(),
         lambda m: m.disable_maintenance_mode(),
     ),
+    "restart_state": (
+        "RESTART_STATE_FILE",
+        lambda m: m.record_restart("container-1"),
+        lambda m: m.record_restart("container-2"),
+    ),
 }
 
 

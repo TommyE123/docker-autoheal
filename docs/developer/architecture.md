@@ -95,11 +95,22 @@ database — all state is JSON files under `/data`.
 
 4. **Persistence** (`app/config/config_manager.py`): a `ConfigManager` singleton, guarded
    by a re-entrant lock, that owns `/data/config.json`, `/data/events.json`,
-   `/data/quarantine.json`, and `/data/maintenance.json`. There is no database — every
-   write goes straight to disk as JSON. A read-modify-write of the configuration that spans an `await`
-   must go through `config_manager.mutate()`, whose block must not `await` (the lock cannot keep
-   out other coroutines on the event loop thread); awaited work comes first. `update_config()`
-   always keeps the live `containers.restart_counts` and `containers.restart_history`.
+   `/data/quarantine.json`, `/data/maintenance.json`, and `/data/restart_state.json`. There is
+   no database — every write goes straight to disk as JSON. A read-modify-write of the
+   configuration that spans an `await` must go through `config_manager.mutate()`, whose block
+   must not `await` (the lock cannot keep out other coroutines on the event loop thread);
+   awaited work comes first.
+
+   Restart counts and history are runtime state in `restart_state.json`, separate from the
+   user's settings in `config.json`, so recording a restart never rewrites `config.json`, and
+   `update_config()`, `mutate()`, export and import never see them. Older versions kept them
+   under `containers` in `config.json`; on load, `ConfigManager` takes them from the raw JSON
+   before validation, writes `restart_state.json` first and only then rewrites `config.json`
+   without them, so a crash in between keeps the rolling window and the next start finishes
+   the move. If the `restart_state.json` write fails, the move is retried on the next start
+unless `config.json` is saved first, which drops the keys. A non-empty `restart_state.json`
+wins over a copy still in `config.json`. A
+   missing or unreadable `restart_state.json` starts empty with a warning.
 
    A write that fails (full disk, read-only or wrongly permissioned `/data`) is logged and
    raised as `PersistenceError`, and the file keeps its previous contents. Maintenance
@@ -127,9 +138,10 @@ database — all state is JSON files under `/data`.
    is monitored unless the name or label filters reject it. If the selection is saved but the
    event cannot be written, the event stays in memory and the notification is still sent.
 
-   The manual unquarantine route is not best-effort: if clearing the restart history fails
-   after the release was saved, it returns a 500, the container stays released, and
-   `config.json` keeps its old restart counts until the next save.
+   The manual unquarantine route clears the restart history best-effort, like the engine: if
+   that save fails after the release was saved, it logs the failure and still records the
+   event and sends the notification. The history stays cleared in memory, and
+   `restart_state.json` keeps the old entries until the next save.
 
 5. **Shutdown** (`app/main.py`): on `SIGTERM`, uvicorn's signal handler runs first. It waits up
    to `UVICORN_GRACEFUL_SHUTDOWN_SECONDS` for in-flight requests, cancels the rest, and only then
@@ -154,8 +166,8 @@ Docker ID. Instead it resolves a **stable identifier** per container — see
 [Labels: stable container identity](../user/labels.md#stable-container-identity) for the
 resolution order. This is why a container's restart count in the UI can differ from
 Docker's own `State.RestartCount`: the UI shows Docker Autoheal's own tracked count
-(`config.containers.restart_counts`, keyed by recovery identifier, below; the quarantine
-threshold uses the timestamps in `config.containers.restart_history` over
+(`restart_counts` in `restart_state.json`, keyed by recovery identifier, below; the quarantine
+threshold uses the timestamps in its `restart_history` over
 `max_restarts_window_seconds`), not Docker's native counter,
 which resets on recreation and includes restarts from Docker's own `restart:` policy.
 

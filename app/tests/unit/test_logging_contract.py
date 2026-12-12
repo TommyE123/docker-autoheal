@@ -317,6 +317,7 @@ class TestUnexercisedFallbackLogging:
             "events.json",
             "quarantine.json",
             "maintenance.json",
+            "restart_state.json",
         ):
             record_starting(caplog, f"Failed to reset {filename}: ", logging.ERROR)
         record_for(caplog, "Reset to defaults complete", logging.INFO)

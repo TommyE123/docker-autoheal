@@ -41,6 +41,11 @@ def get_default_maintenance() -> dict[str, Any]:
     return {"enabled": False, "start_time": None}
 
 
+def get_default_restart_state() -> dict[str, Any]:
+    """Get default restart state (no counts, no history)"""
+    return {"restart_counts": {}, "restart_history": {}}
+
+
 def init_data_file(file_path: Path, default_data: Any, description: str) -> bool:
     """
     Initialize a data file if it doesn't exist
@@ -124,6 +129,11 @@ def initialize_defaults(data_dir: Path = Path("/data")) -> Path:
     if init_data_file(maintenance_file, get_default_maintenance(), "maintenance.json"):
         files_created += 1
 
+    # 5. restart_state.json
+    restart_state_file = data_dir / "restart_state.json"
+    if init_data_file(restart_state_file, get_default_restart_state(), "restart_state.json"):
+        files_created += 1
+
     if files_created > 0:
         logger.info("Initialization complete: %s default file(s) created", files_created)
     else:
@@ -146,6 +156,7 @@ def reset_to_defaults(data_dir: Path = Path("/data")) -> None:
         "events.json": get_default_events(),
         "quarantine.json": get_default_quarantine(),
         "maintenance.json": get_default_maintenance(),
+        "restart_state.json": get_default_restart_state(),
     }
 
     for filename, default_data in files.items():

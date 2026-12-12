@@ -109,10 +109,9 @@ A few endpoints you're likely to use directly:
 | `GET /api/events`                        | Recent auto-heal events                                          |
 | `GET /api/config` / `PUT /api/config`    | Read/replace full configuration                                  |
 
-`PUT /api/config` keeps the current `containers.restart_counts` and
-`containers.restart_history` and ignores those fields in the request body: they are runtime
-state, reset by un-quarantining the container or by importing a configuration (see
-[Configuration](configuration.md#container-selection-and-restart-counts)).
+Restart counts and history are not part of the configuration, so `GET /api/config` doesn't
+return them and `PUT /api/config` can't change them. Un-quarantining a container resets them (see
+[Configuration](configuration.md#restart-state)).
 
 ## See also
 

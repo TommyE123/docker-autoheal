@@ -35,7 +35,10 @@ curl -X PUT http://localhost:3131/api/config/monitor \
 
 **Export/import:** the Configuration tab has Export (downloads the current config as
 JSON) and Import (uploads a JSON file to replace it) — useful for backups or moving
-configuration between environments.
+configuration between environments. Restart counts and history are not part of the
+configuration: an export doesn't include them, and an import leaves the target's own restart
+state as it is. The `restart_counts` and `restart_history` keys in an export from an older
+version are ignored.
 
 **Request size limits:** the API rejects request bodies over 1 MiB with HTTP 413, and
 the Import upload is limited to 2 MiB. Import accepts exactly one file; more files or any
@@ -174,11 +177,12 @@ would restart your container. Remove any mapping you didn't expect.
 
 ## Container selection and restart counts
 
-`containers.selected` / `containers.excluded`, `containers.restart_counts` and
-`containers.restart_history` are managed
-automatically by the application (via the UI, labels, and the monitoring engine) — you
-normally don't need to edit them directly. Restart counts persist across container
-recreation because they are keyed by an identifier derived from the *stable identifier*
+`containers.selected` and `containers.excluded` are managed automatically by the application
+(via the UI, labels, and the monitoring engine) — you normally don't need to edit them directly.
+Restart counts and the restart timestamps used for the `max_restarts_window_seconds` window are
+runtime state, kept in `/data/restart_state.json` rather than in `config.json` (see
+[Restart state](#restart-state)). Restart counts persist across container recreation because
+they are keyed by an identifier derived from the *stable identifier*
 (see [Labels](labels.md#stable-container-identity)), not Docker's own container ID. Each
 replica of a scaled Compose service has its own restart count, keyed
 `compose:{project}:{service}#{N}` for replica *N* (see [Labels](labels.md#scaled-compose-services)).
@@ -201,11 +205,18 @@ An entry equal to the container's own stable identifier is always removed, so en
 container named `web`, or one labelled `monitoring.id: web`, also clears a `web` entry that other
 projects' `web` services match.
 
-`containers.restart_counts` and `containers.restart_history` are runtime state. `GET /api/config`
-returns them, but `PUT /api/config` ignores whatever the request body holds for them and keeps
-the current values, so saving a configuration you read earlier cannot undo restarts recorded
-since. To reset them, un-quarantine the container (which clears its entries) or import a
-configuration, which replaces them.
+### Restart state
+
+Restart counts and history are stored in `/data/restart_state.json`, not in `config.json`, so
+recording a restart never rewrites your configuration. `GET /api/config` doesn't return them
+and `PUT /api/config` and Import can't change them; the per-container count is shown by
+`GET /api/containers` and in the UI. To reset a container's count and history, un-quarantine it.
+
+Older versions kept them in `config.json` as `containers.restart_counts` and
+`containers.restart_history`. On the first start after upgrading, Docker Autoheal moves them to
+`restart_state.json` and then removes them from `config.json`; no manual step is needed. If
+`restart_state.json` is missing or unreadable, Docker Autoheal logs a warning and starts with
+no restart history.
 
 ## See also
 

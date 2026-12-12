@@ -7,9 +7,7 @@
   },
   "containers": {
     "selected": [],
-    "excluded": [],
-    "restart_counts": {},
-    "restart_history": {}
+    "excluded": []
   },
   "restart": {
     "mode": "on-failure",
