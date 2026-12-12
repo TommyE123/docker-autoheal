@@ -121,9 +121,11 @@ jobs:
               exit 1
             fi
           fi
-          status=0
-          ./mutation.sh "${globs[@]}" > "$RUNNER_TEMP/mutation.log" 2>&1 || status=$?
-          cat "$RUNNER_TEMP/mutation.log"
+          # tee streams mutmut's progress to the job log while keeping a copy to inspect.
+          set +e
+          ./mutation.sh "${globs[@]}" 2>&1 | tee "$RUNNER_TEMP/mutation.log"
+          status=${PIPESTATUS[0]}
+          set -e
           if [ "$status" -ne 0 ]; then
             if [ "$MODE" = "focused" ] && grep -q "but nothing matches" "$RUNNER_TEMP/mutation.log"; then
               echo "No mutants in the selected modules; nothing to check."
