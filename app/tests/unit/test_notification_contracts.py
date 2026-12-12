@@ -419,9 +419,9 @@ def test_mask_secrets_leaves_text_alone_when_nothing_is_secret():
 
 
 def test_mask_secrets_still_masks_other_secrets_when_a_url_is_malformed():
-    service = SimpleNamespace(url="http://[::1", password="pw-123")
+    service = SimpleNamespace(url="http://[::1", topic="topic-abc")
 
-    assert _mask_secrets("bad pw-123", service) == "bad ***"
+    assert _mask_secrets("bad topic-abc", service) == "bad ***"
 
 
 def test_mask_secrets_ignores_non_string_secrets():
