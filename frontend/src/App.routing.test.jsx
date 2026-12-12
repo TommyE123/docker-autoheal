@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   MemoryRouter,
@@ -7,6 +7,8 @@ import {
   useNavigate,
   useLocation,
 } from "react-router";
+
+import { renderWithQueryClient } from "./test/renderWithQueryClient";
 
 vi.mock("./services/api", () => ({
   getSystemStatus: vi.fn(),
@@ -86,7 +88,7 @@ describe("App routing", () => {
     { path: "/notifications", stub: "NotificationsPage stub" },
     { path: "/config", stub: "ConfigPage stub" },
   ])("renders the matching page stub for $path", async ({ path, stub }) => {
-    render(
+    renderWithQueryClient(
       <MemoryRouter initialEntries={[path]}>
         <App />
       </MemoryRouter>,
@@ -127,7 +129,7 @@ describe("App routing", () => {
       const startPath = path === "/containers" ? "/events" : "/containers";
       const { linkName } = NAV_LINKS.find((link) => link.label === label);
 
-      render(
+      renderWithQueryClient(
         <MemoryRouter initialEntries={[startPath]}>
           <App />
         </MemoryRouter>,
@@ -150,7 +152,7 @@ describe("App routing", () => {
   );
 
   it("renders nav link hrefs for each route, with no API docs link", async () => {
-    render(
+    renderWithQueryClient(
       <MemoryRouter initialEntries={["/containers"]}>
         <App />
       </MemoryRouter>,
@@ -193,7 +195,7 @@ describe("App routing", () => {
       );
     }
 
-    render(
+    renderWithQueryClient(
       <MemoryRouter initialEntries={["/events", "/"]} initialIndex={1}>
         <LocationProbe />
         <App />
@@ -210,7 +212,7 @@ describe("App routing", () => {
   });
 
   it("renders nothing for an unknown route without throwing, but keeps the nav bar", async () => {
-    render(
+    renderWithQueryClient(
       <MemoryRouter initialEntries={["/does-not-exist"]}>
         <App />
       </MemoryRouter>,
@@ -228,7 +230,7 @@ describe("App routing", () => {
     const user = userEvent.setup();
     window.history.pushState({}, "", "/events");
 
-    render(
+    renderWithQueryClient(
       <BrowserRouter>
         <App />
       </BrowserRouter>,
