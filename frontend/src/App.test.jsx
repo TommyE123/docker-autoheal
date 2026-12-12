@@ -308,6 +308,46 @@ describe("App error, toast and refresh handling", () => {
     }
   });
 
+  it("keeps the last successful status when a background poll fails", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      getSystemStatus
+        .mockResolvedValueOnce({
+          data: {
+            ...activeStatus,
+            maintenance_mode: true,
+            maintenance_start_time: new Date().toISOString(),
+          },
+        })
+        .mockRejectedValue(new Error("Network Error"));
+
+      renderWithQueryClient(
+        <MemoryRouter initialEntries={["/containers"]}>
+          <App />
+        </MemoryRouter>,
+      );
+      expect(
+        await screen.findByText("Maintenance Mode Active"),
+      ).toBeInTheDocument();
+
+      // The next poll fails, but the last good status stays on screen
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(getSystemStatus).toHaveBeenCalledTimes(2);
+      await waitFor(() =>
+        expect(consoleError).toHaveBeenCalledWith(
+          "Failed to fetch system status:",
+          expect.any(Error),
+        ),
+      );
+      expect(screen.getByText("Maintenance Mode Active")).toBeInTheDocument();
+      expect(screen.getByText("Service Status")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("refreshes status when the Dashboard refresh button is pressed", async () => {
     getSystemStatus.mockResolvedValue({ data: activeStatus });
     const user = userEvent.setup();
