@@ -83,6 +83,21 @@ def _app_names(tree: ast.AST) -> set[str]:
     return names
 
 
+def _imported_by_other_tests(path: str, root: Path) -> bool:
+    """True when another unit test imports this test module (it is shared helper code)."""
+    dotted = _module_of(path)
+    for other in sorted((root / "app/tests/unit").glob("test_*.py")):
+        if other == root / path:
+            continue
+        try:
+            names = _app_names(ast.parse(other.read_text(encoding="utf-8")))
+        except OSError, SyntaxError, UnicodeDecodeError:
+            return True  # cannot tell, so assume it is shared
+        if dotted in names:
+            return True
+    return False
+
+
 def _unit_test_modules(path: str, root: Path) -> set[str] | str:
     """Production modules a changed test file touches, or why a full run is needed (a str)."""
     if not (path.startswith("app/tests/unit/") and Path(path).name.startswith("test_")):
@@ -93,8 +108,19 @@ def _unit_test_modules(path: str, root: Path) -> set[str] | str:
         tree = ast.parse((root / path).read_text(encoding="utf-8"))
     except OSError, SyntaxError, UnicodeDecodeError:
         return "a changed unit test could not be parsed"
+    if _imported_by_other_tests(path, root):
+        return "a changed unit test is imported by other tests"
     resolved = {_resolve(name, root) for name in _app_names(tree)}
     return {m for m in resolved if m and not m.startswith("app.tests.")}
+
+
+def _has_code(path: Path) -> bool:
+    """True when a file defines functions (mutmut mutates only inside functions)."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except OSError, SyntaxError, UnicodeDecodeError:
+        return True  # cannot tell, so assume it does
+    return any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) for n in ast.walk(tree))
 
 
 def plan(changed: list[str], root: Path) -> Plan:
@@ -112,8 +138,12 @@ def plan(changed: list[str], root: Path) -> Plan:
             if isinstance(found, str):
                 return Plan("full", (), found)
             modules |= found
-        elif Path(path).name != "__init__.py" and (root / path).is_file():
+        elif not (root / path).is_file():
+            continue  # deleted
+        elif Path(path).name != "__init__.py":
             modules.add(_module_of(path))
+        elif _has_code(root / path):
+            return Plan("full", (), f"{path} defines functions")
     if not modules:
         return Plan("none", (), "no production module or unit test is affected")
     if len(modules) > MAX_MODULES:

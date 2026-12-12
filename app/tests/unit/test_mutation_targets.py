@@ -30,7 +30,9 @@ def repo(tmp_path):
     tests = tmp_path / "app/tests/unit"
     (tests / "test_a.py").write_text("from app.a import x\nfrom app.b import c\n")
     (tests / "test_patch.py").write_text('def test():\n    patch("app.b.c.func.attr")\n')
-    (tests / "test_bad.py").write_text("def (:\n")
+    (tests / "test_helper.py").write_text("from app.a import x\n\n\ndef fake():\n    pass\n")
+    (tests / "test_consumer.py").write_text("from app.tests.unit.test_helper import fake\n")
+    (tests / "test_consumer2.py").write_text("from app.tests.unit import test_helper\n")
     return tmp_path
 
 
@@ -65,7 +67,32 @@ def test_shared_deleted_or_renamed_tests_force_a_full_run(repo, path):
     assert _plan(repo, path).mode == "full"
 
 
+def test_test_module_imported_by_another_test_forces_a_full_run(repo):
+    assert _plan(repo, "app/tests/unit/test_helper.py").mode == "full"
+    (repo / "app/tests/unit/test_consumer.py").unlink()
+    assert _plan(repo, "app/tests/unit/test_helper.py").mode == "full"  # the other consumer
+    (repo / "app/tests/unit/test_consumer2.py").unlink()
+    assert _plan(repo, "app/tests/unit/test_helper.py").mode == "focused"
+
+
+def test_unparseable_other_test_is_assumed_to_import_it(repo):
+    (repo / "app/tests/unit/test_consumer.py").unlink()
+    (repo / "app/tests/unit/test_consumer2.py").unlink()
+    (repo / "app/tests/unit/test_bad.py").write_text("def (:\n")
+    assert _plan(repo, "app/tests/unit/test_a.py").mode == "full"  # test_bad.py cannot be read
+
+
+def test_production_initialiser_with_a_function_forces_a_full_run(repo):
+    (repo / "app/b/__init__.py").write_text("def helper():\n    return 1\n")
+    assert _plan(repo, "app/b/__init__.py").mode == "full"
+    (repo / "app/b/__init__.py").write_text("class C:\n    async def m(self):\n        pass\n")
+    assert _plan(repo, "app/b/__init__.py").mode == "full"
+    (repo / "app/b/__init__.py").write_text("def (:\n")
+    assert _plan(repo, "app/b/__init__.py").mode == "full"
+
+
 def test_unparseable_test_forces_a_full_run(repo):
+    (repo / "app/tests/unit/test_bad.py").write_text("def (:\n")
     assert _plan(repo, "app/tests/unit/test_bad.py").mode == "full"
 
 
