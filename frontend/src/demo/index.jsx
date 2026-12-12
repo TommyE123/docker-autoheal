@@ -34,7 +34,8 @@ export function renderDemo(root, env = import.meta.env) {
   const basename = (env.BASE_URL ?? "/").replace(/\/$/, "") || "/";
   root.render(
     <React.StrictMode>
-      <BrowserRouter basename={basename}>
+      {/* useTransitions={false}: see main.jsx */}
+      <BrowserRouter basename={basename} useTransitions={false}>
         <DemoBanner version={env.VITE_DEMO_VERSION || "a development build"} />
         <QueryClientProvider client={createQueryClient()}>
           <App />

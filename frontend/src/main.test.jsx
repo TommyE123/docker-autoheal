@@ -29,6 +29,8 @@ describe("main entry point", () => {
     const tree = renderMock.mock.calls[0][0];
     const router = tree.props.children;
     expect(router.type.name).toBe("BrowserRouter");
+    // Navigation must not wait for pending saves
+    expect(router.props.useTransitions).toBe(false);
     const provider = router.props.children;
     expect(provider.type.name).toBe("QueryClientProvider");
     expect(provider.props.children.type.name).toBe("App");

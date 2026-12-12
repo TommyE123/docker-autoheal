@@ -862,13 +862,13 @@ describe("ContainersPage", () => {
       ).not.toBeInTheDocument();
     });
 
-    it("auto-dismisses the alert after 5 seconds", async () => {
+    it("auto-dismisses the alert after 7 seconds", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
       await restartWebApp(user);
 
       act(() => {
-        vi.advanceTimersByTime(5001);
+        vi.advanceTimersByTime(7001);
       });
 
       await waitFor(() =>
@@ -876,6 +876,63 @@ describe("ContainersPage", () => {
           screen.queryByText(/container "web-app" restarted/i),
         ).not.toBeInTheDocument(),
       );
+    });
+  });
+
+  describe("pending actions", () => {
+    let resolve;
+    const pendingRequest = () => new Promise((done) => (resolve = done));
+
+    it.each(["Enable Auto-Heal", "Disable Auto-Heal"])(
+      "disables both selection buttons while %s is in flight",
+      async (name) => {
+        const user = userEvent.setup();
+        getContainers.mockResolvedValue({ data: containers });
+        updateContainerSelection.mockImplementation(pendingRequest);
+
+        renderWithQueryClient(<ContainersPage />);
+        await user.click(await screen.findByLabelText("Select web-app"));
+        await user.click(screen.getByRole("button", { name }));
+
+        const enable = screen.getByRole("button", {
+          name: /enable auto-heal/i,
+        });
+        const disable = screen.getByRole("button", {
+          name: /disable auto-heal/i,
+        });
+        expect(enable).toBeDisabled();
+        expect(disable).toBeDisabled();
+        await user.click(screen.getByRole("button", { name }));
+        expect(updateContainerSelection).toHaveBeenCalledTimes(1);
+
+        await act(async () => resolve({}));
+        expect(await screen.findByRole("alert")).toBeInTheDocument();
+      },
+    );
+
+    it.each([
+      ["Restart web-app", restartContainer],
+      ["Unquarantine web-app", unquarantineContainer],
+    ])("disables the %s button while in flight", async (name, request) => {
+      const user = userEvent.setup();
+      getContainers.mockResolvedValue({
+        data: [{ ...containers[0], quarantined: true }],
+      });
+      request.mockImplementation(pendingRequest);
+
+      renderWithQueryClient(<ContainersPage />);
+      const button = await screen.findByRole("button", { name });
+      await user.click(button);
+      // Opening the confirmation is not pending yet
+      expect(request).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: /^confirm$/i }));
+
+      expect(button).toBeDisabled();
+      await user.click(button);
+      expect(request).toHaveBeenCalledTimes(1);
+
+      await act(async () => resolve({}));
+      expect(button).toBeEnabled();
     });
   });
 });

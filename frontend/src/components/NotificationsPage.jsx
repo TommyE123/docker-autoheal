@@ -1,4 +1,11 @@
-import { useState, useEffect, useCallback, useRef, useId } from "react";
+import {
+  useState,
+  useEffect,
+  useCallback,
+  useRef,
+  useId,
+  useTransition,
+} from "react";
 import {
   Container,
   Row,
@@ -22,6 +29,7 @@ import {
   testUnsavedNotificationService,
 } from "../services/api";
 import { EVENT_TYPES } from "../constants/eventTypes";
+import { useAlert } from "../hooks/useAlert";
 
 // Fields required for each service type, beyond the always-required name.
 // Mirrors the "*"-marked fields rendered by renderServiceFields() below.
@@ -79,14 +87,10 @@ function NotificationsPage() {
   const controlId = (name) => `${id}-${name}`;
   const [config, setConfig] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [saving, startSaving] = useTransition();
   const [showModal, setShowModal] = useState(false);
   const [editingService, setEditingService] = useState(null);
-  const [alert, setAlert] = useState({
-    show: false,
-    message: "",
-    variant: "success",
-  });
+  const { alert, showAlert, clearAlert } = useAlert();
   const [testingService, setTestingService] = useState(null);
   const [testingForm, setTestingForm] = useState(false);
   const [modalAlert, setModalAlert] = useState(null);
@@ -119,20 +123,8 @@ function NotificationsPage() {
     api_token: "",
   });
 
-  const alertTimeoutRef = useRef(null);
   // Bumped whenever the dialog opens or closes so a late test result is ignored.
   const testRequestRef = useRef(0);
-
-  useEffect(() => () => clearTimeout(alertTimeoutRef.current), []);
-
-  const showAlert = useCallback((message, variant = "success") => {
-    setAlert({ show: true, message, variant });
-    clearTimeout(alertTimeoutRef.current);
-    alertTimeoutRef.current = setTimeout(
-      () => setAlert({ show: false, message: "", variant: "success" }),
-      5000,
-    );
-  }, []);
 
   const fetchConfig = useCallback(async () => {
     try {
@@ -141,7 +133,7 @@ function NotificationsPage() {
       setConfig(response.data);
     } catch (error) {
       console.error("Failed to fetch notifications config:", error);
-      showAlert("Failed to load notifications configuration", "danger");
+      showAlert("danger", "Failed to load notifications configuration");
     } finally {
       setLoading(false);
     }
@@ -153,40 +145,44 @@ function NotificationsPage() {
     return () => clearTimeout(initialLoad);
   }, [fetchConfig]);
 
-  const handleToggleNotifications = async (enabled) => {
-    try {
-      setSaving(true);
-      await updateNotificationsConfig({ enabled });
-      setConfig({ ...config, enabled });
-      showAlert(`Notifications ${enabled ? "enabled" : "disabled"}`, "success");
-    } catch (error) {
-      console.error("Failed to toggle notifications:", error);
-      showAlert("Failed to update notifications", "danger");
-    } finally {
-      setSaving(false);
-    }
+  const handleToggleNotifications = (enabled) => {
+    startSaving(async () => {
+      try {
+        await updateNotificationsConfig({ enabled });
+        setConfig({ ...config, enabled });
+        showAlert(
+          "success",
+          `Notifications ${enabled ? "enabled" : "disabled"}`,
+        );
+      } catch (error) {
+        console.error("Failed to toggle notifications:", error);
+        showAlert("danger", "Failed to update notifications");
+      }
+    });
   };
 
-  const handleEventFiltersChange = async (selectedEvents) => {
-    try {
-      setSaving(true);
-      await updateNotificationsConfig({ event_filters: selectedEvents });
-      setConfig({ ...config, event_filters: selectedEvents });
-      showAlert("Event filters updated", "success");
-    } catch (error) {
-      console.error("Failed to update event filters:", error);
-      showAlert("Failed to update event filters", "danger");
-    } finally {
-      setSaving(false);
-    }
+  const handleEventFiltersChange = (selectedEvents) => {
+    startSaving(async () => {
+      try {
+        await updateNotificationsConfig({ event_filters: selectedEvents });
+        setConfig({ ...config, event_filters: selectedEvents });
+        showAlert("success", "Event filters updated");
+      } catch (error) {
+        console.error("Failed to update event filters:", error);
+        showAlert("danger", "Failed to update event filters");
+      }
+    });
   };
 
   const handleEventFilterToggle = (eventType) => {
+    // Each update is built from the saved filters, so a click during a save
+    // would overwrite it.
+    if (saving) return;
     const current = config.event_filters || [];
     const updated = current.includes(eventType)
       ? current.filter((e) => e !== eventType)
       : [...current, eventType];
-    void handleEventFiltersChange(updated);
+    handleEventFiltersChange(updated);
   };
 
   const handleOpenModal = (service = null) => {
@@ -227,40 +223,38 @@ function NotificationsPage() {
     setEditingService(null);
   };
 
-  const handleSaveService = async () => {
-    try {
-      setSaving(true);
+  const handleSaveService = () => {
+    startSaving(async () => {
+      try {
+        const cleanedData = buildServicePayload(formData);
 
-      const cleanedData = buildServicePayload(formData);
+        if (editingService) {
+          await updateNotificationService(editingService.name, cleanedData);
+          showAlert("success", "Notification service updated successfully");
+        } else {
+          await addNotificationService(cleanedData);
+          showAlert("success", "Notification service added successfully");
+        }
 
-      if (editingService) {
-        await updateNotificationService(editingService.name, cleanedData);
-        showAlert("Notification service updated successfully", "success");
-      } else {
-        await addNotificationService(cleanedData);
-        showAlert("Notification service added successfully", "success");
+        await fetchConfig();
+        handleCloseModal();
+      } catch (error) {
+        // Log the message and status only: never the request body, which
+        // can include credentials such as the ntfy access token.
+        console.error(
+          "Failed to save service:",
+          error.message,
+          error.response?.status,
+        );
+        showAlert(
+          "danger",
+          error.response?.data?.detail || "Failed to save notification service",
+        );
       }
-
-      await fetchConfig();
-      handleCloseModal();
-    } catch (error) {
-      // Log the message and status only: never the request body, which
-      // can include credentials such as the ntfy access token.
-      console.error(
-        "Failed to save service:",
-        error.message,
-        error.response?.status,
-      );
-      showAlert(
-        error.response?.data?.detail || "Failed to save notification service",
-        "danger",
-      );
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
-  const handleDeleteService = async (serviceName) => {
+  const handleDeleteService = (serviceName) => {
     if (
       !window.confirm(
         `Are you sure you want to delete the service "${serviceName}"?`,
@@ -269,17 +263,16 @@ function NotificationsPage() {
       return;
     }
 
-    try {
-      setSaving(true);
-      await deleteNotificationService(serviceName);
-      showAlert("Notification service deleted successfully", "success");
-      await fetchConfig();
-    } catch (error) {
-      console.error("Failed to delete service:", error);
-      showAlert("Failed to delete notification service", "danger");
-    } finally {
-      setSaving(false);
-    }
+    startSaving(async () => {
+      try {
+        await deleteNotificationService(serviceName);
+        showAlert("success", "Notification service deleted successfully");
+        await fetchConfig();
+      } catch (error) {
+        console.error("Failed to delete service:", error);
+        showAlert("danger", "Failed to delete notification service");
+      }
+    });
   };
 
   const handleTestForm = async () => {
@@ -320,12 +313,12 @@ function NotificationsPage() {
     try {
       setTestingService(serviceName);
       await testNotificationService(serviceName);
-      showAlert(`Test notification sent to "${serviceName}"`, "success");
+      showAlert("success", `Test notification sent to "${serviceName}"`);
     } catch (error) {
       console.error("Failed to test service:", error);
       showAlert(
-        error.response?.data?.detail || "Failed to send test notification",
         "danger",
+        error.response?.data?.detail || "Failed to send test notification",
       );
     } finally {
       setTestingService(null);
@@ -609,12 +602,12 @@ function NotificationsPage() {
         </Col>
       </Row>
 
-      {alert.show && (
+      {alert && (
         <Alert
           variant={alert.variant}
           dismissible
           className="alert-floating"
-          onClose={() => setAlert({ ...alert, show: false })}
+          onClose={clearAlert}
         >
           {alert.message}
         </Alert>
@@ -684,8 +677,9 @@ function NotificationsPage() {
                         ? "primary"
                         : "secondary"
                     }
+                    aria-disabled={saving}
                     style={{
-                      cursor: "pointer",
+                      cursor: saving ? "wait" : "pointer",
                       fontSize: "0.9rem",
                       padding: "0.5rem 1rem",
                     }}

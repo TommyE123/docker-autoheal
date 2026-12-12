@@ -1,4 +1,4 @@
-import { useState, useCallback, useId } from "react";
+import { useState, useId, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Card,
@@ -10,6 +10,7 @@ import {
   Modal,
   Alert,
 } from "react-bootstrap";
+import { useAlert } from "../hooks/useAlert";
 import { containersQuery } from "../queries";
 import { POLL_INTERVAL_MS } from "../queryClient";
 import {
@@ -19,6 +20,27 @@ import {
   getContainerDetails,
 } from "../services/api";
 
+// A row's action button with its own pending state. onClick receives
+// startTransition, so the pending state starts when the action is confirmed
+// rather than when the confirmation opens.
+function RowActionButton({ icon, onClick, ...props }) {
+  const [isPending, startTransition] = useTransition();
+  return (
+    <Button
+      {...props}
+      size="sm"
+      disabled={isPending}
+      onClick={() => onClick(startTransition)}
+    >
+      {isPending ? (
+        <Spinner animation="border" size="sm" />
+      ) : (
+        <i className={`bi ${icon}`}></i>
+      )}
+    </Button>
+  );
+}
+
 function ContainersPage() {
   const id = useId();
   const containerDetailsTitleId = `${id}-container-details-title`;
@@ -27,18 +49,16 @@ function ContainersPage() {
   const [selectedContainers, setSelectedContainers] = useState(new Set());
   const [showModal, setShowModal] = useState(false);
   const [modalContainer, setModalContainer] = useState(null);
-  const [alert, setAlert] = useState(null);
+  const { alert, showAlert, clearAlert } = useAlert();
+  const [isEnabling, startEnabling] = useTransition();
+  const [isDisabling, startDisabling] = useTransition();
+  const selectionPending = isEnabling || isDisabling;
   const [confirmModal, setConfirmModal] = useState({
     show: false,
     title: "",
     message: "",
     onConfirm: null,
   });
-
-  const showAlert = useCallback((variant, message) => {
-    setAlert({ variant, message });
-    setTimeout(() => setAlert(null), 5000);
-  }, []);
 
   // Polled every few seconds. Polling pauses while the tab is hidden and the
   // query refetches when it becomes visible again. The query is shared with
@@ -104,66 +124,72 @@ function ContainersPage() {
     }
   };
 
-  const handleEnableAutoheal = async () => {
-    try {
-      await updateContainerSelection(Array.from(selectedContainers), true);
-      showAlert(
-        "success",
-        `Enabled auto-heal for ${selectedContainers.size} container(s)`,
-      );
-      setSelectedContainers(new Set());
-      fetchContainers();
-    } catch {
-      showAlert("danger", "Failed to enable auto-heal");
-    }
+  const handleEnableAutoheal = () => {
+    startEnabling(async () => {
+      try {
+        await updateContainerSelection(Array.from(selectedContainers), true);
+        showAlert(
+          "success",
+          `Enabled auto-heal for ${selectedContainers.size} container(s)`,
+        );
+        setSelectedContainers(new Set());
+        fetchContainers();
+      } catch {
+        showAlert("danger", "Failed to enable auto-heal");
+      }
+    });
   };
 
-  const handleDisableAutoheal = async () => {
-    try {
-      await updateContainerSelection(Array.from(selectedContainers), false);
-      showAlert(
-        "success",
-        `Disabled auto-heal for ${selectedContainers.size} container(s)`,
-      );
-      setSelectedContainers(new Set());
-      fetchContainers();
-    } catch {
-      showAlert("danger", "Failed to disable auto-heal");
-    }
+  const handleDisableAutoheal = () => {
+    startDisabling(async () => {
+      try {
+        await updateContainerSelection(Array.from(selectedContainers), false);
+        showAlert(
+          "success",
+          `Disabled auto-heal for ${selectedContainers.size} container(s)`,
+        );
+        setSelectedContainers(new Set());
+        fetchContainers();
+      } catch {
+        showAlert("danger", "Failed to disable auto-heal");
+      }
+    });
   };
 
-  const handleRestart = async (containerId, containerName) => {
+  const handleRestart = (containerId, containerName, startTransition) => {
     showConfirm(
       "Restart Container",
       `Are you sure you want to restart container "${containerName}"?`,
-      async () => {
-        try {
-          await restartContainer(containerId);
-          showAlert("success", `Container "${containerName}" restarted`);
-          fetchContainers();
-        } catch {
-          showAlert("danger", "Failed to restart container");
-        }
-      },
+      () =>
+        startTransition(async () => {
+          try {
+            await restartContainer(containerId);
+            showAlert("success", `Container "${containerName}" restarted`);
+            fetchContainers();
+          } catch {
+            showAlert("danger", "Failed to restart container");
+          }
+        }),
     );
   };
 
-  const handleUnquarantine = async (containerId, containerName) => {
+  const handleUnquarantine = (containerId, containerName, startTransition) => {
     showConfirm(
       "Remove from Quarantine",
       `Are you sure you want to remove "${containerName}" from quarantine?`,
-      async () => {
-        try {
-          await unquarantineContainer(containerId);
-          showAlert(
-            "success",
-            `Container "${containerName}" removed from quarantine`,
-          );
-          fetchContainers();
-        } catch {
-          showAlert("danger", "Failed to unquarantine container");
-        }
-      },
+      () =>
+        startTransition(async () => {
+          try {
+            await unquarantineContainer(containerId);
+            showAlert(
+              "success",
+              `Container "${containerName}" removed from quarantine`,
+            );
+            fetchContainers();
+          } catch {
+            showAlert("danger", "Failed to unquarantine container");
+          }
+        }),
     );
   };
 
@@ -264,7 +290,7 @@ function ContainersPage() {
           onClose={() => {
             // Dismiss only the alert on screen: a toast must not also
             // dismiss a load failure that is still outstanding behind it.
-            if (alert) setAlert(null);
+            if (alert) clearAlert();
             else setDismissedErrorAt(errorUpdatedAt);
           }}
         >
@@ -287,18 +313,26 @@ function ContainersPage() {
               variant="success"
               size="sm"
               onClick={handleEnableAutoheal}
-              disabled={selectedContainers.size === 0}
+              disabled={selectedContainers.size === 0 || selectionPending}
             >
-              <i className="bi bi-check-circle me-1"></i>
+              {isEnabling ? (
+                <Spinner animation="border" size="sm" className="me-1" />
+              ) : (
+                <i className="bi bi-check-circle me-1"></i>
+              )}
               Enable Auto-Heal
             </Button>
             <Button
               variant="warning"
               size="sm"
               onClick={handleDisableAutoheal}
-              disabled={selectedContainers.size === 0}
+              disabled={selectedContainers.size === 0 || selectionPending}
             >
-              <i className="bi bi-x-circle me-1"></i>
+              {isDisabling ? (
+                <Spinner animation="border" size="sm" className="me-1" />
+              ) : (
+                <i className="bi bi-x-circle me-1"></i>
+              )}
               Disable Auto-Heal
             </Button>
           </div>
@@ -372,30 +406,34 @@ function ContainersPage() {
                     </td>
                     <td>{container.restart_count}</td>
                     <td onClick={(e) => e.stopPropagation()}>
-                      <Button
+                      <RowActionButton
                         variant="primary"
-                        size="sm"
-                        onClick={() =>
-                          handleRestart(container.id, container.name)
+                        icon="bi-arrow-clockwise"
+                        onClick={(startTransition) =>
+                          handleRestart(
+                            container.id,
+                            container.name,
+                            startTransition,
+                          )
                         }
                         className="me-1"
                         title="Restart"
                         aria-label={`Restart ${container.name}`}
-                      >
-                        <i className="bi bi-arrow-clockwise"></i>
-                      </Button>
+                      />
                       {container.quarantined && (
-                        <Button
+                        <RowActionButton
                           variant="success"
-                          size="sm"
-                          onClick={() =>
-                            handleUnquarantine(container.id, container.name)
+                          icon="bi-unlock"
+                          onClick={(startTransition) =>
+                            handleUnquarantine(
+                              container.id,
+                              container.name,
+                              startTransition,
+                            )
                           }
                           title="Unquarantine"
                           aria-label={`Unquarantine ${container.name}`}
-                        >
-                          <i className="bi bi-unlock"></i>
-                        </Button>
+                        />
                       )}
                     </td>
                   </tr>
