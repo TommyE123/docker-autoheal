@@ -65,6 +65,7 @@ class TestHealthCheckManagement:
             )
 
         assert exc_info.value.status_code == 404
+        assert exc_info.value.detail == "Container not found"
 
     async def test_get_health_check_returns_stored_check(self, wired_api):
         docker_client, _engine = wired_api
@@ -129,6 +130,7 @@ class TestHealthCheckManagement:
             await get_health_check(get_docker_client(), "does-not-exist")
 
         assert exc_info.value.status_code == 404
+        assert exc_info.value.detail == "Container not found"
 
     async def test_delete_health_check_removes_stored_check(self, wired_api):
         docker_client, _engine = wired_api
@@ -184,6 +186,7 @@ class TestHealthCheckManagement:
             await delete_health_check(get_docker_client(), "does-not-exist")
 
         assert exc_info.value.status_code == 404
+        assert exc_info.value.detail == "Container not found"
 
     async def test_list_health_checks_returns_all_registered_checks(self):
         config_manager.add_custom_health_check(
@@ -223,7 +226,7 @@ class TestHealthCheckManagement:
 
         docker_client.get_container_info = original_get_info
         assert exc_info.value.status_code == 500
-        assert "Unable to inspect container" in exc_info.value.detail
+        assert exc_info.value.detail == "Unable to inspect container"
 
     async def test_add_health_check_rejects_when_stable_id_cannot_be_resolved(self, wired_api):
         docker_client, engine = wired_api
@@ -242,7 +245,7 @@ class TestHealthCheckManagement:
 
         engine.get_stable_identifier = original_get_stable
         assert exc_info.value.status_code == 500
-        assert "Unable to resolve container stable identifier" in exc_info.value.detail
+        assert exc_info.value.detail == "Unable to resolve container stable identifier"
 
     async def test_get_health_check_rejects_when_container_inspection_fails(self, wired_api):
         docker_client, _engine = wired_api
@@ -258,7 +261,7 @@ class TestHealthCheckManagement:
 
         docker_client.get_container_info = original_get_info
         assert exc_info.value.status_code == 500
-        assert "Unable to inspect container" in exc_info.value.detail
+        assert exc_info.value.detail == "Unable to inspect container"
 
     async def test_get_health_check_rejects_when_stable_id_cannot_be_resolved(self, wired_api):
         docker_client, engine = wired_api
@@ -274,7 +277,7 @@ class TestHealthCheckManagement:
 
         engine.get_stable_identifier = original_get_stable
         assert exc_info.value.status_code == 500
-        assert "Unable to resolve container stable identifier" in exc_info.value.detail
+        assert exc_info.value.detail == "Unable to resolve container stable identifier"
 
     async def test_delete_health_check_rejects_when_container_inspection_fails(self, wired_api):
         docker_client, _engine = wired_api
@@ -290,7 +293,7 @@ class TestHealthCheckManagement:
 
         docker_client.get_container_info = original_get_info
         assert exc_info.value.status_code == 500
-        assert "Unable to inspect container" in exc_info.value.detail
+        assert exc_info.value.detail == "Unable to inspect container"
 
     async def test_delete_health_check_rejects_when_stable_id_cannot_be_resolved(self, wired_api):
         docker_client, engine = wired_api
@@ -306,7 +309,7 @@ class TestHealthCheckManagement:
 
         engine.get_stable_identifier = original_get_stable
         assert exc_info.value.status_code == 500
-        assert "Unable to resolve container stable identifier" in exc_info.value.detail
+        assert exc_info.value.detail == "Unable to resolve container stable identifier"
 
     async def test_add_health_check_handles_unexpected_error_in_config_manager(
         self, wired_api, monkeypatch
@@ -377,7 +380,7 @@ class TestHealthCheckManagement:
             )
 
         assert exc_info.value.status_code == 500
-        assert "Unable to resolve container stable identifier" in exc_info.value.detail
+        assert exc_info.value.detail == "Unable to resolve container stable identifier"
 
     async def test_get_health_check_rejects_when_monitoring_engine_not_initialized(
         self, monkeypatch, docker_client
@@ -394,7 +397,7 @@ class TestHealthCheckManagement:
             await get_health_check(get_docker_client(), "web")
 
         assert exc_info.value.status_code == 500
-        assert "Unable to resolve container stable identifier" in exc_info.value.detail
+        assert exc_info.value.detail == "Unable to resolve container stable identifier"
 
     async def test_delete_health_check_rejects_when_monitoring_engine_not_initialized(
         self, monkeypatch, docker_client
@@ -411,7 +414,7 @@ class TestHealthCheckManagement:
             await delete_health_check(get_docker_client(), "web")
 
         assert exc_info.value.status_code == 500
-        assert "Unable to resolve container stable identifier" in exc_info.value.detail
+        assert exc_info.value.detail == "Unable to resolve container stable identifier"
 
 
 INVALID_CHECKS = [
