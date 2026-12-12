@@ -985,6 +985,43 @@ class TestMonitorLoop:
         await asyncio.wait_for(stop_task, timeout=5)
         assert engine._task.cancelled()
 
+    @pytest.mark.parametrize("slow_task", ["_task", "_event_task"])
+    async def test_stop_propagates_the_callers_timeout(self, engine, slow_task):
+        release = asyncio.Event()
+
+        async def slow_to_unwind():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await release.wait()
+                raise
+
+        engine._running = True
+        task = asyncio.create_task(slow_to_unwind())
+        setattr(engine, slow_task, task)
+        await asyncio.sleep(0)
+
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await engine.stop()
+
+        # The timeout must not cancel the task again and cut its cleanup short
+        assert not task.done()
+        release.set()
+        await asyncio.wait({task}, timeout=5)
+        assert task.cancelled()
+
+    async def test_cancelled_monitor_loop_task_ends_as_cancelled(self, engine, monkeypatch):
+        monkeypatch.setattr(engine, "_check_containers", asyncio.Event().wait)
+        engine._running = True
+        task = asyncio.create_task(engine._monitor_loop())
+        await asyncio.sleep(0)
+
+        task.cancel()
+        await asyncio.wait({task}, timeout=5)
+
+        assert task.cancelled()
+
     async def test_stop_without_background_tasks(self, engine, caplog):
         engine._running = True
         engine._task = None

@@ -342,44 +342,16 @@ class AutoHealService:
         # closed in `finally` so a cancellation (not an Exception) during an
         # earlier step cannot skip it.
         try:
-            if self.uptime_kuma_monitor:
-                try:
-                    await self.uptime_kuma_monitor.stop()
-                except Exception as e:
-                    logger.warning("Error stopping Uptime-Kuma monitor: %s", e, exc_info=True)
-
-            # The engine and the notification manager stop concurrently, so the engine's
-            # event-reader join (up to 5s) and the notification drain (up to 5s) overlap rather
-            # than add up. The drain therefore starts with the engine's stop instead of after it,
-            # so a send already in flight can be cut off earlier than if the stops ran in
-            # sequence. What stopping the producers guarantees is that no new notification is
-            # queued once the drain starts: they are the engine's monitor-loop and event-listener
-            # tasks (on SIGTERM, uvicorn has already finished or cancelled the API requests that
-            # also send one). Each stop starts eagerly, so it runs up to its first await before
-            # anything else can run: `MonitoringEngine.stop()` cancels both producer tasks there,
-            # before the notification manager's stop shuts its queue down, and a cancellation of
-            # this coroutine cannot skip either stop before it begins. Keep the engine first. The
-            # event-reader thread joined afterwards only hands events to the cancelled listener.
-            steps: list[tuple[str, asyncio.Task[None]]] = []
-            if self.monitoring_engine:
-                engine_stop = asyncio.create_task(self.monitoring_engine.stop(), eager_start=True)
-                steps.append(("monitoring engine", engine_stop))
-            notification_stop = asyncio.create_task(
-                self.notification_manager.stop(), eager_start=True
-            )
-            steps.append(("notification manager", notification_stop))
-            results = await asyncio.gather(*(task for _, task in steps), return_exceptions=True)
-
-            # Log every failed step, then re-raise a cancellation (a BaseException) so it still
-            # propagates, after the cleanup in `finally`
-            interrupted: BaseException | None = None
-            for (name, _), result in zip(steps, results, strict=True):
-                if isinstance(result, Exception):
-                    logger.warning("Error stopping %s: %s", name, result, exc_info=result)
-                elif isinstance(result, BaseException) and interrupted is None:
-                    interrupted = result
-            if interrupted is not None:
-                raise interrupted
+            # The other components are stopped even if this one is cancelled; the
+            # cancellation then propagates
+            try:
+                if self.uptime_kuma_monitor:
+                    try:
+                        await self.uptime_kuma_monitor.stop()
+                    except Exception as e:
+                        logger.warning("Error stopping Uptime-Kuma monitor: %s", e, exc_info=True)
+            finally:
+                await self._stop_engine_and_notifications()
         finally:
             self._stopped = True
             self._close_metrics_server()
@@ -390,6 +362,39 @@ class AutoHealService:
                     logger.warning("Error closing Docker client: %s", e, exc_info=True)
 
         logger.info("Docker Autoheal stopped")
+
+    async def _stop_engine_and_notifications(self) -> None:
+        """Stop the monitoring engine and the notification manager together"""
+        interrupted: BaseException | None = None
+        # The engine and the notification manager stop concurrently, so the engine's
+        # event-reader join (up to 5s) and the notification drain (up to 5s) overlap rather
+        # than add up. The drain therefore starts with the engine's stop instead of after it,
+        # so a send already in flight can be cut off earlier than if the stops ran in
+        # sequence. What stopping the producers guarantees is that no new notification is
+        # queued once the drain starts: they are the engine's monitor-loop and event-listener
+        # tasks (on SIGTERM, uvicorn has already finished or cancelled the API requests that
+        # also send one). Each stop starts eagerly, so it runs up to its first await before
+        # anything else can run: `MonitoringEngine.stop()` cancels both producer tasks there,
+        # before the notification manager's stop shuts its queue down, and a cancellation of
+        # this coroutine cannot skip either stop before it begins. Keep the engine first. The
+        # event-reader thread joined afterwards only hands events to the cancelled listener.
+        steps: list[tuple[str, asyncio.Task[None]]] = []
+        if self.monitoring_engine:
+            engine_stop = asyncio.create_task(self.monitoring_engine.stop(), eager_start=True)
+            steps.append(("monitoring engine", engine_stop))
+        notification_stop = asyncio.create_task(self.notification_manager.stop(), eager_start=True)
+        steps.append(("notification manager", notification_stop))
+        results = await asyncio.gather(*(task for _, task in steps), return_exceptions=True)
+
+        # Log every failed step, then re-raise a cancellation (a BaseException) so it still
+        # propagates
+        for (name, _), result in zip(steps, results, strict=True):
+            if isinstance(result, Exception):
+                logger.warning("Error stopping %s: %s", name, result, exc_info=result)
+            elif isinstance(result, BaseException) and interrupted is None:
+                interrupted = result
+        if interrupted is not None:
+            raise interrupted
 
     async def run(self) -> None:
         """Run the service (blocking)"""
@@ -413,8 +418,6 @@ class AutoHealService:
         # Keep running until stopped
         try:
             await self._stop_event.wait()
-        except asyncio.CancelledError:
-            pass
         finally:
             await self.stop()
 

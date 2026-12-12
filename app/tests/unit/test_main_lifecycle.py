@@ -183,6 +183,23 @@ class TestAutoHealServiceStop:
         assert service.running is False
 
     @pytest.mark.asyncio
+    async def test_stop_still_stops_other_components_when_kuma_stop_is_cancelled(self):
+        service = AutoHealService()
+        service.uptime_kuma_monitor = MagicMock()
+        service.uptime_kuma_monitor.stop = AsyncMock(side_effect=asyncio.CancelledError)
+        service.monitoring_engine = MagicMock()
+        service.monitoring_engine.stop = AsyncMock()
+        service.notification_manager = MagicMock()
+        service.notification_manager.stop = AsyncMock()
+        service.docker_client = MagicMock()
+
+        with pytest.raises(asyncio.CancelledError):
+            await service.stop()
+
+        service.monitoring_engine.stop.assert_awaited_once()
+        service.notification_manager.stop.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_stop_continues_after_kuma_stop_raises(self, caplog):
         service = AutoHealService()
         service.uptime_kuma_monitor = MagicMock()
@@ -1730,7 +1747,8 @@ class TestAutoHealServiceRun:
         await asyncio.sleep(0)  # startup returns and run() reaches the stop-event wait
         await asyncio.sleep(0)
         run_task.cancel()
-        await run_task  # CancelledError must be swallowed, not propagated
+        with pytest.raises(asyncio.CancelledError):
+            await run_task
 
         service.stop.assert_awaited_once()
 

@@ -73,6 +73,13 @@ Use an explicit `monitoring.id` label when you want restart history and quaranti
 to survive container recreation outside of Compose, or when you're renaming a service and
 want to keep its history.
 
+The Compose identifier is `project_service`, which can be ambiguous when names contain
+underscores: project `foo_bar` with service `baz` and project `foo` with service `bar_baz`
+both give `foo_bar_baz`. Two such services would share a selection, exclusion, custom
+health check and Uptime Kuma mapping. This is rare, and only matters if both projects run
+on the same Docker host. If it applies to you, set a distinct `monitoring.id` label on at
+least one of the two services.
+
 ### Scaled Compose services
 
 Replicas of a scaled Compose service (`docker compose up --scale web=3`) share one stable
