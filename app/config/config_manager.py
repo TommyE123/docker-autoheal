@@ -260,9 +260,6 @@ _ATOMIC_WRITE_TARGETS = (
 _ATOMIC_TEMP_PATTERN = re.compile(
     r"\.(?:" + "|".join(re.escape(name) for name in _ATOMIC_WRITE_TARGETS) + r")\.[0-9a-f]{32}\.tmp"
 )
-# Keys under "containers" in config.json where restart state lived before it moved
-# to restart_state.json
-_LEGACY_RESTART_STATE_KEYS = ("restart_counts", "restart_history")
 
 
 class RestartState(BaseModel):
@@ -277,13 +274,6 @@ class RestartState(BaseModel):
 
     restart_counts: dict[str, int] = Field(default_factory=dict)
     restart_history: dict[str, list[float]] = Field(default_factory=dict)
-    # Set once the state an older version kept in config.json has been moved here, so a
-    # leftover copy there is never used again, even after every entry here is cleared
-    moved_from_config: bool = False
-
-    def is_empty(self) -> bool:
-        """Return True if no container has a count or history entry."""
-        return not (self.restart_counts or self.restart_history)
 
 
 def _remove_orphaned_temp_files(data_dir: Path) -> None:
@@ -357,11 +347,7 @@ class ConfigManager:
         # Initialize default files if they don't exist
         initialize_defaults(self.DATA_DIR)
 
-        # Load persisted data or initialize with defaults. _load_config() sets this when
-        # config.json still holds restart state from before restart_state.json existed.
-        self._pending_restart_migration: tuple[RestartState, dict[str, Any]] | None = None
-        # True while the old restart state exists only in config.json (see _save_config)
-        self._legacy_restart_state_unsaved = False
+        # Load persisted data or initialize with defaults
         self._config = self._load_config()
         self._event_log: list[StoredAutoHealEvent] = self._load_events()
         # Populated by _load_config() from the custom_health_checks section.
@@ -429,10 +415,6 @@ class ConfigManager:
             )
             return AutoHealConfig()
 
-        # Taken from the raw dict before validation, since ContainersConfig no longer
-        # has these fields; _load_restart_state() finishes the move.
-        self._pending_restart_migration = self._take_legacy_restart_state(data)
-
         # Extracting and parsing custom health checks is kept separate from
         # AutoHealConfig section loading below, so a failure in one can never
         # cascade into resetting the other.
@@ -444,76 +426,7 @@ class ConfigManager:
         logger.info("Configuration loaded from disk")
         return config
 
-    @staticmethod
-    def _take_legacy_restart_state(
-        data: dict[str, Any],
-    ) -> tuple[RestartState, dict[str, Any]] | None:
-        """Remove restart state an older version kept under ``containers`` in config.json.
-
-        Returns the state and a copy of ``data`` without it, or None if there was none.
-        The keys are moved as they are, without rewriting them. Unreadable values are
-        discarded with a warning; they no longer reset the rest of ``containers``.
-        """
-        containers = data.get("containers")
-        if not isinstance(containers, dict) or not any(
-            key in containers for key in _LEGACY_RESTART_STATE_KEYS
-        ):
-            return None
-        legacy = {
-            key: containers.pop(key) for key in _LEGACY_RESTART_STATE_KEYS if key in containers
-        }
-        try:
-            state = RestartState(**legacy)
-        except ValidationError as error:
-            logger.warning("Discarding unreadable restart state in config.json: %s", error)
-            state = RestartState()
-        return state, dict(data)
-
     def _load_restart_state(self) -> RestartState:
-        """Load restart_state.json, first moving any restart state left in config.json.
-
-        The move writes restart_state.json before config.json loses the keys, so a crash
-        between the two writes keeps the rolling window; the next start simply finishes
-        the move. Restart state already in restart_state.json, or marked as moved from
-        config.json, wins over a copy still in config.json. If the restart_state.json write
-        fails, the state is still used in memory, config.json keeps the keys (see
-        ``_save_config``) and the move is retried on the next start.
-        """
-        state = self._read_restart_state_file()
-        pending, self._pending_restart_migration = self._pending_restart_migration, None
-        if pending is None:
-            return state
-
-        legacy, stripped_config = pending
-        if state.moved_from_config or not state.is_empty():
-            logger.info(
-                "Ignoring the restart state left in config.json, %s already holds the restart state",
-                self.RESTART_STATE_FILE,
-            )
-        else:
-            legacy.moved_from_config = True
-            state = legacy
-            try:
-                _atomic_write_json(self.RESTART_STATE_FILE, state.model_dump(), indent=2)
-            except OSError as error:
-                logger.warning(
-                    "Could not write %s, keeping restart state in config.json for now: %s",
-                    self.RESTART_STATE_FILE,
-                    error,
-                )
-                self._legacy_restart_state_unsaved = True
-                return state
-        try:
-            _atomic_write_json(self.CONFIG_FILE, stripped_config, indent=2)
-        except OSError as error:
-            logger.warning(
-                "Could not remove the old restart state from %s: %s", self.CONFIG_FILE, error
-            )
-        else:
-            logger.info("Moved restart counts and history from config.json to restart_state.json")
-        return state
-
-    def _read_restart_state_file(self) -> RestartState:
         """Read restart_state.json; a missing or unreadable file gives empty state."""
         try:
             with self.RESTART_STATE_FILE.open("r") as f:
@@ -536,7 +449,6 @@ class ConfigManager:
         """Save restart state to file; raise ``PersistenceError`` if it cannot be written."""
         try:
             _atomic_write_json(self.RESTART_STATE_FILE, self._restart_state.model_dump(), indent=2)
-            self._legacy_restart_state_unsaved = False
             logger.debug("Restart state saved to disk")
         except Exception as e:
             logger.error("Failed to save restart state to disk: %s", e)
@@ -605,12 +517,6 @@ class ConfigManager:
         """Save configuration to file; raise ``PersistenceError`` if it cannot be written."""
         try:
             config_dict = self._config.model_dump()
-            if self._legacy_restart_state_unsaved:
-                # restart_state.json could not be written yet, so config.json must keep the
-                # restart state or a restart now would lose it
-                config_dict["containers"].update(
-                    self._restart_state.model_dump(include=set(_LEGACY_RESTART_STATE_KEYS))
-                )
             config_dict["custom_health_checks"] = {
                 cid: hc.model_dump() for cid, hc in self._custom_health_checks.items()
             }
@@ -955,8 +861,8 @@ class ConfigManager:
     def get_restart_count(self, container_id: str, window_seconds: int) -> int:
         """Count restarts in the trailing ``window_seconds``.
 
-        A restart exactly ``window_seconds`` old has expired. Counts persisted before
-        timestamps were tracked have no history, so they never count towards the window.
+        A restart exactly ``window_seconds`` old has expired. A count with no timestamps
+        has no history, so it never counts towards the window.
         """
         with self._lock:
             now = time.time()

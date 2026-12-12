@@ -213,10 +213,10 @@ and `PUT /api/config` and Import can't change them; the per-container count is s
 `GET /api/containers` and in the UI. To reset a container's count and history, un-quarantine it.
 
 Older versions kept them in `config.json` as `containers.restart_counts` and
-`containers.restart_history`. On the first start after upgrading, Docker Autoheal moves them to
-`restart_state.json` and then removes them from `config.json`; no manual step is needed. If
-`restart_state.json` is missing, Docker Autoheal recreates it empty. If it is unreadable, Docker
-Autoheal logs a warning and starts with no restart history.
+`containers.restart_history`. They are not carried over when you upgrade: restart counts and the
+rolling restart window start from zero, and the old keys are ignored and drop out of `config.json`
+the next time it is saved. If `restart_state.json` is missing, Docker Autoheal recreates it empty.
+If it is unreadable, Docker Autoheal logs a warning and starts with no restart history.
 
 ## See also
 
