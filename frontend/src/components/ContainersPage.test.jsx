@@ -227,6 +227,70 @@ describe("ContainersPage", () => {
       }
     });
 
+    it("keeps the failure alert, not the spinner, while a poll retries after a failed first load", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        // The first load fails and every later request stays pending. With no
+        // data ever loaded, TanStack Query reports the retry as pending again.
+        let calls = 0;
+        getContainers.mockImplementation(() => {
+          calls += 1;
+          return calls === 1
+            ? Promise.reject(new Error("boom"))
+            : new Promise(() => {});
+        });
+
+        renderWithQueryClient(<ContainersPage />);
+        await screen.findByText("Failed to load containers");
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5000);
+        });
+        expect(calls).toBe(2);
+
+        expect(
+          screen.getByText("Failed to load containers"),
+        ).toBeInTheDocument();
+        expect(
+          screen.queryByText(/loading containers/i),
+        ).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("recovers from a failed first load once a retry succeeds", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        let calls = 0;
+        getContainers.mockImplementation(() => {
+          calls += 1;
+          return calls === 1
+            ? Promise.reject(new Error("boom"))
+            : Promise.resolve({ data: containers });
+        });
+
+        renderWithQueryClient(<ContainersPage />);
+        await screen.findByText("Failed to load containers");
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5000);
+        });
+
+        expect(await screen.findByText("web-app")).toBeInTheDocument();
+        expect(
+          screen.queryByText("Failed to load containers"),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.queryByText(/loading containers/i),
+        ).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("keeps an outstanding load-failure alert when a success alert is dismissed", async () => {
       const user = userEvent.setup();
       vi.spyOn(console, "error").mockImplementation(() => {});

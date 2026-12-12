@@ -48,14 +48,22 @@ function ContainersPage() {
     refetchInterval: POLL_INTERVAL_MS,
   });
   const containers = containersResult.data ?? [];
-  const loading = containersResult.isPending;
+  const errorUpdatedAt = containersResult.errorUpdatedAt;
+  // With no data ever loaded, TanStack Query reports the retry after a failure
+  // as pending again and clears the error, though errorUpdatedAt is kept. Treat
+  // that retry as still failed, not as a first load, so the page keeps showing
+  // the alert instead of flipping back to the spinner on every poll. A remount
+  // while the shared query is in that state shows the stale alert until the
+  // new request settles, because it looks the same as a poll retry.
+  const retryingAfterFailure = containersResult.isPending && errorUpdatedAt > 0;
+  const loading = containersResult.isPending && !retryingAfterFailure;
 
   // A failed poll shows an alert until it is dismissed or a poll succeeds.
   // Dismissal is remembered per failure, so the next failed poll shows it again.
   const [dismissedErrorAt, setDismissedErrorAt] = useState(0);
-  const errorUpdatedAt = containersResult.errorUpdatedAt;
   const loadError =
-    containersResult.isError && errorUpdatedAt !== dismissedErrorAt
+    (containersResult.isError || retryingAfterFailure) &&
+    errorUpdatedAt !== dismissedErrorAt
       ? { variant: "danger", message: "Failed to load containers" }
       : null;
   const shownAlert = alert ?? loadError;
