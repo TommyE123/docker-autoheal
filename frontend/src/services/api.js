@@ -65,7 +65,8 @@ const api = {
 };
 
 // System Status
-export const getSystemStatus = () => api.get("/status");
+export const getSystemStatus = ({ signal } = {}) =>
+  api.get("/status", { signal });
 export const getHealth = () => request("GET", "/health", { baseUrl: "" });
 
 // Containers

@@ -1,4 +1,5 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Routes, Route, Navigate } from "react-router";
 import { Container, Toast, ToastContainer } from "react-bootstrap";
 import Navigation from "./components/Navigation";
@@ -8,39 +9,35 @@ import EventsPage from "./components/EventsPage";
 import ConfigPage from "./components/ConfigPage";
 import NotificationsPage from "./components/NotificationsPage";
 import MaintenanceModal from "./components/MaintenanceModal";
-import {
-  getSystemStatus,
-  enableMaintenanceMode,
-  disableMaintenanceMode,
-} from "./services/api";
+import { systemStatusQuery } from "./queries";
+import { POLL_INTERVAL_MS } from "./queryClient";
+import { enableMaintenanceMode, disableMaintenanceMode } from "./services/api";
 
 function App() {
-  const [systemStatus, setSystemStatus] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [showMaintenanceModal, setShowMaintenanceModal] = useState(false);
+  const queryClient = useQueryClient();
   const [errorToast, setErrorToast] = useState({ show: false, message: "" });
 
-  const fetchSystemStatus = async () => {
-    try {
-      const response = await getSystemStatus();
-      setSystemStatus(response.data);
-      // Sync maintenance modal visibility with backend state
-      setShowMaintenanceModal(response.data.maintenance_mode);
-    } catch (error) {
-      console.error("Failed to fetch system status:", error);
-    } finally {
-      setLoading(false);
-    }
-  };
+  // Polled every few seconds. Polling pauses while the tab is hidden and the
+  // query refetches when it becomes visible again. A failed poll keeps the
+  // last status on screen.
+  const statusResult = useQuery({
+    ...systemStatusQuery(),
+    refetchInterval: POLL_INTERVAL_MS,
+  });
+  const systemStatus = statusResult.data ?? null;
+  const loading = statusResult.isPending;
+  // The modal follows the backend's maintenance state
+  const showMaintenanceModal = systemStatus?.maintenance_mode ?? false;
+
+  const fetchSystemStatus = () =>
+    queryClient.invalidateQueries({ queryKey: ["system-status"] });
 
   const handleMaintenanceToggle = async () => {
     try {
       if (systemStatus?.maintenance_mode) {
         await disableMaintenanceMode();
-        setShowMaintenanceModal(false);
       } else {
         await enableMaintenanceMode();
-        setShowMaintenanceModal(true);
       }
       await fetchSystemStatus();
     } catch (error) {
@@ -55,29 +52,6 @@ function App() {
   const handleDismissMaintenanceModal = async () => {
     await handleMaintenanceToggle();
   };
-
-  useEffect(() => {
-    // Deferred so the initial load does not set state synchronously in the effect
-    const initialLoad = setTimeout(fetchSystemStatus, 0);
-
-    // Auto-refresh every 5 seconds
-    const interval = setInterval(fetchSystemStatus, 5000);
-
-    // Handle visibility change to refresh immediately when tab becomes visible
-    const handleVisibilityChange = () => {
-      if (!document.hidden) {
-        void fetchSystemStatus();
-      }
-    };
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-
-    return () => {
-      clearTimeout(initialLoad);
-      clearInterval(interval);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, []);
 
   return (
     <div className="app">
