@@ -27,7 +27,7 @@ app = FastAPI(
         "Automated container monitoring and healing service. "
         "Any request body over 1 MiB is rejected with HTTP 413 (config import allows 2 MiB)."
     ),
-    version="2.11.0",  # x-release-please-version
+    version="2.11.1",  # x-release-please-version
     docs_url="/api/swagger",
     redoc_url="/api/redoc",
     openapi_url="/api/openapi.json",
