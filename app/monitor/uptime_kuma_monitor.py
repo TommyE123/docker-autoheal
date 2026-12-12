@@ -15,6 +15,7 @@ from collections import Counter
 
 from app.config.config_manager import config_manager
 from app.uptime_kuma.uptime_kuma_client import UptimeKumaClient
+from app.utils.tasks import cancel_and_wait
 
 logger = logging.getLogger(__name__)
 
@@ -104,22 +105,20 @@ class UptimeKumaMonitor:
         logger.info("Stopping Uptime-Kuma monitor...")
         self._running = False
 
-        if self._task:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass  # Expected during shutdown
-            except Exception as e:
-                logger.warning("Error stopping Uptime-Kuma task: %s", e)
+        try:
+            # Capture the task: an overlapping start() can replace self._task while we wait
+            if task := self._task:
+                await cancel_and_wait(task)
+                if not task.cancelled() and (error := task.exception()):
+                    logger.warning("Error stopping Uptime-Kuma task: %s", error)
+        finally:
+            # Drop cached statuses so a stale DOWN can never drive a restart after stopping
+            self._container_status_cache.clear()
+            self._container_status_mapping_cache.clear()
 
-        # Keep the client: the integration can be re-enabled through config alone (no start()),
-        # and the session is recreated on the next request.
-        await self._release_session(self.client)
-
-        # Drop cached statuses so a stale DOWN can never drive a restart after stopping
-        self._container_status_cache.clear()
-        self._container_status_mapping_cache.clear()
+            # Keep the client: the integration can be re-enabled through config alone
+            # (no start()), and the session is recreated on the next request.
+            await self._release_session(self.client)
 
         logger.info("Uptime-Kuma monitoring stopped")
 
@@ -155,12 +154,12 @@ class UptimeKumaMonitor:
         offset = int(interval * 0.2)  # Refresh 20% before container check
 
         # Calculate the next container check time
-        next_check = asyncio.get_event_loop().time() + interval
+        next_check = asyncio.get_running_loop().time() + interval
 
         while self._running:
             try:
                 # Sleep until (next_check - offset)
-                now = asyncio.get_event_loop().time()
+                now = asyncio.get_running_loop().time()
                 sleep_time = max(0, (next_check - offset) - now)
                 await asyncio.sleep(sleep_time)
 
@@ -169,11 +168,13 @@ class UptimeKumaMonitor:
                 # Schedule next check
                 next_check += interval
             except asyncio.CancelledError:
+                if (task := asyncio.current_task()) and task.cancelling():
+                    raise
                 break
             except Exception as e:
                 logger.error("Error in Uptime-Kuma monitoring loop: %s", e)
                 # On error, resync to next interval
-                next_check = asyncio.get_event_loop().time() + interval
+                next_check = asyncio.get_running_loop().time() + interval
 
     def _require_client(self) -> UptimeKumaClient:
         """Return the client, failing loudly if the monitor has not been started."""

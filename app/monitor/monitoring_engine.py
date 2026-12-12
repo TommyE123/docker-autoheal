@@ -23,6 +23,7 @@ from app.monitor.metrics import container_restarts, containers_monitored
 from app.monitor.recovery import RecoveryPolicy
 from app.monitor.selection import should_monitor
 from app.notifications.notification_manager import notification_manager
+from app.utils.tasks import cancel_and_wait
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -259,26 +260,18 @@ class MonitoringEngine:
         # Cancel both tasks before awaiting either: they send notifications, and
         # `AutoHealService._shutdown()` relies on neither resuming once this first await
         # yields (the notification manager stops concurrently with the engine)
-        if self._task:
-            self._task.cancel()
-        if self._event_task:
-            self._event_task.cancel()
-
-        if self._task:
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass  # Expected during shutdown
-            except Exception as e:
-                logger.warning("Error stopping monitor loop: %s", e)
-
-        if self._event_task:
-            try:
-                await self._event_task
-            except asyncio.CancelledError:
-                pass  # Expected during shutdown
-            except Exception as e:
-                logger.warning("Error stopping event listener: %s", e)
+        tasks = {
+            name: task
+            for name, task in (
+                ("monitor loop", self._task),
+                ("event listener", self._event_task),
+            )
+            if task
+        }
+        await cancel_and_wait(*tasks.values())
+        for name, task in tasks.items():
+            if not task.cancelled() and (error := task.exception()):
+                logger.warning("Error stopping %s: %s", name, error)
 
         logger.info("Monitoring engine stopped")
         logger.info("Event listener stopped")
@@ -297,6 +290,8 @@ class MonitoringEngine:
                 await asyncio.sleep(interval)
 
             except asyncio.CancelledError:
+                if (task := asyncio.current_task()) and task.cancelling():
+                    raise
                 break
             except Exception as e:
                 logger.exception("Error in monitoring loop: %s", e)
