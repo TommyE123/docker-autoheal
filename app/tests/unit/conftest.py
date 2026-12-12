@@ -429,6 +429,7 @@ def isolated_config_manager():
         "_event_log": config_manager._event_log,
         "_custom_health_checks": config_manager._custom_health_checks,
         "_restart_state": config_manager._restart_state,
+        "_legacy_restart_state_unsaved": config_manager._legacy_restart_state_unsaved,
         "_quarantined_containers": config_manager._quarantined_containers,
         "_maintenance_mode": config_manager._maintenance_mode,
         "_maintenance_start_time": config_manager._maintenance_start_time,
@@ -440,6 +441,7 @@ def isolated_config_manager():
     config_manager._event_log = []
     config_manager._custom_health_checks = {}
     config_manager._restart_state = RestartState()
+    config_manager._legacy_restart_state_unsaved = False
     config_manager._quarantined_containers = set()
     config_manager._maintenance_mode = False
     config_manager._maintenance_start_time = None

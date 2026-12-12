@@ -215,8 +215,8 @@ and `PUT /api/config` and Import can't change them; the per-container count is s
 Older versions kept them in `config.json` as `containers.restart_counts` and
 `containers.restart_history`. On the first start after upgrading, Docker Autoheal moves them to
 `restart_state.json` and then removes them from `config.json`; no manual step is needed. If
-`restart_state.json` is missing or unreadable, Docker Autoheal logs a warning and starts with
-no restart history.
+`restart_state.json` is missing, Docker Autoheal recreates it empty. If it is unreadable, Docker
+Autoheal logs a warning and starts with no restart history.
 
 ## See also
 

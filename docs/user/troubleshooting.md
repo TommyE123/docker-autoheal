@@ -68,7 +68,8 @@ count only increases when *it* restarts a container, and it persists across cont
 recreation; Docker's own count resets when the container is recreated and also includes
 restarts from Docker's own `restart:` policy. If you need to reset the tracked count, use
 un-quarantine (which clears it); `PUT /api/config` and configuration import can't change it. You
-can also stop Docker Autoheal and edit `restart_counts` in `restart_state.json`. Quarantine
+can also stop Docker Autoheal and edit `restart_counts` in `restart_state.json` (leave its
+`moved_from_config` field as it is). Quarantine
 is decided by the timestamps in `restart_history` instead: only restarts within
 the last `max_restarts_window_seconds` count towards `max_restarts`, so older restarts age out
 on their own. Counts recorded by versions that did not track timestamps have no history and

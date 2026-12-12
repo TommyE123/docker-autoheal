@@ -191,6 +191,7 @@ def test_restart_state_in_config_json_moves_to_restart_state_json(
     assert _saved(data_dir / "restart_state.json") == {
         "restart_counts": _LEGACY_COUNTS,
         "restart_history": _LEGACY_HISTORY,
+        "moved_from_config": True,
     }
     config_json = _saved(data_dir / "config.json")
     assert config_json["containers"] == {"selected": ["web"]}
@@ -235,7 +236,7 @@ def test_restart_state_json_wins_over_a_copy_left_in_config_json(
 
     assert manager.get_total_restart_count("web") == 9
     assert manager.get_total_restart_count("compose:shop:db") == 0
-    assert "Ignoring the restart state in config.json" in caplog.text
+    assert "Ignoring the restart state left in config.json" in caplog.text
     assert _saved(data_dir / "restart_state.json") == current
     assert "restart_counts" not in _saved(data_dir / "config.json")["containers"]
 
@@ -1198,7 +1199,11 @@ def test_the_move_writes_both_files_indented_and_logs_the_outcome(
 
     state_file = data_dir / "restart_state.json"
     config_file = data_dir / "config.json"
-    expected_state = {"restart_counts": _LEGACY_COUNTS, "restart_history": _LEGACY_HISTORY}
+    expected_state = {
+        "restart_counts": _LEGACY_COUNTS,
+        "restart_history": _LEGACY_HISTORY,
+        "moved_from_config": True,
+    }
     assert state_file.read_text() == json.dumps(expected_state, indent=2)
     assert config_file.read_text() == json.dumps(_saved(config_file), indent=2)
     assert "Moved restart counts and history from config.json to restart_state.json" in (
@@ -1245,7 +1250,7 @@ def test_ignored_legacy_copy_is_logged_with_the_state_file_path(
 
     state_path = data_dir / "restart_state.json"
     assert (
-        f"Ignoring the restart state in config.json, {state_path} already has entries"
+        f"Ignoring the restart state left in config.json, {state_path} already holds the restart state"
         in caplog.messages
     )
     # Counts alone are enough for the file to win; the legacy history is not merged in
@@ -1297,3 +1302,67 @@ def test_failed_restart_state_save_logs_the_error_and_raises(isolated_config_man
         isolated_config_manager.record_restart("web")
 
     assert "Failed to save restart state to disk: disk full" in caplog.messages
+
+
+def test_cleared_history_does_not_come_back_when_the_config_cleanup_failed(
+    isolated_config_manager, monkeypatch
+):
+    data_dir = isolated_config_manager.DATA_DIR
+    _write_legacy_config(data_dir)
+    with _fail_writes_to("config.json"):
+        manager = _reloaded(monkeypatch, isolated_config_manager)
+    # config.json still has the old copy, restart_state.json has the moved state
+    assert _saved(data_dir / "config.json")["containers"]["restart_counts"] == _LEGACY_COUNTS
+
+    for container_id in (*_LEGACY_COUNTS, *_LEGACY_HISTORY):
+        manager.clear_restart_history(container_id)
+    assert _saved(data_dir / "restart_state.json")["restart_counts"] == {}
+
+    restarted = _reloaded(monkeypatch, isolated_config_manager)
+
+    assert restarted.get_total_restart_count("web") == 0
+    assert restarted.get_restart_count("web", window_seconds=_FOREVER) == 0
+    assert "restart_counts" not in _saved(data_dir / "config.json")["containers"]
+
+
+def test_config_saves_keep_the_old_restart_state_until_restart_state_json_is_written(
+    isolated_config_manager, monkeypatch
+):
+    data_dir = isolated_config_manager.DATA_DIR
+    _write_legacy_config(data_dir)
+    with _fail_writes_to("restart_state.json"):
+        manager = _reloaded(monkeypatch, isolated_config_manager)
+
+        # A configuration save while restart_state.json cannot be written must not drop it
+        manager.update_partial_config(monitor=MonitorConfig(interval_seconds=77))
+
+    saved_containers = _saved(data_dir / "config.json")["containers"]
+    assert saved_containers["restart_counts"] == _LEGACY_COUNTS
+    assert saved_containers["restart_history"] == _LEGACY_HISTORY
+    # Only the two old keys are written back, not the marker of restart_state.json
+    assert "moved_from_config" not in saved_containers
+
+    # Restarting Autoheal now completes the move
+    restarted = _reloaded(monkeypatch, isolated_config_manager)
+
+    assert restarted.get_total_restart_count("a" * 64) == 4
+    assert _saved(data_dir / "restart_state.json")["restart_counts"] == _LEGACY_COUNTS
+    assert "restart_counts" not in _saved(data_dir / "config.json")["containers"]
+
+
+def test_config_saves_stop_writing_restart_state_once_restart_state_json_is_saved(
+    isolated_config_manager, monkeypatch
+):
+    data_dir = isolated_config_manager.DATA_DIR
+    _write_legacy_config(data_dir)
+    with _fail_writes_to("restart_state.json"):
+        manager = _reloaded(monkeypatch, isolated_config_manager)
+
+    manager.record_restart("web")  # writes restart_state.json with the moved state
+    manager.update_partial_config(monitor=MonitorConfig(interval_seconds=78))
+
+    assert manager._legacy_restart_state_unsaved is False
+    assert "restart_counts" not in _saved(data_dir / "config.json")["containers"]
+    saved_state = _saved(data_dir / "restart_state.json")
+    assert saved_state["restart_counts"]["web"] == 3
+    assert saved_state["moved_from_config"] is True

@@ -103,14 +103,19 @@ database — all state is JSON files under `/data`.
 
    Restart counts and history are runtime state in `restart_state.json`, separate from the
    user's settings in `config.json`, so recording a restart never rewrites `config.json`, and
-   `update_config()`, `mutate()`, export and import never see them. Older versions kept them
+   `update_config()`, `mutate()`, export and import don't change them (apart from the failed
+   `restart_state.json` write described below). Older versions kept them
    under `containers` in `config.json`; on load, `ConfigManager` takes them from the raw JSON
    before validation, writes `restart_state.json` first and only then rewrites `config.json`
    without them, so a crash in between keeps the rolling window and the next start finishes
-   the move. If the `restart_state.json` write fails, the move is retried on the next start
-unless `config.json` is saved first, which drops the keys. A non-empty `restart_state.json`
-wins over a copy still in `config.json`. A
-   missing or unreadable `restart_state.json` starts empty with a warning.
+   the move. If the `restart_state.json` write fails, `config.json` keeps the keys (config
+   saves write the live restart state back into it) until a `restart_state.json` save succeeds,
+   and the move is retried on the next start. Once moved, `restart_state.json` records that
+   (`moved_from_config`), so a leftover copy in `config.json` is never used again, even after
+   every entry has been cleared. A `restart_state.json` that already has entries also wins over
+   a copy in `config.json`. At startup a missing `restart_state.json` is recreated empty by
+   `initialize_defaults()` (logged at info level) and an unreadable one starts empty with a
+   warning.
 
    A write that fails (full disk, read-only or wrongly permissioned `/data`) is logged and
    raised as `PersistenceError`, and the file keeps its previous contents. Maintenance
@@ -123,7 +128,9 @@ wins over a copy still in `config.json`. A
    `quarantine_container()`, `record_restart()`, `add_event()` and `clear_restart_history()`
    keep the new value in memory and raise, so a failed write cannot weaken quarantine
    protection or undo the record of a restart or release that already happened. The next
-   successful save of the same file writes it out; if Autoheal restarts first, it is lost.
+   successful save of the same file writes it out; if Autoheal restarts first, it is lost
+   (a restart recorded while `restart_state.json` is unwritable is also kept in `config.json`
+   by the next configuration save).
 
    The monitoring engine logs failures from those four methods and carries on. A container
    whose quarantine cannot be saved is still quarantined in memory, with the usual event,
