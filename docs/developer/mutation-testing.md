@@ -11,10 +11,12 @@ has no score threshold, so a low score never fails the workflow. It is complemen
 the coverage reported to Codecov and is deliberately kept out of it.
 
 The maintainer still treats a drop in the mutation score as blocking. When the workflow
-runs on a pull request, compare its score with the baseline in
+runs a full suite on a pull request, compare its score with the baseline in
 `.github/badges/mutation.json` and strengthen the tests rather than merge a drop, unless
 the maintainer agrees. The baseline is a badge value refreshed by a separate workflow, so
-it can lag behind `main`.
+it can lag behind `main`. A focused run (see [CI run](#ci-run)) has no comparable score:
+check each survivor it lists against the diff: those in code the pull request changed are
+its to fix, the rest are pre-existing.
 
 ## Running it locally
 
@@ -66,8 +68,7 @@ function and the changed text, not by name.
 
 ## CI run
 
-`.github/workflows/mutation-testing.yml` runs the same `./mutation.sh`, always the full
-suite. It runs:
+`.github/workflows/mutation-testing.yml` runs the same `./mutation.sh`. It runs:
 
 - automatically on pull requests to `main` that change
   `app/**/*.py` (production code or tests), `requirements-dev.txt` (it pins Mutmut and
@@ -80,8 +81,28 @@ suite. It runs:
 - manually, from the Actions tab (**Mutation Testing** -> **Run
   workflow**).
 
-A run takes about 4-5 minutes on a GitHub-hosted runner (235-327 s per job over eight
-successful runs, of which 214-279 s is the mutation step).
+A full run takes about 15 minutes on a GitHub-hosted runner (11.7-17.3 minutes per job over
+ten pull request runs, median 15.2). So on a pull request,
+`.github/scripts/mutation_targets.py` chooses what to run from the changed files:
+
+- **focused**: only the mutants of the production modules the pull request changes, plus the
+  `app` modules that its changed unit tests import or patch. This takes about a minute.
+  The comment lists the modules and the survivors (first 20) instead of a score, because the
+  percentage of a partial run is not comparable with the baseline;
+- **none**: nothing mutable is affected (for example only integration tests or
+  `__init__.py` files changed), so the run is skipped and the comment says so;
+- **full**: the whole suite, as before, whenever a focused run could miss a regression. That is when
+  `pyproject.toml`, `pytest.ini`, `.coveragerc`, `mutation.sh`, `requirements-dev.txt`, the
+  `Dockerfile`, the workflow or the selection script change, when shared test code (a
+  `conftest.py` or helper) changes, when a unit test is deleted, renamed or cannot be parsed,
+  when more than eight modules are affected, or when the changed files cannot be listed.
+
+A focused run follows imports and `app.x.y` string literals in changed tests, not indirect
+reach (a test driving code through `app.main`) or names built at runtime, so it can miss a
+weakened assertion on code behind them; the full run on `main` still catches that.
+
+Manual runs are always full. The selection script has its own unit test,
+`app/tests/unit/test_mutation_targets.py`.
 
 The workflow:
 

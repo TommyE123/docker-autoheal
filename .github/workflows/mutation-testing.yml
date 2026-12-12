@@ -1,10 +1,13 @@
 name: Mutation Testing
 
 # Informational only: never a required check, never a merge gate, and no
-# mutation-score threshold. Runs the full suite on demand and on pull requests
-# that change Python code or tests, or the mutation tooling. Not on pushes to
-# main (nothing consumes that result: the badge comes from the updater) and not
-# on Release Please pull requests (they only bump the version string).
+# mutation-score threshold. Runs on demand and on pull requests that change
+# Python code or tests, or the mutation tooling. A pull request run is focused on
+# the modules the change affects (.github/scripts/mutation_targets.py) and falls
+# back to the full suite when a focused run cannot be trusted; manual runs are
+# always full. Not on pushes to main (nothing consumes that result: the badge
+# comes from the updater) and not on Release Please pull requests (they only
+# bump the version string).
 # It never changes the tracked .github/badges/mutation.json: only
 # update-mutation-results.yml refreshes that file.
 # See docs/developer/mutation-testing.md for how to read the results.
@@ -17,6 +20,9 @@ on:
       - "requirements-dev.txt"
       - "pyproject.toml"
       - "mutation.sh"
+      - "pytest.ini"
+      - ".coveragerc"
+      - ".github/scripts/mutation_targets.py"
       - ".github/workflows/mutation-testing.yml"
       - "Dockerfile" # selects the Python version the job runs on
   workflow_dispatch:
@@ -39,14 +45,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     # For the pull request comment job below.
+    # A full run fills steps.score, a focused run steps.focused; the other is empty.
     outputs:
+      mode: ${{ steps.targets.outputs.mode }}
+      modules: ${{ steps.targets.outputs.modules }}
+      reason: ${{ steps.targets.outputs.reason }}
       score: ${{ steps.score.outputs.score }}
       baseline: ${{ steps.score.outputs.baseline }}
-      total: ${{ steps.score.outputs.total }}
-      killed: ${{ steps.score.outputs.killed }}
-      timeout: ${{ steps.score.outputs.timeout }}
-      survived: ${{ steps.score.outputs.survived }}
+      total: ${{ steps.score.outputs.total || steps.focused.outputs.total }}
+      killed: ${{ steps.score.outputs.killed || steps.focused.outputs.killed }}
+      timeout: ${{ steps.score.outputs.timeout || steps.focused.outputs.timeout }}
+      survived: ${{ steps.score.outputs.survived || steps.focused.outputs.survived }}
       no_tests: ${{ steps.score.outputs.no_tests }}
+      survivors: ${{ steps.focused.outputs.survivors }}
 
     steps:
       - name: Checkout code
@@ -77,13 +88,54 @@ jobs:
           python -m pip install --only-binary :all: --upgrade pip
           pip install --only-binary :all: -r requirements-dev.txt
 
-      # Deletes mutants/ first, so no earlier Mutmut state can be reused.
+      # Pull requests are focused on what they change; anything else is a full run.
+      - name: Select mutants
+        id: targets
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            python .github/scripts/mutation_targets.py >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "mode=full"
+              echo "modules="
+              echo "reason=$EVENT_NAME runs always use the full suite"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      # Deletes mutants/ first, so no earlier Mutmut state can be reused. Mutmut fails when
+      # no selected glob matches a mutant (for example a module whose functions are all
+      # decorated, which it does not mutate); that is "nothing to check", not a CI failure.
       - name: Run mutation testing
-        run: ./mutation.sh
+        if: ${{ steps.targets.outputs.mode != 'none' }}
+        env:
+          MODE: ${{ steps.targets.outputs.mode }}
+          MODULES: ${{ steps.targets.outputs.modules }}
+        run: |
+          globs=()
+          if [ "$MODE" = "focused" ]; then
+            for module in $MODULES; do globs+=("$module.*"); done
+            if [ "${#globs[@]}" -eq 0 ]; then
+              echo "::error::A focused run needs at least one module" >&2
+              exit 1
+            fi
+          fi
+          status=0
+          ./mutation.sh "${globs[@]}" > "$RUNNER_TEMP/mutation.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/mutation.log"
+          if [ "$status" -ne 0 ]; then
+            if [ "$MODE" = "focused" ] && grep -q "but nothing matches" "$RUNNER_TEMP/mutation.log"; then
+              echo "No mutants in the selected modules; nothing to check."
+              exit 0
+            fi
+            exit "$status"
+          fi
 
       # Runs only after a successful mutation run, so a failed run reports one
       # error instead of a second one from missing results.
       - name: Export results and summary
+        if: ${{ steps.targets.outputs.mode == 'full' }}
         run: |
           mutmut export-cicd-stats
           # The score as `mutmut badge` computes it for the README badge: the single
@@ -113,6 +165,7 @@ jobs:
       # "NN.N%".
       - name: Compute score
         id: score
+        if: ${{ steps.targets.outputs.mode == 'full' }}
         shell: bash # -eo pipefail, so a failed jq or grep in the score pipeline is not masked by tr
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -129,6 +182,45 @@ jobs:
           fi
           baseline=$(jq -r '.message // empty' <<<"$badge" | grep -E '^[0-9]+(\.[0-9]+)?%$' | tr -d '%' || true)
           echo "baseline=$baseline" >> "$GITHUB_OUTPUT"
+
+      # A focused run leaves every other mutant "not checked", and the score Mutmut computes
+      # counts those, so it is not comparable with main's. Report counts and survivors instead.
+      - name: Summarise focused run
+        id: focused
+        if: ${{ steps.targets.outputs.mode == 'focused' }}
+        env:
+          MODULES: ${{ steps.targets.outputs.modules }}
+        run: |
+          results="mutants/mutation-results.txt"
+          { mutmut results --all true | grep -v ': not checked$' | sed 's/^ *//'; } > "$results" || true
+          killed=$(grep -c ': killed$' "$results" || true)
+          timeout=$(grep -c ': timeout$' "$results" || true)
+          survived=$(grep -c ': survived$' "$results" || true)
+          total=$(wc -l < "$results")
+          survivors=$(grep ': survived$' "$results" | sed 's/: survived$//' | head -n 20 || true)
+          delimiter="EOF_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+          {
+            echo "total=$total"
+            echo "killed=$killed"
+            echo "timeout=$timeout"
+            echo "survived=$survived"
+            echo "survivors<<$delimiter"
+            echo "$survivors"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "## Mutation testing (focused run)"
+            echo
+            echo "Mutmut $(mutmut --version | awk '{print $NF}'), Python $(python -V | awk '{print $2}'), commit \`${GITHUB_SHA}\` (\`${GITHUB_REF}\`)"
+            echo
+            echo "Modules: $MODULES"
+            echo
+            echo "| Checked | Killed | Timeout | Survived |"
+            echo "|---|---|---|---|"
+            echo "| $total | $killed | $timeout | $survived |"
+            echo
+            echo "Only the mutants of the selected modules ran, so there is no score comparable with main's. Survivors are listed in \`mutation-results.txt\` in the \`mutation-results\` artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload mutation results
         if: ${{ !cancelled() }}
@@ -157,6 +249,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      MODE: ${{ needs.mutation-testing.outputs.mode }}
+      MODULES: ${{ needs.mutation-testing.outputs.modules }}
+      REASON: ${{ needs.mutation-testing.outputs.reason }}
+      SURVIVORS: ${{ needs.mutation-testing.outputs.survivors }}
       SCORE: ${{ needs.mutation-testing.outputs.score }}
       BASELINE: ${{ needs.mutation-testing.outputs.baseline }}
       TOTAL: ${{ needs.mutation-testing.outputs.total }}
@@ -169,31 +265,73 @@ jobs:
       - name: Create or update the comment
         run: |
           marker="<!-- mutation-score-comment -->"
-          score=$(printf '%.1f' "$SCORE")
-          if [ -n "$BASELINE" ]; then
-            change=$(awk -v n="$score" -v o="$BASELINE" 'BEGIN {
-              d = sprintf("%.1f", n - o)
-              v = d + 0
-              if (v > 0) print "🟢 +" d
-              else if (v < 0) print "🔴 " d
-              else print "➖ no change"
-            }')
-            base="$BASELINE%"
+          details="[details]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+          if [ "$MODE" = "none" ]; then
+            {
+              echo "$marker"
+              echo "### 🧬 Mutation testing"
+              echo
+              echo "Nothing to check: $REASON. The full suite runs from the results updater on main."
+              echo
+              echo "<sub>\`${HEAD_SHA:0:7}\` · $details · informational, never blocks a merge</sub>"
+            } > "$RUNNER_TEMP/comment.md"
+          elif [ "$MODE" = "focused" ]; then
+            read -r -a module_list <<< "$MODULES"
+            modules=$(printf "\`%s\` " "${module_list[@]}")
+            {
+              echo "$marker"
+              echo "### 🧬 Mutation testing (focused run)"
+              echo
+              echo "Modules: $modules"
+              echo
+              echo "| Checked | Killed | Timeout | Survived |"
+              echo "|:-:|:-:|:-:|:-:|"
+              echo "| $TOTAL | $KILLED | $TIMEOUT | $SURVIVED |"
+              echo
+              if [ "$TOTAL" = "0" ]; then
+                echo "The selected modules contain no mutants."
+                echo
+              fi
+              if [ "${SURVIVED:-0}" != "0" ]; then
+                echo "<details><summary>Survivors (first 20 of $SURVIVED)</summary>"
+                echo
+                echo '```'
+                printf '%s\n' "$SURVIVORS"
+                echo '```'
+                echo "</details>"
+                echo
+              fi
+              echo "<sub>Focused run, not comparable with the score on main. \`${HEAD_SHA:0:7}\` · $details · informational, never blocks a merge</sub>"
+            } > "$RUNNER_TEMP/comment.md"
           else
-            change="n/a"
-            base="n/a"
+            score=$(printf '%.1f' "$SCORE")
+            if [ -n "$BASELINE" ]; then
+              change=$(awk -v n="$score" -v o="$BASELINE" 'BEGIN {
+                d = sprintf("%.1f", n - o)
+                v = d + 0
+                if (v > 0) print "🟢 +" d
+                else if (v < 0) print "🔴 " d
+                else print "➖ no change"
+              }')
+              base="$BASELINE%"
+            else
+              change="n/a"
+              base="n/a"
+            fi
+            {
+              echo "$marker"
+              echo "### 🧬 Mutation score"
+              echo
+              echo "| Main | This PR | Change |"
+              echo "|:-:|:-:|:-:|"
+              echo "| $base | **$score%** | $change |"
+              echo
+              echo "Full suite: $REASON."
+              echo
+              echo -n "<sub>Killed $KILLED · Timeout $TIMEOUT · Survived $SURVIVED · No tests $NO_TESTS (of $TOTAL) · "
+              echo "\`${HEAD_SHA:0:7}\` · $details · informational, never blocks a merge</sub>"
+            } > "$RUNNER_TEMP/comment.md"
           fi
-          {
-            echo "$marker"
-            echo "### 🧬 Mutation score"
-            echo
-            echo "| Main | This PR | Change |"
-            echo "|:-:|:-:|:-:|"
-            echo "| $base | **$score%** | $change |"
-            echo
-            echo -n "<sub>Killed $KILLED · Timeout $TIMEOUT · Survived $SURVIVED · No tests $NO_TESTS (of $TOTAL) · "
-            echo "\`${HEAD_SHA:0:7}\` · [details]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) · informational, never blocks a merge</sub>"
-          } > "$RUNNER_TEMP/comment.md"
 
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
             --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"$marker\"))) | .id" | head -n1)
