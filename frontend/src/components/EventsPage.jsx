@@ -14,6 +14,7 @@ import {
   Form,
 } from "react-bootstrap";
 import { clearEvents } from "../services/api";
+import { useAlert } from "../hooks/useAlert";
 import { eventsQuery, containersQuery } from "../queries";
 import { POLL_INTERVAL_MS } from "../queryClient";
 import { EVENT_TYPES } from "../constants/eventTypes";
@@ -32,7 +33,7 @@ function EventsPage() {
   const id = useId();
   const confirmationTitleId = `${id}-confirm-clear-events-title`;
   const queryClient = useQueryClient();
-  const [alert, setAlert] = useState(null);
+  const { alert, showAlert, clearAlert } = useAlert();
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [eventType, setEventType] = useState("");
   const [container, setContainer] = useState("");
@@ -73,18 +74,10 @@ function EventsPage() {
       // Drop any poll still in flight: it may carry the events just deleted.
       await queryClient.cancelQueries({ queryKey: ["events"] });
       queryClient.setQueriesData({ queryKey: ["events"] }, []);
-      setAlert({
-        type: "success",
-        message: "All events cleared successfully!",
-      });
-      setTimeout(() => setAlert(null), 3000);
+      showAlert("success", "All events cleared successfully!");
     } catch (error) {
       console.error("Failed to clear events:", error);
-      setAlert({
-        type: "danger",
-        message: "Failed to clear events. Please try again.",
-      });
-      setTimeout(() => setAlert(null), 5000);
+      showAlert("danger", "Failed to clear events. Please try again.");
     }
   };
 
@@ -204,9 +197,9 @@ function EventsPage() {
 
         {alert && (
           <Alert
-            variant={alert.type}
+            variant={alert.variant}
             dismissible
-            onClose={() => setAlert(null)}
+            onClose={clearAlert}
             className="alert-floating mb-3"
           >
             {alert.message}

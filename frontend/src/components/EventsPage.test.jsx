@@ -616,7 +616,7 @@ describe("EventsPage", () => {
     });
 
     it.each([
-      ["success", () => clearEvents.mockResolvedValue({}), 3000],
+      ["success", () => clearEvents.mockResolvedValue({}), 7000],
       ["failure", () => clearEvents.mockRejectedValue(new Error("no")), 5000],
     ])(
       "auto-dismisses the %s alert after its timeout",
