@@ -70,13 +70,16 @@ describe("api service", () => {
     expect(lastCall().url).toBe("/api/events?limit=100");
   });
 
-  it("passes an abort signal through to fetch for events and containers", async () => {
+  it("passes an abort signal through to fetch for events, containers and system status", async () => {
     const { signal } = new AbortController();
 
     await api.getEvents(50, {}, { signal });
     expect(lastCall().init.signal).toBe(signal);
 
     await api.getContainers(true, { signal });
+    expect(lastCall().init.signal).toBe(signal);
+
+    await api.getSystemStatus({ signal });
     expect(lastCall().init.signal).toBe(signal);
   });
 
