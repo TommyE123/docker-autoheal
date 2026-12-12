@@ -496,7 +496,7 @@ class ConfigManager:
                 )
                 return state
         try:
-            _atomic_write_json(self.CONFIG_FILE, stripped_config, indent=2, default=str)
+            _atomic_write_json(self.CONFIG_FILE, stripped_config, indent=2)
         except OSError as error:
             logger.warning(
                 "Could not remove the old restart state from %s: %s", self.CONFIG_FILE, error

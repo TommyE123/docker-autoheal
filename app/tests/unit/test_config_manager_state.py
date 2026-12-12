@@ -302,7 +302,9 @@ def test_unreadable_restart_state_in_config_json_is_dropped_without_resetting_co
 
     assert manager.get_config().containers.selected == ["web"]
     assert manager.get_total_restart_count("web") == 0
-    assert "Discarding unreadable restart state in config.json" in caplog.text
+    (message,) = [m for m in caplog.messages if m.startswith("Discarding unreadable")]
+    assert message.startswith("Discarding unreadable restart state in config.json: ")
+    assert "validation error" in message
     assert "many" not in caplog.text
     assert _saved(data_dir / "config.json")["containers"] == {"selected": ["web"]}
 
@@ -1168,3 +1170,130 @@ def test_failed_update_partial_config_restores_the_previous_config(isolated_conf
     assert manager.get_config().monitor.interval_seconds == 45
     assert manager.get_config() == before
     assert manager.CONFIG_FILE.read_bytes() == saved_before
+
+
+@pytest.mark.parametrize(
+    ("counts", "history", "expected"),
+    [
+        ({}, {}, True),
+        ({"web": 1}, {}, False),
+        ({}, {"web": [1.0]}, False),
+        ({"web": 1}, {"web": [1.0]}, False),
+    ],
+)
+def test_restart_state_is_empty_only_when_both_dicts_are_empty(counts, history, expected):
+    state = config_manager_module.RestartState(restart_counts=counts, restart_history=history)
+
+    assert state.is_empty() is expected
+
+
+def test_the_move_writes_both_files_indented_and_logs_the_outcome(
+    isolated_config_manager, monkeypatch, caplog
+):
+    data_dir = isolated_config_manager.DATA_DIR
+    _write_legacy_config(data_dir)
+
+    with caplog.at_level("INFO"):
+        _reloaded(monkeypatch, isolated_config_manager)
+
+    state_file = data_dir / "restart_state.json"
+    config_file = data_dir / "config.json"
+    expected_state = {"restart_counts": _LEGACY_COUNTS, "restart_history": _LEGACY_HISTORY}
+    assert state_file.read_text() == json.dumps(expected_state, indent=2)
+    assert config_file.read_text() == json.dumps(_saved(config_file), indent=2)
+    assert "Moved restart counts and history from config.json to restart_state.json" in (
+        caplog.messages
+    )
+
+
+def test_move_failure_logs_name_the_file_and_the_error(
+    isolated_config_manager, monkeypatch, caplog
+):
+    data_dir = isolated_config_manager.DATA_DIR
+    _write_legacy_config(data_dir)
+
+    with _fail_writes_to("restart_state.json"):
+        _reloaded(monkeypatch, isolated_config_manager)
+
+    state_path = data_dir / "restart_state.json"
+    assert (
+        f"Could not write {state_path}, keeping restart state in config.json for now: disk full"
+        in caplog.messages
+    )
+
+    caplog.clear()
+    _write_legacy_config(data_dir)
+    with _fail_writes_to("config.json"):
+        _reloaded(monkeypatch, isolated_config_manager)
+
+    config_path = data_dir / "config.json"
+    assert (
+        f"Could not remove the old restart state from {config_path}: disk full" in caplog.messages
+    )
+
+
+def test_ignored_legacy_copy_is_logged_with_the_state_file_path(
+    isolated_config_manager, monkeypatch, caplog
+):
+    data_dir = isolated_config_manager.DATA_DIR
+    _write_legacy_config(data_dir)
+    only_counts = {"restart_counts": {"web": 9}, "restart_history": {}}
+    (data_dir / "restart_state.json").write_text(json.dumps(only_counts))
+
+    with caplog.at_level("INFO"):
+        manager = _reloaded(monkeypatch, isolated_config_manager)
+
+    state_path = data_dir / "restart_state.json"
+    assert (
+        f"Ignoring the restart state in config.json, {state_path} already has entries"
+        in caplog.messages
+    )
+    # Counts alone are enough for the file to win; the legacy history is not merged in
+    assert manager.get_total_restart_count("web") == 9
+    assert manager.get_restart_count("web", window_seconds=_FOREVER) == 0
+
+
+def test_unreadable_restart_state_file_logs_its_path_and_the_error(
+    isolated_config_manager, monkeypatch, caplog
+):
+    data_dir = isolated_config_manager.DATA_DIR
+    state_path = data_dir / "restart_state.json"
+    state_path.write_text("{")
+
+    _reloaded(monkeypatch, isolated_config_manager)
+
+    (message,) = [m for m in caplog.messages if m.startswith("Could not load restart state")]
+    assert message.startswith(f"Could not load restart state from {state_path}: Expecting ")
+    assert message.endswith(", starting with no restart history")
+
+
+def test_missing_restart_state_file_logs_its_path(isolated_config_manager, caplog):
+    # A new ConfigManager recreates a missing default file on startup, so call the reader
+    state_path = isolated_config_manager.DATA_DIR / "restart_state.json"
+    state_path.unlink(missing_ok=True)
+
+    state = isolated_config_manager._read_restart_state_file()
+
+    assert state.is_empty()
+    assert (
+        f"Restart state file {state_path} not found, starting with no restart history"
+        in caplog.messages
+    )
+
+
+def test_saving_restart_state_writes_indented_json_and_logs_at_debug(
+    isolated_config_manager, caplog
+):
+    with caplog.at_level("DEBUG"):
+        isolated_config_manager.record_restart("web")
+
+    state_file = isolated_config_manager.RESTART_STATE_FILE
+    assert state_file.read_text() == json.dumps(_saved(state_file), indent=2)
+    assert "Restart state saved to disk" in caplog.messages
+
+
+def test_failed_restart_state_save_logs_the_error_and_raises(isolated_config_manager, caplog):
+    with _fail_writes_to("restart_state.json"), pytest.raises(PersistenceError):
+        isolated_config_manager.record_restart("web")
+
+    assert "Failed to save restart state to disk: disk full" in caplog.messages
