@@ -122,3 +122,12 @@ def test_changed_files_lists_paths_from_git(tmp_path):
     git("add", ".")
     git("commit", "-qm", "change")
     assert mt._changed_files("HEAD^1", tmp_path) == ["two file.py"]
+
+
+@pytest.mark.parametrize("base", ["--output=x", "-p", "a b", "", "a;b"])
+def test_unsafe_revisions_are_rejected_and_run_full(tmp_path, base, monkeypatch, capsys):
+    with pytest.raises(ValueError, match="unsafe revision"):
+        mt._changed_files(base, tmp_path)
+    monkeypatch.chdir(tmp_path)
+    mt.main(["x", base])
+    assert capsys.readouterr().out.startswith("mode=full\n")

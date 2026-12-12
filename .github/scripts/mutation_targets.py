@@ -38,6 +38,8 @@ FULL_RUN_FILES = frozenset(
 )
 
 _DOTTED_APP = re.compile(r"app(\.[A-Za-z_]\w*)+")
+# A git revision: no leading dash, so it can never be read as an option.
+_SAFE_REV = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./^~@-]*")
 
 
 @dataclass(frozen=True)
@@ -120,8 +122,10 @@ def plan(changed: list[str], root: Path) -> Plan:
 
 
 def _changed_files(base: str, root: Path) -> list[str]:
+    if not _SAFE_REV.fullmatch(base):
+        raise ValueError(f"unsafe revision: {base!r}")
     out = subprocess.run(  # noqa: S603 - fixed git command, ``base`` is a ref from the workflow
-        ["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD"],  # noqa: S607
+        ["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--"],  # noqa: S607
         cwd=root,
         capture_output=True,
         text=True,
@@ -135,7 +139,7 @@ def main(argv: list[str]) -> int:
     base = argv[1] if len(argv) > 1 else "HEAD^1"
     try:
         result = plan(_changed_files(base, Path.cwd()), Path.cwd())
-    except OSError, subprocess.CalledProcessError:
+    except OSError, ValueError, subprocess.CalledProcessError:
         result = Plan("full", (), "the changed files could not be listed")
     sys.stdout.write(
         f"mode={result.mode}\nmodules={' '.join(result.modules)}\nreason={result.reason}\n"
