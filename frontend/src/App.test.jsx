@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
+
+import { renderWithQueryClient } from "./test/renderWithQueryClient";
 
 vi.mock("./services/api", () => ({
   getSystemStatus: vi.fn(),
@@ -47,7 +49,7 @@ describe("App", () => {
       },
     });
 
-    render(
+    renderWithQueryClient(
       <MemoryRouter initialEntries={["/"]}>
         <App />
       </MemoryRouter>,
@@ -70,7 +72,7 @@ describe("App", () => {
       },
     });
 
-    render(
+    renderWithQueryClient(
       <MemoryRouter initialEntries={["/containers"]}>
         <App />
       </MemoryRouter>,
@@ -97,7 +99,7 @@ describe("App error, toast and refresh handling", () => {
   it("logs the failure and renders no dashboard when the status request fails", async () => {
     getSystemStatus.mockRejectedValue(new Error("Network Error"));
 
-    render(
+    renderWithQueryClient(
       <MemoryRouter initialEntries={["/containers"]}>
         <App />
       </MemoryRouter>,
@@ -118,7 +120,7 @@ describe("App error, toast and refresh handling", () => {
       .mockRejectedValueOnce(new Error("Network Error"))
       .mockResolvedValue({ data: activeStatus });
 
-    render(
+    renderWithQueryClient(
       <MemoryRouter initialEntries={["/containers"]}>
         <App />
       </MemoryRouter>,
@@ -148,7 +150,7 @@ describe("App error, toast and refresh handling", () => {
     enableMaintenanceMode.mockRejectedValue(new Error("500"));
     const user = userEvent.setup();
 
-    render(
+    renderWithQueryClient(
       <MemoryRouter initialEntries={["/containers"]}>
         <App />
       </MemoryRouter>,
@@ -184,7 +186,7 @@ describe("App error, toast and refresh handling", () => {
     enableMaintenanceMode.mockResolvedValue({});
     const user = userEvent.setup();
 
-    render(
+    renderWithQueryClient(
       <MemoryRouter initialEntries={["/containers"]}>
         <App />
       </MemoryRouter>,
@@ -215,7 +217,7 @@ describe("App error, toast and refresh handling", () => {
     disableMaintenanceMode.mockResolvedValue({});
     const user = userEvent.setup();
 
-    render(
+    renderWithQueryClient(
       <MemoryRouter initialEntries={["/containers"]}>
         <App />
       </MemoryRouter>,
@@ -237,7 +239,7 @@ describe("App error, toast and refresh handling", () => {
   it("refreshes status when the tab becomes visible, but not when it is hidden", async () => {
     getSystemStatus.mockResolvedValue({ data: activeStatus });
 
-    render(
+    renderWithQueryClient(
       <MemoryRouter initialEntries={["/containers"]}>
         <App />
       </MemoryRouter>,
