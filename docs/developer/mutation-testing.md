@@ -92,16 +92,21 @@ ten pull request runs, median 15.2). So on a pull request,
   percentage of a partial run is not comparable with the baseline;
 - **none**: nothing mutable is affected (for example only integration tests or
   `__init__.py` files changed), so the run is skipped and the comment says so;
-- **full**: the whole suite, as before, whenever a focused run could miss a regression. That is when
-  `pyproject.toml`, `pytest.ini`, `.coveragerc`, `mutation.sh`, `requirements-dev.txt`, the
-  `Dockerfile`, the workflow or the selection script change, when shared test code (a
-  `conftest.py`, a helper, or a test module that other tests import) changes, when a changed
-  `__init__.py` defines functions, when a unit test is deleted, renamed or cannot be parsed,
-  when more than eight modules are affected, or when the changed files cannot be listed.
+- **full**: the whole suite, as before, whenever a focused run could miss a regression. That is
+  when `pyproject.toml`, `pytest.ini`, `.coveragerc`, `mutation.sh`, `requirements.txt` (when
+  another change starts the run), `requirements-dev.txt`, the `Dockerfile`, the workflow or the
+  selection script change, when shared test code (a `conftest.py`, a helper, or a test module that
+  other tests import) changes, when a changed test names `app` code that no mutant can be selected
+  for (for example only the bare `app` package), when a changed `__init__.py` defines functions,
+  when a unit test is deleted, renamed or cannot be parsed, when more than eight modules are
+  affected, or when the changed files cannot be listed.
 
-A focused run follows imports and `app.x.y` string literals in changed tests, not indirect
-reach (a test driving code through `app.main`) or names built at runtime, so it can miss a
-weakened assertion on code behind them; the full run on `main` still catches that.
+A focused run follows imports and `app.x.y` string literals in changed tests. A test that
+imports from `conftest.py` or asks for one of its fixtures also selects the modules conftest
+imports (the engine, Docker client and notification code), which usually makes such a run
+large or full. It does not follow indirect reach (a test driving code through `app.main`) or
+names built at runtime, so it can miss a weakened assertion on code behind them; the full run
+on `main` still catches that.
 
 Manual runs are always full. The selection script has its own unit test,
 `app/tests/unit/test_mutation_targets.py`.

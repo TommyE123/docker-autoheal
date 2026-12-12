@@ -17,6 +17,7 @@ import ast
 import re
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +31,7 @@ FULL_RUN_FILES = frozenset(
         "pytest.ini",
         ".coveragerc",
         "mutation.sh",
+        "requirements.txt",
         "requirements-dev.txt",
         "Dockerfile",
         ".github/workflows/mutation-testing.yml",
@@ -56,12 +58,77 @@ def _module_of(path: str) -> str:
 
 
 def _resolve(dotted: str, root: Path) -> str | None:
-    """Longest prefix of ``dotted`` that is a module file under ``root``, else None."""
+    """Longest prefix of ``dotted`` that is a module file or a package under ``root``.
+
+    A package (a directory with ``__init__.py``) counts, so ``from app.pkg import name`` maps to
+    ``app.pkg`` even when ``name`` is only re-exported there. The bare ``app`` package is not a
+    useful target (``app.*`` is every mutant), so it never resolves.
+    """
     parts = dotted.split(".")
-    for end in range(len(parts), 0, -1):
-        if root.joinpath(*parts[:end]).with_suffix(".py").is_file():
+    for end in range(len(parts), 1, -1):
+        base = root.joinpath(*parts[:end])
+        if base.with_suffix(".py").is_file() or (base / "__init__.py").is_file():
             return ".".join(parts[:end])
     return None
+
+
+def _mutmut_ignored_tests(root: Path) -> set[str]:
+    """Tests that pyproject.toml tells mutmut not to run, so they cannot change a verdict."""
+    try:
+        config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+        args = config["tool"]["mutmut"]["pytest_add_cli_args_test_selection"]
+        return {a.removeprefix("--ignore=") for a in args if str(a).startswith("--ignore=")}
+    except OSError, ValueError, KeyError, TypeError:
+        return set()
+
+
+CONFTEST = "app/tests/unit/conftest.py"
+
+
+def _conftest_modules(root: Path) -> tuple[set[str], set[str]]:
+    """Fixture names and production modules of ``conftest.py`` (what a fixture can reach)."""
+    try:
+        tree = ast.parse((root / CONFTEST).read_text(encoding="utf-8"))
+    except OSError, SyntaxError, UnicodeDecodeError:
+        return set(), set()
+    fixtures = {
+        n.name
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and any("fixture" in ast.unparse(d) for d in n.decorator_list)
+    }
+    resolved = {_resolve(name, root) for name in _app_names(tree)}
+    return fixtures, {m for m in resolved if m and not _is_test_module(m)}
+
+
+def _uses_conftest(tree: ast.AST, names: set[str], fixtures: set[str]) -> bool:
+    """True when a test imports from conftest or asks for one of its fixtures by name."""
+    if any(
+        n == "app.tests.unit.conftest" or n.startswith("app.tests.unit.conftest.") for n in names
+    ):
+        return True
+    args = {
+        a.arg
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for a in (*n.args.posonlyargs, *n.args.args, *n.args.kwonlyargs)
+    }
+    marked = {
+        a.value
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and "usefixtures" in ast.unparse(n.func)
+        for a in n.args
+        if isinstance(a, ast.Constant) and isinstance(a.value, str)
+    }
+    return bool((args | marked) & fixtures)
+
+
+def _is_test_module(module: str) -> bool:
+    return module == "app.tests" or module.startswith("app.tests.")
+
+
+def _is_package(module: str, root: Path) -> bool:
+    return (root.joinpath(*module.split(".")) / "__init__.py").is_file()
 
 
 def _app_names(tree: ast.AST) -> set[str]:
@@ -110,8 +177,26 @@ def _unit_test_modules(path: str, root: Path) -> set[str] | str:
         return "a changed unit test could not be parsed"
     if _imported_by_other_tests(path, root):
         return "a changed unit test is imported by other tests"
-    resolved = {_resolve(name, root) for name in _app_names(tree)}
-    return {m for m in resolved if m and not m.startswith("app.tests.")}
+    names = _app_names(tree)
+    resolved = {_resolve(name, root) for name in names}
+    modules = {m for m in resolved if m and not _is_test_module(m)}
+    # ``from app.pkg import mod`` resolves to the package and to ``app.pkg.mod``: keep only the
+    # module, unless the package's ``__init__.py`` defines functions that could be mutated or
+    # another name (a re-export such as ``from app.pkg import func``) resolves to the package.
+    modules -= {
+        m
+        for m in modules
+        if _is_package(m, root)
+        and any(o.startswith(f"{m}.") for o in modules)
+        and not _has_code(root.joinpath(*m.split("."), "__init__.py"))
+        and not any(n != m and _resolve(n, root) == m for n in names)
+    }
+    fixtures, conftest_modules = _conftest_modules(root)
+    if _uses_conftest(tree, names, fixtures):
+        modules |= conftest_modules  # fixtures inject the modules conftest builds
+    if names and not modules:
+        return "a changed unit test reaches production code only indirectly (for example conftest)"
+    return modules
 
 
 def _has_code(path: Path) -> bool:
@@ -126,13 +211,16 @@ def _has_code(path: Path) -> bool:
 def plan(changed: list[str], root: Path) -> Plan:
     """Decide the run from the pull request's changed paths (``--no-renames`` form)."""
     modules: set[str] = set()
+    ignored = _mutmut_ignored_tests(root)
     for path in changed:
         if path in FULL_RUN_FILES:
             return Plan("full", (), f"{path} changed")
         if not (path.startswith("app/") and path.endswith(".py")):
             continue
-        if path.startswith("app/tests/integration/"):
-            continue  # the mutation run does not collect integration tests
+        if path.startswith("app/tests/integration/") or (
+            path in ignored and not _imported_by_other_tests(path, root)
+        ):
+            continue  # the mutation run does not collect these tests
         if path.startswith("app/tests/"):
             found = _unit_test_modules(path, root)
             if isinstance(found, str):

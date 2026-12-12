@@ -56,7 +56,7 @@ jobs:
       killed: ${{ steps.score.outputs.killed || steps.focused.outputs.killed }}
       timeout: ${{ steps.score.outputs.timeout || steps.focused.outputs.timeout }}
       survived: ${{ steps.score.outputs.survived || steps.focused.outputs.survived }}
-      no_tests: ${{ steps.score.outputs.no_tests }}
+      no_tests: ${{ steps.score.outputs.no_tests || steps.focused.outputs.no_tests }}
       survivors: ${{ steps.focused.outputs.survivors }}
 
     steps:
@@ -198,6 +198,7 @@ jobs:
           killed=$(grep -c ': killed$' "$results" || true)
           timeout=$(grep -c ': timeout$' "$results" || true)
           survived=$(grep -c ': survived$' "$results" || true)
+          no_tests=$(grep -c ': no tests$' "$results" || true)
           total=$(wc -l < "$results")
           survivors=$(grep ': survived$' "$results" | sed 's/: survived$//' | head -n 20 || true)
           delimiter="EOF_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
@@ -206,6 +207,7 @@ jobs:
             echo "killed=$killed"
             echo "timeout=$timeout"
             echo "survived=$survived"
+            echo "no_tests=$no_tests"
             echo "survivors<<$delimiter"
             echo "$survivors"
             echo "$delimiter"
@@ -217,9 +219,9 @@ jobs:
             echo
             echo "Modules: $MODULES"
             echo
-            echo "| Checked | Killed | Timeout | Survived |"
-            echo "|---|---|---|---|"
-            echo "| $total | $killed | $timeout | $survived |"
+            echo "| Checked | Killed | Timeout | Survived | No tests |"
+            echo "|---|---|---|---|---|"
+            echo "| $total | $killed | $timeout | $survived | $no_tests |"
             echo
             echo "Only the mutants of the selected modules ran, so there is no score comparable with main's. Survivors are listed in \`mutation-results.txt\` in the \`mutation-results\` artifact."
           } >> "$GITHUB_STEP_SUMMARY"
@@ -286,11 +288,11 @@ jobs:
               echo
               echo "Modules: $modules"
               echo
-              echo "| Checked | Killed | Timeout | Survived |"
-              echo "|:-:|:-:|:-:|:-:|"
-              echo "| $TOTAL | $KILLED | $TIMEOUT | $SURVIVED |"
+              echo "| Checked | Killed | Timeout | Survived | No tests |"
+              echo "|:-:|:-:|:-:|:-:|:-:|"
+              echo "| ${TOTAL:-0} | ${KILLED:-0} | ${TIMEOUT:-0} | ${SURVIVED:-0} | ${NO_TESTS:-0} |"
               echo
-              if [ "$TOTAL" = "0" ]; then
+              if [ "${TOTAL:-0}" = "0" ]; then
                 echo "The selected modules contain no mutants."
                 echo
               fi

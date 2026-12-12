@@ -23,13 +23,32 @@ _spec.loader.exec_module(mt)
 @pytest.fixture
 def repo(tmp_path):
     """A tiny checkout with app/a.py, app/b/c.py and unit tests importing them."""
-    for rel in ("app/a.py", "app/b/c.py", "app/b/__init__.py", "app/tests/unit/conftest.py"):
+    for rel in ("app/a.py", "app/b/c.py", "app/b/__init__.py"):
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x = 1\n")
     tests = tmp_path / "app/tests/unit"
+    tests.mkdir(parents=True, exist_ok=True)
+    (tests / "conftest.py").write_text(
+        "import pytest\n\nfrom app.b.c import x\n\n\n@pytest.fixture\ndef engine():\n    return x\n"
+    )
     (tests / "test_a.py").write_text("from app.a import x\nfrom app.b import c\n")
     (tests / "test_patch.py").write_text('def test():\n    patch("app.b.c.func.attr")\n')
+    for rel in ("app/pkg/sub.py", "app/pkg/nested/deep.py"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("def func():\n    return 1\n")
+    (tmp_path / "app/pkg/__init__.py").write_text("from app.pkg.sub import func\n")
+    (tmp_path / "app/pkg/nested/__init__.py").write_text("")
+    (tests / "test_pkg_from.py").write_text("from app.pkg import func\n")
+    (tests / "test_pkg_import.py").write_text("import app.pkg\n")
+    (tests / "test_pkg_sub.py").write_text("from app.pkg import sub\n")
+    (tests / "test_pkg_nested.py").write_text("from app.pkg.nested import deep\n")
+    (tests / "test_pkg_dotted.py").write_text("import app.pkg.nested.deep\n")
+    (tests / "test_conftest_only.py").write_text(
+        "from app.tests.unit.conftest import make_container\n"
+    )
+    (tests / "test_bare_app.py").write_text("import app\n")
+    (tests / "test_no_refs.py").write_text("def test_x():\n    assert True\n")
     (tests / "test_helper.py").write_text("from app.a import x\n\n\ndef fake():\n    pass\n")
     (tests / "test_consumer.py").write_text("from app.tests.unit.test_helper import fake\n")
     (tests / "test_consumer2.py").write_text("from app.tests.unit import test_helper\n")
@@ -65,6 +84,96 @@ def test_tooling_files_force_a_full_run(repo, path):
 )
 def test_shared_deleted_or_renamed_tests_force_a_full_run(repo, path):
     assert _plan(repo, path).mode == "full"
+
+
+@pytest.mark.parametrize(
+    ("test_file", "modules"),
+    [
+        ("test_pkg_from.py", ("app.pkg",)),  # a name re-exported by the package
+        ("test_pkg_import.py", ("app.pkg",)),
+        ("test_pkg_sub.py", ("app.pkg.sub",)),  # the submodule, not the whole package
+        ("test_pkg_nested.py", ("app.pkg.nested.deep",)),
+        ("test_pkg_dotted.py", ("app.pkg.nested.deep",)),
+    ],
+)
+def test_package_imports_resolve_to_production_modules(repo, test_file, modules):
+    result = _plan(repo, f"app/tests/unit/{test_file}")
+    assert (result.mode, result.modules) == ("focused", modules)
+
+
+def test_package_with_functions_in_its_initialiser_stays_selected(repo):
+    (repo / "app/pkg/__init__.py").write_text("def helper():\n    return 1\n")
+    result = _plan(repo, "app/tests/unit/test_pkg_sub.py")
+    assert result.modules == ("app.pkg", "app.pkg.sub")
+
+
+def test_test_using_a_conftest_fixture_selects_what_conftest_builds(repo):
+    (repo / "app/tests/unit/test_fix.py").write_text(
+        "from app.a import x\n\n\ndef test_x(engine):\n    pass\n"
+    )
+    assert _plan(repo, "app/tests/unit/test_fix.py").modules == ("app.a", "app.b.c")
+    # Importing from conftest counts too, and so does a fixture with no other app import.
+    assert _plan(repo, "app/tests/unit/test_conftest_only.py").modules == ("app.b.c",)
+    (repo / "app/tests/unit/test_fix_only.py").write_text("def test_x(engine):\n    pass\n")
+    assert _plan(repo, "app/tests/unit/test_fix_only.py").modules == (
+        "app.b.c",
+    )  # no import at all
+
+
+def test_usefixtures_marker_counts_as_asking_for_a_conftest_fixture(repo):
+    (repo / "app/tests/unit/test_marked.py").write_text(
+        'import pytest\n\n\n@pytest.mark.usefixtures("engine")\ndef test_x():\n    pass\n'
+    )
+    assert _plan(repo, "app/tests/unit/test_marked.py").modules == ("app.b.c",)
+
+
+@pytest.mark.parametrize("test_file", ["test_conftest_only.py", "test_bare_app.py"])
+def test_test_reaching_production_only_indirectly_forces_a_full_run(repo, test_file):
+    # It names app code (conftest, the bare package) but nothing a mutant glob can target, so a
+    # focused run would silently check nothing for it.
+    (repo / "app/tests/unit/conftest.py").write_text("x = 1\n")  # builds no production module
+    assert _plan(repo, f"app/tests/unit/{test_file}").mode == "full"
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["from app.pkg import sub, func\n", "from app.pkg import func\nimport app.pkg.sub\n"],
+)
+def test_reexported_name_keeps_the_package_next_to_a_submodule(repo, source):
+    (repo / "app/tests/unit/test_reexport.py").write_text(source)
+    assert _plan(repo, "app/tests/unit/test_reexport.py").modules == ("app.pkg", "app.pkg.sub")
+
+
+def test_test_without_app_references_selects_nothing(repo):
+    assert _plan(repo, "app/tests/unit/test_no_refs.py").mode == "none"
+
+
+def test_tests_that_mutmut_ignores_cannot_change_a_verdict(repo):
+    # Even with app references and a broken import, an ignored test selects nothing.
+    ignored = "app/tests/unit/test_bare_app.py"
+    assert _plan(repo, ignored).mode == "full"
+    (repo / "pyproject.toml").write_text(
+        f'[tool.mutmut]\npytest_add_cli_args_test_selection = ["--ignore={ignored}"]\n'
+    )
+    assert _plan(repo, ignored).mode == "none"
+    (repo / "pyproject.toml").write_text("not [valid toml")
+    assert _plan(repo, ignored).mode == "full"  # unreadable config: ignore nothing
+    (repo / "pyproject.toml").write_text(
+        "[tool.mutmut]\npytest_add_cli_args_test_selection = [1]\n"
+    )
+    assert _plan(repo, ignored).mode == "full"  # wrong-typed config: ignore nothing, no crash
+
+
+def test_ignored_test_that_another_test_imports_is_still_shared_code(repo):
+    ignored = "app/tests/unit/test_helper.py"  # imported by test_consumer.py
+    (repo / "pyproject.toml").write_text(
+        f'[tool.mutmut]\npytest_add_cli_args_test_selection = ["--ignore={ignored}"]\n'
+    )
+    assert _plan(repo, ignored).mode == "full"
+
+
+def test_both_requirements_files_force_a_full_run():
+    assert {"requirements.txt", "requirements-dev.txt"} <= mt.FULL_RUN_FILES
 
 
 def test_test_module_imported_by_another_test_forces_a_full_run(repo):
