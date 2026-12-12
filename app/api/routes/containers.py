@@ -15,7 +15,12 @@ from app.api.models import (
     ContainerInfo,
     ContainerSelectionRequest,
 )
-from app.config.config_manager import AutoHealEvent, ContainersConfig, config_manager
+from app.config.config_manager import (
+    AutoHealEvent,
+    ContainersConfig,
+    PersistenceError,
+    config_manager,
+)
 from app.docker_client.docker_client_wrapper import RestartInProgressError
 from app.docker_client.identity import recovery_keys
 from app.monitor.health import find_custom_health_check
@@ -409,8 +414,16 @@ async def unquarantine_container(docker_client: DockerClientDep, container_id: s
         if config_manager.is_quarantined(key):
             config_manager.unquarantine_container(key)
 
-    # Clear restart history using recovery_id
-    config_manager.clear_restart_history(recovery_id)
+    # Clear restart history using recovery_id. The release is already saved, so a failed
+    # save here is logged and the rest of the release carries on, as in the engine; the
+    # cleared history is kept in memory.
+    try:
+        config_manager.clear_restart_history(recovery_id)
+    except PersistenceError:
+        logger.error(
+            "Could not save restart history clear for container %s; it is kept in memory only",
+            container_name,
+        )
 
     event = AutoHealEvent(
         timestamp=datetime.now(UTC),

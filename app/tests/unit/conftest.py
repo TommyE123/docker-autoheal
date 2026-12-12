@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from app.config.config_manager import (
     AutoHealConfig,
+    RestartState,
     config_manager,
 )
 from app.docker_client.docker_client_wrapper import (
@@ -421,12 +422,13 @@ def isolated_config_manager():
         "DATA_DIR": config_manager.DATA_DIR,
         "CONFIG_FILE": config_manager.CONFIG_FILE,
         "EVENTS_FILE": config_manager.EVENTS_FILE,
-        "RESTART_COUNTS_FILE": config_manager.RESTART_COUNTS_FILE,
+        "RESTART_STATE_FILE": config_manager.RESTART_STATE_FILE,
         "QUARANTINE_FILE": config_manager.QUARANTINE_FILE,
         "MAINTENANCE_FILE": config_manager.MAINTENANCE_FILE,
         "_config": config_manager._config,
         "_event_log": config_manager._event_log,
         "_custom_health_checks": config_manager._custom_health_checks,
+        "_restart_state": config_manager._restart_state,
         "_quarantined_containers": config_manager._quarantined_containers,
         "_maintenance_mode": config_manager._maintenance_mode,
         "_maintenance_start_time": config_manager._maintenance_start_time,
@@ -437,6 +439,7 @@ def isolated_config_manager():
     config_manager._config = AutoHealConfig()
     config_manager._event_log = []
     config_manager._custom_health_checks = {}
+    config_manager._restart_state = RestartState()
     config_manager._quarantined_containers = set()
     config_manager._maintenance_mode = False
     config_manager._maintenance_start_time = None

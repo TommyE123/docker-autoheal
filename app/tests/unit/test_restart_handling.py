@@ -1058,7 +1058,7 @@ async def test_restart_is_skipped_when_container_info_lacks_identifiers(
         await engine._handle_container_restart(container, info, "Container exited with code 1")
 
     assert docker_client.restart_calls == []
-    assert config_manager.get_config().containers.restart_counts == {}
+    assert config_manager._restart_state.restart_counts == {}
     assert config_manager.get_events() == []
     # Logs the name, or the ID when the name is what is missing
     logged = info["full_id"] if missing == "name" else info["name"]
@@ -1218,7 +1218,7 @@ class TestPersistenceFailures:
     ):
         container, info = make_container(name="web")
         docker_client.add_container(container, info)
-        break_file(monkeypatch, "CONFIG_FILE")
+        break_file(monkeypatch, "RESTART_STATE_FILE")
 
         await after_backoff(engine, engine._handle_container_restart, container, info, "unhealthy")
 
@@ -1298,7 +1298,7 @@ class TestPersistenceFailures:
         break_file(monkeypatch, "QUARANTINE_FILE")
         await engine._check_containers()
 
-        history = config_manager._config.containers.restart_history["web"]
+        history = config_manager._restart_state.restart_history["web"]
         history[:] = [timestamp - 3600 for timestamp in history]
         for _ in range(3):
             await after_backoff(engine, engine._check_containers)
@@ -1308,7 +1308,7 @@ class TestPersistenceFailures:
         assert len(events_of_type("quarantine")) == 1
         mock_notification_manager.send_event_notification.assert_awaited_once()
 
-    @pytest.mark.parametrize("broken_file", ["CONFIG_FILE", "EVENTS_FILE"])
+    @pytest.mark.parametrize("broken_file", ["RESTART_STATE_FILE", "EVENTS_FILE"])
     async def test_failed_save_after_auto_unquarantine_still_releases_and_notifies(
         self, engine, mock_notification_manager, monkeypatch, broken_file
     ):

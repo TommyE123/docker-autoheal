@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
     ValidationError,
     field_validator,
@@ -248,15 +249,31 @@ _EVENTS_FILENAME = "events.json"
 _QUARANTINE_FILENAME = "quarantine.json"
 _LEGACY_EMPTY_MONITORING_ID_KEY = "monitoring.id:"
 _MAINTENANCE_FILENAME = "maintenance.json"
+_RESTART_STATE_FILENAME = "restart_state.json"
 _ATOMIC_WRITE_TARGETS = (
     _CONFIG_FILENAME,
     _EVENTS_FILENAME,
     _QUARANTINE_FILENAME,
     _MAINTENANCE_FILENAME,
+    _RESTART_STATE_FILENAME,
 )
 _ATOMIC_TEMP_PATTERN = re.compile(
     r"\.(?:" + "|".join(re.escape(name) for name in _ATOMIC_WRITE_TARGETS) + r")\.[0-9a-f]{32}\.tmp"
 )
+
+
+class RestartState(BaseModel):
+    """Runtime restart state, persisted in restart_state.json.
+
+    Both dicts are keyed by recovery id. ``restart_counts`` is the lifetime total
+    shown in the UI; ``restart_history`` holds restart timestamps (epoch seconds)
+    for the ``max_restarts_window_seconds`` rolling window.
+    """
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    restart_counts: dict[str, int] = Field(default_factory=dict)
+    restart_history: dict[str, list[float]] = Field(default_factory=dict)
 
 
 def _remove_orphaned_temp_files(data_dir: Path) -> None:
@@ -314,7 +331,7 @@ class ConfigManager:
     DATA_DIR = Path("/data")
     CONFIG_FILE = DATA_DIR / _CONFIG_FILENAME
     EVENTS_FILE = DATA_DIR / _EVENTS_FILENAME
-    RESTART_COUNTS_FILE = DATA_DIR / "restart_counts.json"
+    RESTART_STATE_FILE = DATA_DIR / _RESTART_STATE_FILENAME
     QUARANTINE_FILE = DATA_DIR / _QUARANTINE_FILENAME
     MAINTENANCE_FILE = DATA_DIR / _MAINTENANCE_FILENAME
 
@@ -337,7 +354,7 @@ class ConfigManager:
         self._custom_health_checks: dict[str, HealthCheckConfig] = getattr(
             self, "_custom_health_checks", {}
         )
-        # _container_restart_counts removed - now stored in self._config.containers.restart_counts
+        self._restart_state: RestartState = self._load_restart_state()
         self._quarantined_containers: set = self._load_quarantine()
         self._maintenance_mode: bool = False
         self._maintenance_start_time: datetime | None = None
@@ -362,7 +379,7 @@ class ConfigManager:
         """Update all file paths when data directory changes"""
         self.CONFIG_FILE = self.DATA_DIR / _CONFIG_FILENAME
         self.EVENTS_FILE = self.DATA_DIR / _EVENTS_FILENAME
-        self.RESTART_COUNTS_FILE = self.DATA_DIR / "restart_counts.json"
+        self.RESTART_STATE_FILE = self.DATA_DIR / _RESTART_STATE_FILENAME
         self.QUARANTINE_FILE = self.DATA_DIR / _QUARANTINE_FILENAME
         self.MAINTENANCE_FILE = self.DATA_DIR / _MAINTENANCE_FILENAME
 
@@ -408,6 +425,34 @@ class ConfigManager:
         config = self._build_config_from_sections(data)
         logger.info("Configuration loaded from disk")
         return config
+
+    def _load_restart_state(self) -> RestartState:
+        """Read restart_state.json; a missing or unreadable file gives empty state."""
+        try:
+            with self.RESTART_STATE_FILE.open("r") as f:
+                return RestartState(**json.load(f))
+        except FileNotFoundError:
+            logger.warning(
+                "Restart state file %s not found, starting with no restart history",
+                self.RESTART_STATE_FILE,
+            )
+        except (OSError, ValueError, TypeError) as error:
+            # ValueError covers invalid JSON, undecodable bytes and ValidationError
+            logger.warning(
+                "Could not load restart state from %s: %s, starting with no restart history",
+                self.RESTART_STATE_FILE,
+                error,
+            )
+        return RestartState()
+
+    def _save_restart_state(self) -> None:
+        """Save restart state to file; raise ``PersistenceError`` if it cannot be written."""
+        try:
+            _atomic_write_json(self.RESTART_STATE_FILE, self._restart_state.model_dump(), indent=2)
+            logger.debug("Restart state saved to disk")
+        except Exception as e:
+            logger.error("Failed to save restart state to disk: %s", e)
+            raise PersistenceError("Failed to save restart state") from e
 
     def _parse_custom_health_checks(self, raw: Any) -> dict[str, HealthCheckConfig]:
         """Parse the custom_health_checks block, skipping invalid entries.
@@ -522,8 +567,6 @@ class ConfigManager:
             logger.error("Failed to save events to disk: %s", e)
             raise PersistenceError("Failed to save events") from e
 
-    # Restart counts are now stored in config.json, no separate file needed
-
     def _load_quarantine(self) -> set:
         """Load quarantine list from file or return empty set"""
         try:
@@ -588,44 +631,23 @@ class ConfigManager:
         with self._lock:
             return self._config.model_copy(deep=True)
 
-    def _keep_live_restart_state(self, config: AutoHealConfig) -> None:
-        """Copy the live restart counts and history into ``config``, discarding its own.
-
-        Callers must hold ``self._lock``. These two fields are runtime state written by
-        ``record_restart`` and ``clear_restart_history``; a configuration a caller built
-        from an earlier ``get_config()`` may hold an outdated copy of them.
-        """
-        live = self._config.containers
-        config.containers.restart_counts = live.restart_counts
-        config.containers.restart_history = live.restart_history
-
     def update_config(self, config: AutoHealConfig) -> None:
-        """Replace the configuration (thread-safe), keeping the live restart state.
+        """Replace the configuration (thread-safe).
 
-        ``containers.restart_counts`` and ``containers.restart_history`` in ``config``
-        are ignored: the live values are kept, so a copy taken with ``get_config()``
-        before a restart was recorded or cleared cannot undo that change. Use
-        ``import_config`` to replace them and ``clear_restart_history`` to clear a
-        container's entries.
-
-        Everything else in ``config`` replaces the live values, so a caller that reads,
-        awaits and then writes can still overwrite another writer's change. Use
-        ``mutate()`` for a read-modify-write.
+        ``config`` replaces the live values, so a caller that reads, awaits and then
+        writes can still overwrite another writer's change. Use ``mutate()`` for a
+        read-modify-write. Restart state is kept separately and is not affected.
 
         If the file cannot be written, the previous configuration is restored in memory
         and ``PersistenceError`` is raised.
         """
         with self._lock:
-            new_config = config.model_copy(deep=True)
-            self._keep_live_restart_state(new_config)
-            self._replace_config_and_save(new_config)
+            self._replace_config_and_save(config.model_copy(deep=True))
 
     def _replace_config_and_save(self, new_config: AutoHealConfig) -> None:
         """Make ``new_config`` live and save it, restoring the previous one if the save fails.
 
-        Callers must hold ``self._lock``. The restart state in ``new_config`` is the live
-        one (see ``_keep_live_restart_state``), so restoring the previous configuration
-        keeps any restart recorded meanwhile.
+        Callers must hold ``self._lock``.
         """
         previous = self._config
         self._config = new_config
@@ -645,9 +667,7 @@ class ConfigManager:
         ``update_config`` it does not validate the copy, so one earlier invalid value
         cannot block every later write. If the block raises, the copy is discarded and
         the live configuration and file are left as they were. If the save fails, the
-        live configuration is restored and ``PersistenceError`` is raised. As with
-        ``update_config``, the live ``containers.restart_counts`` and
-        ``containers.restart_history`` are kept.
+        live configuration is restored and ``PersistenceError`` is raised.
 
         The block must not ``await``: the lock is a ``threading.RLock``, which cannot
         keep out other coroutines on the event loop's thread, so an ``await`` inside
@@ -659,9 +679,7 @@ class ConfigManager:
             yield working
             if working == self._config:
                 return
-            new_config = working.model_copy(deep=True)
-            self._keep_live_restart_state(new_config)
-            self._replace_config_and_save(new_config)
+            self._replace_config_and_save(working.model_copy(deep=True))
 
     def update_partial_config(self, **kwargs: Any) -> None:
         """Update specific top-level configuration fields.
@@ -693,6 +711,10 @@ class ConfigManager:
 
     def import_config(self, json_str: str) -> None:
         """Import configuration from JSON string.
+
+        Restart state is not part of the configuration: ``restart_counts`` and
+        ``restart_history`` in an older export are ignored and the live restart state
+        is left as it is.
 
         If the file cannot be written the previous configuration and custom health
         checks are restored in memory and ``PersistenceError`` is raised.
@@ -821,36 +843,36 @@ class ConfigManager:
         When ``window_seconds`` is given, timestamps that can no longer fall inside that
         window are pruned so the history stays bounded.
 
-        The restart has already happened, so if config.json cannot be written the new
-        count and timestamp are still kept in memory, where the quarantine threshold
+        The restart has already happened, so if restart_state.json cannot be written the
+        new count and timestamp are still kept in memory, where the quarantine threshold
         reads them, and ``PersistenceError`` is raised. Rolling them back would let a
         crash-looping container escape quarantine.
         """
         with self._lock:
-            counts = self._config.containers.restart_counts
+            counts = self._restart_state.restart_counts
             counts[container_id] = counts.get(container_id, 0) + 1
             now = time.time()
-            history = self._config.containers.restart_history.setdefault(container_id, [])
+            history = self._restart_state.restart_history.setdefault(container_id, [])
             if window_seconds is not None:
                 history[:] = [t for t in history if now - t < window_seconds]
             history.append(now)
-            self._save_config()
+            self._save_restart_state()
 
     def get_restart_count(self, container_id: str, window_seconds: int) -> int:
         """Count restarts in the trailing ``window_seconds``.
 
-        A restart exactly ``window_seconds`` old has expired. Counts persisted before
-        timestamps were tracked have no history, so they never count towards the window.
+        A restart exactly ``window_seconds`` old has expired. A count with no timestamps
+        has no history, so it never counts towards the window.
         """
         with self._lock:
             now = time.time()
-            history = self._config.containers.restart_history.get(container_id, [])
+            history = self._restart_state.restart_history.get(container_id, [])
             return sum(1 for t in history if now - t < window_seconds)
 
     def get_total_restart_count(self, container_id: str) -> int:
-        """Get total restart count (all time) - from config.json"""
+        """Get total restart count (all time) - from restart_state.json"""
         with self._lock:
-            return self._config.containers.restart_counts.get(container_id, 0)
+            return self._restart_state.restart_counts.get(container_id, 0)
 
     def quarantine_container(self, container_id: str) -> None:
         """Mark container as quarantined.
@@ -890,12 +912,16 @@ class ConfigManager:
             return self._quarantined_containers.copy()
 
     def clear_restart_history(self, container_id: str) -> None:
-        """Clear restart history for a container"""
+        """Clear the restart count and history for a container.
+
+        If restart_state.json cannot be written the entries stay cleared in memory and
+        ``PersistenceError`` is raised.
+        """
         with self._lock:
-            counts_had = self._config.containers.restart_counts.pop(container_id, None)
-            history_had = self._config.containers.restart_history.pop(container_id, None)
+            counts_had = self._restart_state.restart_counts.pop(container_id, None)
+            history_had = self._restart_state.restart_history.pop(container_id, None)
             if counts_had is not None or history_had is not None:
-                self._save_config()
+                self._save_restart_state()
 
     def enable_maintenance_mode(self) -> None:
         """Enable maintenance mode.
