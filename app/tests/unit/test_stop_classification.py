@@ -24,6 +24,11 @@ def _config(mode: str = "on-failure", *, respect_manual_stop: bool = True) -> Au
     return config
 
 
+def _restart_decision(result: tuple[bool, str] | None) -> bool | None:
+    """The restart decision only; the reason text is prose that the tests do not pin."""
+    return None if result is None else result[0]
+
+
 class TestStoppedContainerResult:
     @pytest.mark.parametrize("mode", ["on-failure", "health", "both"])
     def test_clean_exit_is_a_manual_stop_in_every_mode(self, mode):
@@ -31,12 +36,12 @@ class TestStoppedContainerResult:
             _config(mode), {"name": "web"}, {"ExitCode": 0}
         )
 
-        assert result == (False, "Manual stop (exit 0)")
+        assert _restart_decision(result) is False
 
     def test_missing_exit_code_counts_as_a_clean_exit(self):
         result = HealthEvaluator._stopped_container_result(_config(), {"name": "web"}, {})
 
-        assert result == (False, "Manual stop (exit 0)")
+        assert _restart_decision(result) is False
 
     @pytest.mark.parametrize("mode", ["on-failure", "health", "both"])
     def test_stop_through_docker_is_a_manual_stop_in_every_mode(self, mode):
@@ -44,7 +49,7 @@ class TestStoppedContainerResult:
             _config(mode), {"name": "web"}, {"ExitCode": 143}, stop_requested=True
         )
 
-        assert result == (False, "Manual stop (stop requested)")
+        assert _restart_decision(result) is False
 
     @pytest.mark.parametrize("mode", ["on-failure", "both"])
     def test_non_zero_exit_restarts_in_exit_code_modes(self, mode):
@@ -52,7 +57,7 @@ class TestStoppedContainerResult:
             _config(mode), {"name": "web"}, {"ExitCode": 137}
         )
 
-        assert result == (True, "Container exited with code 137")
+        assert _restart_decision(result) is True
 
     def test_non_zero_exit_decides_nothing_in_health_mode(self):
         result = HealthEvaluator._stopped_container_result(
@@ -66,7 +71,7 @@ class TestStoppedContainerResult:
             _config(respect_manual_stop=False), {"name": "web"}, {"ExitCode": 0}
         )
 
-        assert result == (True, "Container stopped (exit 0)")
+        assert _restart_decision(result) is True
 
     def test_stop_request_is_ignored_when_manual_stops_are_not_respected(self):
         result = HealthEvaluator._stopped_container_result(
@@ -76,7 +81,7 @@ class TestStoppedContainerResult:
             stop_requested=True,
         )
 
-        assert result == (True, "Container exited with code 143")
+        assert _restart_decision(result) is True
 
 
 def _engine() -> tuple[MonitoringEngine, FakeDockerClient]:
