@@ -165,8 +165,29 @@ def _imported_by_other_tests(path: str, root: Path) -> bool:
     return False
 
 
-def _unit_test_modules(path: str, root: Path) -> set[str] | str:
-    """Production modules a changed test file touches, or why a full run is needed (a str)."""
+def _base_names(path: str, root: Path, base: str | None) -> set[str]:
+    """``app`` names the test file referenced at ``base``; empty when it was new or unreadable."""
+    if base is None or not _SAFE_REV.fullmatch(base):
+        return set()
+    try:
+        old = subprocess.run(  # noqa: S603 - fixed git command, ``base`` is validated above
+            ["git", "show", f"{base}:{path}"],  # noqa: S607
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        return _app_names(ast.parse(old))
+    except OSError, SyntaxError, ValueError, subprocess.CalledProcessError:
+        return set()
+
+
+def _unit_test_modules(path: str, root: Path, base: str | None = None) -> set[str] | str:
+    """Production modules a changed test file touches, or why a full run is needed (a str).
+
+    References the test dropped since ``base`` count too: a module that loses a covering test
+    can gain survivors, and the full run used to check it.
+    """
     if not (path.startswith("app/tests/unit/") and Path(path).name.startswith("test_")):
         return "shared test code changed"
     if not (root / path).is_file():
@@ -177,7 +198,8 @@ def _unit_test_modules(path: str, root: Path) -> set[str] | str:
         return "a changed unit test could not be parsed"
     if _imported_by_other_tests(path, root):
         return "a changed unit test is imported by other tests"
-    names = _app_names(tree)
+    current = _app_names(tree)
+    names = current | _base_names(path, root, base)
     resolved = {_resolve(name, root) for name in names}
     modules = {m for m in resolved if m and not _is_test_module(m)}
     # ``from app.pkg import mod`` resolves to the package and to ``app.pkg.mod``: keep only the
@@ -192,7 +214,7 @@ def _unit_test_modules(path: str, root: Path) -> set[str] | str:
         and not any(n != m and _resolve(n, root) == m for n in names)
     }
     fixtures, conftest_modules = _conftest_modules(root)
-    if _uses_conftest(tree, names, fixtures):
+    if _uses_conftest(tree, current, fixtures):
         modules |= conftest_modules  # fixtures inject the modules conftest builds
     if names and not modules:
         return "a changed unit test reaches production code only indirectly (for example conftest)"
@@ -208,7 +230,7 @@ def _has_code(path: Path) -> bool:
     return any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) for n in ast.walk(tree))
 
 
-def plan(changed: list[str], root: Path) -> Plan:
+def plan(changed: list[str], root: Path, base: str | None = None) -> Plan:
     """Decide the run from the pull request's changed paths (``--no-renames`` form)."""
     modules: set[str] = set()
     ignored = _mutmut_ignored_tests(root)
@@ -222,7 +244,7 @@ def plan(changed: list[str], root: Path) -> Plan:
         ):
             continue  # the mutation run does not collect these tests
         if path.startswith("app/tests/"):
-            found = _unit_test_modules(path, root)
+            found = _unit_test_modules(path, root, base)
             if isinstance(found, str):
                 return Plan("full", (), found)
             modules |= found
@@ -256,7 +278,7 @@ def main(argv: list[str]) -> int:
     """Print the plan for the checkout in the current directory."""
     base = argv[1] if len(argv) > 1 else "HEAD^1"
     try:
-        result = plan(_changed_files(base, Path.cwd()), Path.cwd())
+        result = plan(_changed_files(base, Path.cwd()), Path.cwd(), base)
     except OSError, ValueError, subprocess.CalledProcessError:
         result = Plan("full", (), "the changed files could not be listed")
     sys.stdout.write(

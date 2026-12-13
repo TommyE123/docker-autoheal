@@ -267,3 +267,41 @@ def test_unsafe_revisions_are_rejected_and_run_full(tmp_path, base, monkeypatch,
     monkeypatch.chdir(tmp_path)
     mt.main(["x", base])
     assert capsys.readouterr().out.startswith("mode=full\n")
+
+
+def _commit_test_change(repo, name, before, after):
+    """Commit ``before`` as the base version of a test, then ``after`` as the change."""
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)  # noqa: S603, S607
+
+    path = repo / "app/tests/unit" / name
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    path.write_text(before)
+    git("add", ".")
+    git("commit", "-qm", "base")
+    path.write_text(after)
+    return f"app/tests/unit/{name}"
+
+
+def test_references_removed_from_a_test_still_select_their_module(repo):
+    rel = _commit_test_change(
+        repo, "test_drop.py", "from app.a import x\nfrom app.b import c\n", "from app.a import x\n"
+    )
+    assert mt.plan([rel], repo, "HEAD").modules == ("app.a", "app.b.c")
+    assert mt.plan([rel], repo).modules == ("app.a",)  # no base: only the final references
+
+
+def test_test_emptied_of_references_does_not_skip_its_modules(repo):
+    rel = _commit_test_change(
+        repo, "test_empty.py", "from app.a import x\n", "def test_x():\n    pass\n"
+    )
+    result = mt.plan([rel], repo, "HEAD")
+    assert (result.mode, result.modules) == ("focused", ("app.a",))
+
+
+@pytest.mark.parametrize("base", ["--output=x", "no-such-rev"])
+def test_base_names_ignores_unsafe_or_unknown_revisions(repo, base):
+    assert mt._base_names("app/tests/unit/test_a.py", repo, base) == set()
