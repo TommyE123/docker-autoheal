@@ -303,5 +303,37 @@ def test_test_emptied_of_references_does_not_skip_its_modules(repo):
 
 
 @pytest.mark.parametrize("base", ["--output=x", "no-such-rev"])
-def test_base_names_ignores_unsafe_or_unknown_revisions(repo, base):
-    assert mt._base_names("app/tests/unit/test_a.py", repo, base) == set()
+def test_base_tree_ignores_unsafe_or_unknown_revisions(repo, base):
+    assert mt._base_tree("app/tests/unit/test_a.py", repo, base) is None
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("def test_x(engine):\n    pass\n", "def test_x():\n    pass\n"),
+        (
+            '@pytest.mark.usefixtures("engine")\ndef test_x():\n    pass\n',
+            "def test_x():\n    pass\n",
+        ),
+        (
+            "from app.tests.unit.conftest import make_container\n",
+            "def test_x():\n    pass\n",
+        ),
+        (
+            "from app.a import x\n\n\ndef test_x(engine):\n    pass\n",
+            "from app.a import x\n",
+        ),
+    ],
+)
+def test_conftest_use_removed_from_a_test_still_selects_conftest_modules(repo, before, after):
+    rel = _commit_test_change(repo, "test_unfix.py", before, after)
+    result = mt.plan([rel], repo, "HEAD")
+    assert result.mode == "focused"
+    assert "app.b.c" in result.modules  # the module conftest builds
+
+
+def test_test_still_not_using_conftest_selects_nothing_extra(repo):
+    rel = _commit_test_change(
+        repo, "test_plain.py", "from app.a import x\n", "from app.a import x\n"
+    )
+    assert mt.plan([rel], repo, "HEAD").modules == ("app.a",)

@@ -165,10 +165,10 @@ def _imported_by_other_tests(path: str, root: Path) -> bool:
     return False
 
 
-def _base_names(path: str, root: Path, base: str | None) -> set[str]:
-    """``app`` names the test file referenced at ``base``; empty when it was new or unreadable."""
+def _base_tree(path: str, root: Path, base: str | None) -> ast.AST | None:
+    """The test file parsed at ``base``; None when it was new, unreadable or ``base`` is unsafe."""
     if base is None or not _SAFE_REV.fullmatch(base):
-        return set()
+        return None
     try:
         old = subprocess.run(  # noqa: S603 - fixed git command, ``base`` is validated above
             ["git", "show", f"{base}:{path}"],  # noqa: S607
@@ -177,9 +177,9 @@ def _base_names(path: str, root: Path, base: str | None) -> set[str]:
             text=True,
             check=True,
         ).stdout
-        return _app_names(ast.parse(old))
+        return ast.parse(old)
     except OSError, SyntaxError, ValueError, subprocess.CalledProcessError:
-        return set()
+        return None
 
 
 def _unit_test_modules(path: str, root: Path, base: str | None = None) -> set[str] | str:
@@ -199,7 +199,9 @@ def _unit_test_modules(path: str, root: Path, base: str | None = None) -> set[st
     if _imported_by_other_tests(path, root):
         return "a changed unit test is imported by other tests"
     current = _app_names(tree)
-    names = current | _base_names(path, root, base)
+    old_tree = _base_tree(path, root, base)
+    old = _app_names(old_tree) if old_tree else set()
+    names = current | old
     resolved = {_resolve(name, root) for name in names}
     modules = {m for m in resolved if m and not _is_test_module(m)}
     # ``from app.pkg import mod`` resolves to the package and to ``app.pkg.mod``: keep only the
@@ -214,8 +216,11 @@ def _unit_test_modules(path: str, root: Path, base: str | None = None) -> set[st
         and not any(n != m and _resolve(n, root) == m for n in names)
     }
     fixtures, conftest_modules = _conftest_modules(root)
-    if _uses_conftest(tree, current, fixtures):
-        modules |= conftest_modules  # fixtures inject the modules conftest builds
+    # Fixtures inject the modules conftest builds; a fixture request dropped since ``base`` counts.
+    if _uses_conftest(tree, current, fixtures) or (
+        old_tree and _uses_conftest(old_tree, old, fixtures)
+    ):
+        modules |= conftest_modules
     if names and not modules:
         return "a changed unit test reaches production code only indirectly (for example conftest)"
     return modules
