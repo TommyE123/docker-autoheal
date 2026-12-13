@@ -15,6 +15,7 @@ from app.config.config_manager import (
     MonitorConfig,
     NotificationService,
     PersistenceError,
+    UIConfig,
     UptimeKumaMapping,
     config_manager,
 )
@@ -968,3 +969,7 @@ def test_failed_update_partial_config_restores_the_previous_config(isolated_conf
     assert manager.get_config().monitor.interval_seconds == 45
     assert manager.get_config() == before
     assert manager.CONFIG_FILE.read_bytes() == saved_before
+
+
+def test_ui_max_log_entries_defaults_to_500():
+    assert UIConfig().max_log_entries == 500
