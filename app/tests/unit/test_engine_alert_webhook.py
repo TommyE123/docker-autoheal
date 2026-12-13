@@ -16,6 +16,7 @@ from app.monitor.monitoring_engine import MonitoringEngine
 from app.tests.unit.conftest import FakeDockerClient
 
 WEBHOOK = "https://alerts.invalid/hook"
+_ENGINE_LOGGER = MonitoringEngine.__module__
 
 
 def _event() -> AutoHealEvent:
@@ -91,7 +92,7 @@ async def test_alert_reports_the_webhook_status(engine, monkeypatch, caplog, sta
     with caplog.at_level(logging.INFO):
         await engine._send_alert(_event())
 
-    assert [r.levelno for r in caplog.records if "lert" in r.getMessage()] == [expected]
+    assert [r.levelno for r in caplog.records if r.name == _ENGINE_LOGGER] == [expected]
 
 
 @pytest.mark.asyncio
