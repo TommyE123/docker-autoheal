@@ -79,6 +79,25 @@ function buildServicePayload(formData) {
   return payload;
 }
 
+// Event-filter saves outlive the page. The backend replaces event_filters as a
+// whole, so saves must go out in order and each must build on the latest
+// requested list, even when the page was left and reopened mid-save.
+let requestedFilters = null;
+let filterSaves = Promise.resolve();
+
+function saveEventFilters(filters) {
+  requestedFilters = filters;
+  const save = filterSaves.then(() =>
+    updateNotificationsConfig({ event_filters: filters }),
+  );
+  filterSaves = save.catch(() => {});
+  const settle = () => {
+    if (requestedFilters === filters) requestedFilters = null;
+  };
+  save.then(settle, settle);
+  return save;
+}
+
 function NotificationsPage() {
   const id = useId();
   const notificationSystemSwitchId = `${id}-notification-system`;
@@ -130,7 +149,11 @@ function NotificationsPage() {
     try {
       setLoading(true);
       const response = await getNotificationsConfig();
-      setConfig(response.data);
+      setConfig(
+        requestedFilters
+          ? { ...response.data, event_filters: requestedFilters }
+          : response.data,
+      );
     } catch (error) {
       console.error("Failed to fetch notifications config:", error);
       showAlert("danger", "Failed to load notifications configuration");
@@ -164,7 +187,7 @@ function NotificationsPage() {
   const handleEventFiltersChange = (selectedEvents) => {
     startSaving(async () => {
       try {
-        await updateNotificationsConfig({ event_filters: selectedEvents });
+        await saveEventFilters(selectedEvents);
         setConfig({ ...config, event_filters: selectedEvents });
         showAlert("success", "Event filters updated");
       } catch (error) {
@@ -178,7 +201,7 @@ function NotificationsPage() {
     // Each update is built from the saved filters, so a click during a save
     // would overwrite it.
     if (saving) return;
-    const current = config.event_filters || [];
+    const current = requestedFilters ?? config.event_filters ?? [];
     const updated = current.includes(eventType)
       ? current.filter((e) => e !== eventType)
       : [...current, eventType];
