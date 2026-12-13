@@ -61,14 +61,16 @@ If containers are being quarantined too aggressively, increase `cooldown_seconds
 
 ## Restart count looks wrong / doesn't match Docker
 
-Docker Autoheal tracks its own restart count per container (stored in `restart_state.json`,
-keyed by the container's [stable identifier](labels.md#stable-container-identity)) — this is
-**not** the same as Docker's native `RestartCount` on the container object. Docker Autoheal's
+Docker Autoheal tracks its own restart count per container (stored in `restart_state.json`) —
+this is **not** the same as Docker's native `RestartCount` on the container object. Docker Autoheal's
 count only increases when *it* restarts a container, and it persists across container
 recreation; Docker's own count resets when the container is recreated and also includes
 restarts from Docker's own `restart:` policy. If you need to reset the tracked count, use
 un-quarantine (which clears it); `PUT /api/config` and configuration import can't change it. You
-can also stop Docker Autoheal and edit `restart_counts` in `restart_state.json`. Quarantine
+can also stop Docker Autoheal and edit `restart_counts` in `restart_state.json`. The keys are
+the container's [stable identifier](labels.md#stable-container-identity), except for Compose
+containers, which use `compose:{project}:{service}#{N}` so each replica is counted separately
+(see [scaled Compose services](labels.md#scaled-compose-services)). Quarantine
 is decided by the timestamps in `restart_history` instead: only restarts within
 the last `max_restarts_window_seconds` count towards `max_restarts`, so older restarts age out
 on their own. A count with no timestamps in `restart_history` never counts towards quarantine.
