@@ -36,7 +36,7 @@
     "listen_port": 3131,
     "allow_export_json": true,
     "allow_import_json": true,
-    "max_log_entries": 50
+    "max_log_entries": 500
   },
   "alerts": {
     "enabled": true,
