@@ -105,9 +105,9 @@ A focused run follows imports and `app.x.y` string literals in changed tests. A 
 imports from `conftest.py` or asks for one of its fixtures also selects the modules conftest
 imports (the engine, Docker client and notification code), which usually makes such a run
 large or full. References a test dropped since the base commit, including fixture requests,
-still select their module. It does not follow indirect reach (a test driving code through `app.main`) or
-names built at runtime, so it can miss a weakened assertion on code behind them; the full run
-on `main` still catches that.
+still select their module. It does not follow indirect reach (a test driving code through
+`app.main`) or names built at runtime, so it can miss a weakened assertion on code behind them;
+the full run on `main` still catches that.
 
 Manual runs are always full. The selection script has its own unit test,
 `app/tests/unit/test_mutation_targets.py`.
