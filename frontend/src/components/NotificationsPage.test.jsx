@@ -1467,11 +1467,13 @@ describe("NotificationsPage", () => {
       await user.click(await screen.findByText("Container Restart"));
 
       // A failed save does not leave stale filters or block the next save.
+      // Both PUTs carry ["restart"], so require the second call to exist.
       await waitFor(() =>
-        expect(updateNotificationsConfig).toHaveBeenLastCalledWith({
-          event_filters: ["restart"],
-        }),
+        expect(updateNotificationsConfig).toHaveBeenCalledTimes(2),
       );
+      expect(updateNotificationsConfig).toHaveBeenNthCalledWith(2, {
+        event_filters: ["restart"],
+      });
     });
 
     it("disables the save button while a service is being added", async () => {
