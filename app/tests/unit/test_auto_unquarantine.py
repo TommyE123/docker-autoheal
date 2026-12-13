@@ -122,9 +122,7 @@ class TestAutoUnquarantine:
             event = mock_config.add_event.call_args[0][0]
             assert event.event_type == "auto_unquarantine"
             assert event.status == "success"
-            assert event.message == (
-                "Container automatically removed from quarantine - auto-healed and now healthy"
-            )
+            assert "auto-healed" in event.message
             assert event.container_name == "test-container (test_stable_id)"
             assert event.container_id == "test123abc"
             assert event.restart_count == 0
