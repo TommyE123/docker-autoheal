@@ -1416,6 +1416,66 @@ describe("NotificationsPage", () => {
       expect(toggle).toBeEnabled();
     });
 
+    it("keeps filter saves in order when the page is reopened mid-save", async () => {
+      const user = userEvent.setup();
+      // The reopened page loads a config that predates the first save.
+      getNotificationsConfig.mockResolvedValue({
+        data: { ...config, event_filters: ["restart"] },
+      });
+      const first = Promise.withResolvers();
+      updateNotificationsConfig.mockImplementationOnce(() => first.promise);
+      updateNotificationsConfig.mockResolvedValue({});
+
+      const { unmount } = render(<NotificationsPage />);
+      await user.click(await screen.findByText("Container Quarantine"));
+      expect(updateNotificationsConfig).toHaveBeenCalledTimes(1);
+      unmount();
+
+      render(<NotificationsPage />);
+      // The pending change is shown even though the reloaded config lacks it.
+      expect(
+        await screen.findByText(/container quarantine ✓/i),
+      ).toBeInTheDocument();
+      await user.click(screen.getByText("Unquarantine"));
+
+      // The second save waits for the first and includes its change.
+      expect(updateNotificationsConfig).toHaveBeenCalledTimes(1);
+      await act(async () => first.resolve({}));
+      await waitFor(() =>
+        expect(updateNotificationsConfig).toHaveBeenLastCalledWith({
+          event_filters: ["restart", "quarantine", "unquarantine"],
+        }),
+      );
+      expect(updateNotificationsConfig).toHaveBeenCalledTimes(2);
+    });
+
+    it("still sends a later filter save after an earlier one failed", async () => {
+      const user = userEvent.setup();
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      getNotificationsConfig.mockResolvedValue({ data: config });
+      updateNotificationsConfig.mockRejectedValueOnce(new Error("down"));
+      updateNotificationsConfig.mockResolvedValue({});
+
+      const { unmount } = render(<NotificationsPage />);
+      await user.click(await screen.findByText("Container Restart"));
+      await waitFor(() =>
+        expect(updateNotificationsConfig).toHaveBeenCalledTimes(1),
+      );
+      unmount();
+
+      render(<NotificationsPage />);
+      await user.click(await screen.findByText("Container Restart"));
+
+      // A failed save does not leave stale filters or block the next save.
+      // Both PUTs carry ["restart"], so require the second call to exist.
+      await waitFor(() =>
+        expect(updateNotificationsConfig).toHaveBeenCalledTimes(2),
+      );
+      expect(updateNotificationsConfig).toHaveBeenNthCalledWith(2, {
+        event_filters: ["restart"],
+      });
+    });
+
     it("disables the save button while a service is being added", async () => {
       const user = userEvent.setup();
       getNotificationsConfig.mockResolvedValue({ data: config });
