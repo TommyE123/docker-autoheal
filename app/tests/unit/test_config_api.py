@@ -24,6 +24,7 @@ from app.api.routes.config import (
 from app.api.routes.config import import_config as api_import_config
 from app.api.routes.config import update_config as api_update_config
 from app.config.config_manager import (
+    AutoHealConfig,
     HealthCheckConfig,
     MonitorConfig,
     PersistenceError,
@@ -52,24 +53,29 @@ class TestConfigurationEndpoints:
         assert result["status"] == "success"
         assert config_manager.get_config().monitor.interval_seconds == 99
 
-    async def test_update_config_ignores_restart_state_in_the_body(self):
-        """restart_counts and restart_history are runtime state: a PUT body built
-        before a restart was recorded, or carrying made-up values, cannot change
-        them, while the rest of the body is still applied."""
-        body = config_manager.get_config()
+    async def test_get_config_does_not_return_restart_state(self):
+        """Restart counts and history live in restart_state.json, not the configuration."""
         config_manager.record_restart("web")
-        live = config_manager.get_config().containers
-        body.monitor.interval_seconds = 77
-        body.containers.restart_counts = {"web": 99, "fake": 5}
-        body.containers.restart_history = {"web": [1.0], "fake": [2.0]}
 
-        await api_update_config(body)
+        result = (await get_config()).model_dump()
 
-        updated = config_manager.get_config()
-        assert updated.monitor.interval_seconds == 77
-        assert updated.containers.restart_counts == live.restart_counts == {"web": 1}
-        assert updated.containers.restart_history == live.restart_history
-        assert list(updated.containers.restart_history) == ["web"]
+        assert "restart_counts" not in result["containers"]
+        assert "restart_history" not in result["containers"]
+
+    async def test_update_config_leaves_restart_state_alone(self):
+        """A PUT body, even one carrying the old restart keys, cannot change restart state."""
+        config_manager.record_restart("web")
+        body = config_manager.get_config().model_dump()
+        body["monitor"]["interval_seconds"] = 77
+        body["containers"]["restart_counts"] = {"web": 99, "fake": 5}
+        body["containers"]["restart_history"] = {"web": [1.0], "fake": [2.0]}
+
+        await api_update_config(AutoHealConfig.model_validate(body))
+
+        assert config_manager.get_config().monitor.interval_seconds == 77
+        assert config_manager.get_total_restart_count("web") == 1
+        assert config_manager.get_total_restart_count("fake") == 0
+        assert config_manager.get_restart_count("web", window_seconds=60) == 1
 
     async def test_update_monitor_config_only_changes_monitor_section(self):
         original_restart_mode = config_manager.get_config().restart.mode

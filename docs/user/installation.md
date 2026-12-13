@@ -143,6 +143,7 @@ Mounting `./data:/data` persists:
 - `events.json` — the auto-heal event log
 - `quarantine.json` — currently quarantined containers
 - `maintenance.json` — maintenance mode state
+- `restart_state.json` — restart counts and the restart timestamps used for quarantine
 - `logs/autoheal.log` — application logs
 
 If `/data` isn't writable, the service falls back to `./data` relative to its working

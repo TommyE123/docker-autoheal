@@ -421,7 +421,7 @@ class TestScanExistingContainers:
         config = config_manager.get_config()
         assert config.containers.selected == ["first", "manual", "second"]
         assert config.monitor.interval_seconds == 45
-        assert config.containers.restart_counts == {"db": 1}
+        assert config_manager.get_total_restart_count("db") == 1
 
     async def test_container_excluded_during_the_scan_is_not_added(
         self, engine, docker_client, monkeypatch, update_config

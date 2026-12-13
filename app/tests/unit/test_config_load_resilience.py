@@ -31,7 +31,6 @@ def _valid_config_dict() -> dict:
         "containers": {
             "selected": ["web"],
             "excluded": ["db"],
-            "restart_counts": {"web": 2},
         },
         "restart": {
             "mode": "health",
@@ -327,7 +326,7 @@ def test_real_config_manager_init_retains_valid_sections_and_health_checks(monke
     monkeypatch.setattr(ConfigManager, "DATA_DIR", tmp_path)
     monkeypatch.setattr(ConfigManager, "CONFIG_FILE", tmp_path / "config.json")
     monkeypatch.setattr(ConfigManager, "EVENTS_FILE", tmp_path / "events.json")
-    monkeypatch.setattr(ConfigManager, "RESTART_COUNTS_FILE", tmp_path / "restart_counts.json")
+    monkeypatch.setattr(ConfigManager, "RESTART_STATE_FILE", tmp_path / "restart_state.json")
     monkeypatch.setattr(ConfigManager, "QUARANTINE_FILE", tmp_path / "quarantine.json")
     monkeypatch.setattr(ConfigManager, "MAINTENANCE_FILE", tmp_path / "maintenance.json")
 

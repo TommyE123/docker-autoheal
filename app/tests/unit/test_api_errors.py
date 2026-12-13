@@ -148,13 +148,14 @@ class TestPersistenceFailures:
         assert config_manager.get_events() == []
         mock_notification_manager.send_event_notification.assert_not_awaited()
 
-    async def test_failed_restart_history_clear_after_release_returns_500_with_stale_counts(
-        self, monkeypatch, docker_client, mock_notification_manager
+    async def test_failed_restart_history_clear_after_release_still_completes_the_release(
+        self, monkeypatch, docker_client, mock_notification_manager, caplog
     ):
-        """The release is saved before the history clear fails, so the two files disagree.
+        """The release is saved before the history clear fails, so the release completes.
 
-        This pins down a known trade-off (see architecture.md): the container stays
-        released, but config.json keeps its old restart counts until the next save.
+        The clear is best effort, as in the engine: it is kept in memory, the failure is
+        logged, and the event and notification still go out. restart_state.json keeps
+        the old counts until the next save (see architecture.md).
         """
         container, info = make_container(name="web", container_id="a" * 64)
         docker_client.add_container(container, info)
@@ -162,18 +163,20 @@ class TestPersistenceFailures:
         config_manager.quarantine_container("web")
         config_manager.record_restart("web")
         quarantine_file = config_manager.QUARANTINE_FILE
-        config_file = config_manager.CONFIG_FILE
-        _break_file(monkeypatch, "CONFIG_FILE")
+        restart_state_file = config_manager.RESTART_STATE_FILE
+        _break_file(monkeypatch, "RESTART_STATE_FILE")
 
         status, _text = await _call("POST", f"/api/containers/{'a' * 64}/unquarantine")
 
-        assert status == 500
+        assert status == 200
         assert config_manager.is_quarantined("web") is False
         assert "web" not in json.loads(quarantine_file.read_text())
-        saved_counts = json.loads(config_file.read_text())["containers"]["restart_counts"]
+        assert config_manager.get_total_restart_count("web") == 0
+        saved_counts = json.loads(restart_state_file.read_text())["restart_counts"]
         assert saved_counts == {"web": 1}
-        assert config_manager.get_events() == []
-        mock_notification_manager.send_event_notification.assert_not_awaited()
+        assert [event.event_type for event in config_manager.get_events()] == ["unquarantine"]
+        mock_notification_manager.send_event_notification.assert_awaited_once()
+        assert "Could not save restart history clear for container web" in caplog.text
 
     async def test_failed_events_clear_returns_500_and_keeps_the_file(self, monkeypatch):
         config_manager.add_event(

@@ -4,8 +4,9 @@ set -euo pipefail
 # Proves, from inside the Dev Container, that Docker here is an isolated daemon and that the
 # development Autoheal recovers a container on it. It creates two disposable probes and removes
 # them afterwards, and restores the Autoheal configuration it snapshotted (auto-monitoring adds the
-# victim to containers.selected and restarts add to containers.restart_counts, both persisted in
-# data-dev). Events cannot be deleted one at a time, so the event log keeps this run's entries. Start the dev stack first (task "Autoheal: Run Docker Stack"). Host-side
+# victim to containers.selected, persisted in data-dev). Restart counts live in restart_state.json,
+# outside the configuration, and events cannot be deleted one at a time, so both keep this run's
+# entries. Start the dev stack first (task "Autoheal: Run Docker Stack"). Host-side
 # checks (production containers invisible here, probes invisible there) are in
 # docs/developer/development-setup.md.
 

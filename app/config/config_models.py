@@ -60,14 +60,6 @@ class ContainersConfig(BaseModel):
     excluded: list[str] = Field(
         default_factory=list, description="Explicitly excluded container IDs/names"
     )
-    restart_counts: dict[str, int] = Field(
-        default_factory=dict, description="Restart counts by recovery id"
-    )
-    restart_history: dict[str, list[float]] = Field(
-        default_factory=dict,
-        description="Restart timestamps (epoch seconds) by recovery id, used for the "
-        "max_restarts_window_seconds rolling window",
-    )
 
 
 class FiltersConfig(BaseModel):

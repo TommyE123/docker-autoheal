@@ -19,6 +19,7 @@ from app.config.init_defaults import (
     get_default_events,
     get_default_maintenance,
     get_default_quarantine,
+    get_default_restart_state,
     init_data_file,
     initialize_defaults,
     reset_to_defaults,
@@ -47,6 +48,8 @@ class TestInitDefaults:
         assert (self.temp_dir / "events.json").exists()
         assert (self.temp_dir / "quarantine.json").exists()
         assert (self.temp_dir / "maintenance.json").exists()
+        restart_state = json.loads((self.temp_dir / "restart_state.json").read_text())
+        assert restart_state == get_default_restart_state()
         assert (self.temp_dir / "logs").exists()
         assert (self.temp_dir / "logs").is_dir()
 
@@ -122,6 +125,16 @@ class TestInitDefaults:
         assert "start_time" in maintenance
         assert maintenance["enabled"] is False
         assert maintenance["start_time"] is None
+
+    def test_default_restart_state_is_empty(self):
+        """Restart state starts with no counts and no history"""
+        assert get_default_restart_state() == {"restart_counts": {}, "restart_history": {}}
+
+    def test_default_config_has_no_restart_state(self):
+        """Restart state lives in restart_state.json, not config.json"""
+        containers = get_default_config()["containers"]
+        assert "restart_counts" not in containers
+        assert "restart_history" not in containers
 
     def test_config_json_is_valid(self):
         """Test that created config.json is valid JSON"""
@@ -240,7 +253,13 @@ class TestResetToDefaults:
     """Test reset_to_defaults edge cases"""
 
     def test_overwrites_every_file(self, tmp_path):
-        names = ["config.json", "events.json", "quarantine.json", "maintenance.json"]
+        names = [
+            "config.json",
+            "events.json",
+            "quarantine.json",
+            "maintenance.json",
+            "restart_state.json",
+        ]
         for name in names:
             (tmp_path / name).write_text('"stale"')
 
@@ -250,6 +269,8 @@ class TestResetToDefaults:
         assert json.loads((tmp_path / "events.json").read_text()) == get_default_events()
         assert json.loads((tmp_path / "quarantine.json").read_text()) == get_default_quarantine()
         assert json.loads((tmp_path / "maintenance.json").read_text()) == get_default_maintenance()
+        restart_state = json.loads((tmp_path / "restart_state.json").read_text())
+        assert restart_state == get_default_restart_state()
 
     def test_write_errors_do_not_stop_remaining_files(self, tmp_path):
         # A directory named config.json makes opening it for writing fail.

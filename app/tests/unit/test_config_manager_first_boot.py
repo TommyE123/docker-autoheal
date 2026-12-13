@@ -96,7 +96,7 @@ def _redirect_manager_paths(monkeypatch, data_dir: Path) -> None:
         "DATA_DIR": data_dir,
         "CONFIG_FILE": data_dir / "config.json",
         "EVENTS_FILE": data_dir / "events.json",
-        "RESTART_COUNTS_FILE": data_dir / "restart_counts.json",
+        "RESTART_STATE_FILE": data_dir / "restart_state.json",
         "QUARANTINE_FILE": data_dir / "quarantine.json",
         "MAINTENANCE_FILE": data_dir / "maintenance.json",
     }
