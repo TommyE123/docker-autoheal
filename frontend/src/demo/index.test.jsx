@@ -46,6 +46,7 @@ describe("renderDemo", () => {
     const router = root.render.mock.calls[0][0].props.children;
     expect(router.type.name).toBe("BrowserRouter");
     expect(router.props.basename).toBe("/docker-autoheal");
+    expect(router.props.useTransitions).toBe(false);
     const [banner, queryProvider] = router.props.children;
     expect(banner.props).toMatchObject({ version: "v2.7.0" });
     expect(queryProvider.type.name).toBe("QueryClientProvider");

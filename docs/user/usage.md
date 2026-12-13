@@ -45,7 +45,7 @@ installed, so unsaved form input can be lost.
 A running log of every decision Docker Autoheal made: restarts (success or failure),
 quarantines, auto-unquarantines, and containers auto-added to monitoring because they
 started with the `autoheal=true` label. The UI shows the most recent entries (up to
-`ui.max_log_entries`, 50 by default). Use the **Event Type**, **Container** and
+`ui.max_log_entries`, 500 by default). Use the **Event Type**, **Container** and
 **Limit** (25, 50 or 100) dropdowns above the list to narrow it; they are applied by
 the API and kept across Refresh and the automatic 5-second refresh. **Clear Filters**
 resets Event Type and Container but keeps Limit. The API accepts any `limit`, but it can

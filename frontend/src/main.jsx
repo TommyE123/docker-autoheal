@@ -20,7 +20,10 @@ if (import.meta.env.MODE === "demo") {
 } else {
   root.render(
     <React.StrictMode>
-      <BrowserRouter>
+      {/* Navigation must not be a transition: React holds every transition
+          until pending async actions finish, so a slow save or restart would
+          freeze page changes. */}
+      <BrowserRouter useTransitions={false}>
         <QueryClientProvider client={createQueryClient()}>
           <App />
         </QueryClientProvider>

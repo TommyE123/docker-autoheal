@@ -211,6 +211,7 @@ describe("EventsPage", () => {
     expect(
       await screen.findByText(/all events cleared successfully/i),
     ).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveClass("alert-success");
 
     // Clear All is disabled once the list is empty, confirming the
     // rendered state reflects the cleared events, not stale data.
@@ -232,6 +233,8 @@ describe("EventsPage", () => {
     expect(
       await screen.findByText(/failed to clear events\. please try again\./i),
     ).toBeInTheDocument();
+    // The severity comes from the shared useAlert hook's `variant`.
+    expect(screen.getByRole("alert")).toHaveClass("alert-danger");
     expect(screen.getByText("web-app")).toBeInTheDocument();
   });
 
@@ -616,7 +619,7 @@ describe("EventsPage", () => {
     });
 
     it.each([
-      ["success", () => clearEvents.mockResolvedValue({}), 3000],
+      ["success", () => clearEvents.mockResolvedValue({}), 7000],
       ["failure", () => clearEvents.mockRejectedValue(new Error("no")), 5000],
     ])(
       "auto-dismisses the %s alert after its timeout",

@@ -1,5 +1,6 @@
-import { useId } from "react";
-import { Card, Form, Button } from "react-bootstrap";
+import { useId, useTransition } from "react";
+import { Card, Form } from "react-bootstrap";
+import SaveButton from "./SaveButton";
 
 /**
  * MonitorSettings Component
@@ -8,10 +9,12 @@ import { Card, Form, Button } from "react-bootstrap";
  * @param {Object} props - Component props
  * @param {Object} props.config - Monitor configuration object
  * @param {Function} props.onConfigChange - Callback when configuration changes
- * @param {Function} props.onSubmit - Callback when form is submitted
+ * @param {Function} props.onSubmit - Callback when form is submitted; the save
+ *   button stays pending until the promise it returns settles
  */
 function MonitorSettings({ config, onConfigChange, onSubmit }) {
   const id = useId();
+  const [isPending, startTransition] = useTransition();
 
   const handleChange = (field, value) => {
     onConfigChange({
@@ -22,7 +25,9 @@ function MonitorSettings({ config, onConfigChange, onSubmit }) {
 
   const handleFormSubmit = (e) => {
     e.preventDefault();
-    onSubmit();
+    startTransition(async () => {
+      await onSubmit();
+    });
   };
 
   return (
@@ -78,10 +83,7 @@ function MonitorSettings({ config, onConfigChange, onSubmit }) {
             />
           </Form.Group>
 
-          <Button type="submit" variant="primary">
-            <i className="bi bi-save me-1"></i>
-            Save Monitor Settings
-          </Button>
+          <SaveButton pending={isPending}>Save Monitor Settings</SaveButton>
         </Form>
       </Card.Body>
     </Card>

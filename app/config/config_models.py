@@ -88,7 +88,7 @@ class UIConfig(BaseModel):
     allow_export_json: bool = Field(default=True, description="Allow configuration export")
     allow_import_json: bool = Field(default=True, description="Allow configuration import")
     max_log_entries: int = Field(
-        default=50, ge=1, description="Maximum log entries to keep in memory"
+        default=500, ge=1, description="Maximum log entries to keep in memory"
     )
 
 

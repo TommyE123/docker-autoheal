@@ -604,6 +604,91 @@ class TestContainerInfo:
         assert health["failing_streak"] == 4
         assert health["log"] == {"ExitCode": 1, "Output": "boom"}
 
+    def test_info_is_the_complete_contract_the_engine_and_api_read(self, wrapper):
+        container = make_sdk_container(
+            labels={
+                "monitoring.id": "my-service",
+                "com.docker.compose.project": "stack",
+                "com.docker.compose.service": "web",
+            },
+            state={
+                "Status": "exited",
+                "ExitCode": 137,
+                "StartedAt": "2024-01-01T00:00:01Z",
+                "FinishedAt": "2024-01-01T00:00:09Z",
+            },
+            restart_count=2,
+        )
+        container.status = "exited"
+
+        info = wrapper.get_container_info(container)
+
+        assert info == {
+            "id": "a" * 12,
+            "full_id": "a" * 64,
+            "name": "web",
+            "stable_id": "my-service",
+            "recovery_id": "monitoring.id:my-service",
+            "image": "example:latest",
+            "image_id": "sha256:" + "b" * 64,
+            "status": "exited",
+            "state": container.attrs["State"],
+            "labels": container.attrs["Config"]["Labels"],
+            "networks": ["bridge"],
+            "created": "2024-01-01T00:00:00Z",
+            "started_at": "2024-01-01T00:00:01Z",
+            "finished_at": "2024-01-01T00:00:09Z",
+            "exit_code": 137,
+            "restart_count": 2,
+            "health": None,
+            "restart_policy": {"Name": "no"},
+            "compose_project": "stack",
+            "compose_service": "web",
+        }
+
+    def test_missing_optional_inspect_sections_fall_back_to_empty_values(self, wrapper):
+        container = make_sdk_container()
+        container.attrs = {}
+
+        info = wrapper.get_container_info(container)
+
+        assert info["labels"] == {}
+        assert info["stable_id"] == "web"
+        assert info["image_id"] == ""
+        assert info["networks"] == []
+        assert info["state"] == {}
+        assert info["created"] is None
+        assert info["started_at"] is None
+        assert info["finished_at"] is None
+        assert info["exit_code"] is None
+        assert info["restart_policy"] == {}
+        assert info["restart_count"] == 0
+        assert info["health"] is None
+
+    @pytest.mark.parametrize(
+        "labels",
+        [
+            {"com.docker.compose.project": "stack"},
+            {"com.docker.compose.service": "web"},
+        ],
+    )
+    def test_stable_id_needs_both_compose_labels(self, wrapper, labels):
+        container = make_sdk_container(name="plain-name", labels=labels)
+
+        assert wrapper.get_container_info(container)["stable_id"] == "plain-name"
+
+    def test_untagged_image_is_reported_by_its_id(self, wrapper):
+        container = make_sdk_container()
+        container.image.tags = []
+
+        assert wrapper.get_container_info(container)["image"] == "sha256:" + "b" * 64
+
+    def test_container_without_an_image_yields_an_empty_info_dict(self, wrapper):
+        container = make_sdk_container()
+        container.image = None
+
+        assert wrapper.get_container_info(container) == {}
+
     def test_disappeared_container_yields_an_empty_info_dict(self, wrapper):
         """This is what the monitoring engine sees when a container is removed."""
         container = make_sdk_container()

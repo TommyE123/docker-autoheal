@@ -17,6 +17,7 @@ from app.config.config_manager import (
     NotificationService,
     PersistenceError,
     RestartState,
+    UIConfig,
     UptimeKumaMapping,
     config_manager,
 )
@@ -1145,3 +1146,7 @@ def test_failed_restart_state_save_logs_the_error_and_raises(isolated_config_man
         isolated_config_manager.record_restart("web")
 
     assert "Failed to save restart state to disk: disk full" in caplog.messages
+
+
+def test_ui_max_log_entries_defaults_to_500():
+    assert UIConfig().max_log_entries == 500

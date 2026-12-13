@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { useState } from "react";
-import { render, screen } from "@testing-library/react";
+import { render, screen, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import MonitorSettings from "./MonitorSettings";
 
@@ -106,5 +106,30 @@ describe("MonitorSettings", () => {
       label_value: "trueY",
       include_all: true,
     });
+  });
+
+  it("disables the save button while pending and sends one request", async () => {
+    const user = userEvent.setup();
+    let resolve;
+    const onSubmit = vi.fn(() => new Promise((done) => (resolve = done)));
+
+    render(
+      <MonitorSettings
+        config={config}
+        onConfigChange={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+    const button = screen.getByRole("button", {
+      name: /save monitor settings/i,
+    });
+
+    await user.click(button);
+    expect(button).toBeDisabled();
+    await user.click(button);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+
+    await act(async () => resolve());
+    expect(button).toBeEnabled();
   });
 });

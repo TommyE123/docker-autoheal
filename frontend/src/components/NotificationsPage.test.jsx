@@ -1301,14 +1301,14 @@ describe("NotificationsPage", () => {
       ).not.toBeInTheDocument();
     });
 
-    it("auto-dismisses the alert after 5 seconds", async () => {
+    it("auto-dismisses the alert after 7 seconds", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
       await toggleOnAndOff(user);
       await screen.findByText("Notifications disabled");
 
       act(() => {
-        vi.advanceTimersByTime(5001);
+        vi.advanceTimersByTime(7001);
       });
 
       await waitFor(() =>
@@ -1386,6 +1386,119 @@ describe("NotificationsPage", () => {
       expect(
         await screen.findByText("Failed to send test notification"),
       ).toBeInTheDocument();
+    });
+  });
+
+  describe("pending saves", () => {
+    let resolve;
+    const pendingRequest = () => new Promise((done) => (resolve = done));
+
+    it("ignores further toggles and filter clicks while saving", async () => {
+      const user = userEvent.setup();
+      getNotificationsConfig.mockResolvedValue({ data: configWithServices });
+      updateNotificationsConfig.mockImplementation(pendingRequest);
+
+      render(<NotificationsPage />);
+      const toggle = await screen.findByRole("checkbox", {
+        name: "Notification System",
+      });
+      await user.click(screen.getByText(/container quarantine/i));
+
+      expect(toggle).toBeDisabled();
+      expect(
+        screen.getByRole("button", { name: "Delete My Webhook" }),
+      ).toBeDisabled();
+      await user.click(screen.getByText(/container quarantine/i));
+      await user.click(toggle);
+      expect(updateNotificationsConfig).toHaveBeenCalledTimes(1);
+
+      await act(async () => resolve({}));
+      expect(toggle).toBeEnabled();
+    });
+
+    it("keeps filter saves in order when the page is reopened mid-save", async () => {
+      const user = userEvent.setup();
+      // The reopened page loads a config that predates the first save.
+      getNotificationsConfig.mockResolvedValue({
+        data: { ...config, event_filters: ["restart"] },
+      });
+      const first = Promise.withResolvers();
+      updateNotificationsConfig.mockImplementationOnce(() => first.promise);
+      updateNotificationsConfig.mockResolvedValue({});
+
+      const { unmount } = render(<NotificationsPage />);
+      await user.click(await screen.findByText("Container Quarantine"));
+      expect(updateNotificationsConfig).toHaveBeenCalledTimes(1);
+      unmount();
+
+      render(<NotificationsPage />);
+      // The pending change is shown even though the reloaded config lacks it.
+      expect(
+        await screen.findByText(/container quarantine ✓/i),
+      ).toBeInTheDocument();
+      await user.click(screen.getByText("Unquarantine"));
+
+      // The second save waits for the first and includes its change.
+      expect(updateNotificationsConfig).toHaveBeenCalledTimes(1);
+      await act(async () => first.resolve({}));
+      await waitFor(() =>
+        expect(updateNotificationsConfig).toHaveBeenLastCalledWith({
+          event_filters: ["restart", "quarantine", "unquarantine"],
+        }),
+      );
+      expect(updateNotificationsConfig).toHaveBeenCalledTimes(2);
+    });
+
+    it("still sends a later filter save after an earlier one failed", async () => {
+      const user = userEvent.setup();
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      getNotificationsConfig.mockResolvedValue({ data: config });
+      updateNotificationsConfig.mockRejectedValueOnce(new Error("down"));
+      updateNotificationsConfig.mockResolvedValue({});
+
+      const { unmount } = render(<NotificationsPage />);
+      await user.click(await screen.findByText("Container Restart"));
+      await waitFor(() =>
+        expect(updateNotificationsConfig).toHaveBeenCalledTimes(1),
+      );
+      unmount();
+
+      render(<NotificationsPage />);
+      await user.click(await screen.findByText("Container Restart"));
+
+      // A failed save does not leave stale filters or block the next save.
+      // Both PUTs carry ["restart"], so require the second call to exist.
+      await waitFor(() =>
+        expect(updateNotificationsConfig).toHaveBeenCalledTimes(2),
+      );
+      expect(updateNotificationsConfig).toHaveBeenNthCalledWith(2, {
+        event_filters: ["restart"],
+      });
+    });
+
+    it("disables the save button while a service is being added", async () => {
+      const user = userEvent.setup();
+      getNotificationsConfig.mockResolvedValue({ data: config });
+      addNotificationService.mockImplementation(pendingRequest);
+
+      render(<NotificationsPage />);
+      await user.click(
+        await screen.findByRole("button", { name: /add service/i }),
+      );
+      const dialog = within(screen.getByRole("dialog"));
+      await user.type(dialog.getByLabelText(/service name/i), "hook");
+      await user.type(
+        dialog.getByLabelText(/webhook url/i),
+        "https://example.com/hook",
+      );
+      await user.click(dialog.getByRole("button", { name: /^add service$/i }));
+
+      const saving = dialog.getByRole("button", { name: /saving/i });
+      expect(saving).toBeDisabled();
+      await user.click(saving);
+      expect(addNotificationService).toHaveBeenCalledTimes(1);
+
+      await act(async () => resolve({}));
     });
   });
 });
