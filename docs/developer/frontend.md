@@ -135,7 +135,9 @@ from the source, and config reads inside `try` blocks in `ConfigPage.jsx` are ho
 the `try`, so every file the compiler filter selects now reports `CompileSuccess`.
 
 `babel-plugin-react-compiler` is pinned to an exact version, and a Renovate rule keeps its
-updates from being automerged. The existing `useCallback` and `useMemo` calls are left in
+updates from being automerged. Vitest runs without the compiler (`mode === "test"`), because the
+compiled output adds memo-cache branches that v8 coverage counts against `src/`; the Playwright
+suites run the compiled build. The existing `useCallback` and `useMemo` calls are left in
 place. Remove them only after checking the component compiles, because in a skipped component
 they keep callback identities stable.
 
