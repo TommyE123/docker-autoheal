@@ -120,20 +120,24 @@ frontend/
 
 ## React Compiler
 
-`vite.config.js` enables the React Compiler with `react({ compiler: { logDiagnostics: true } })`.
-That runs `oxc-transform-react`, a Rust port of the compiler, which `@vitejs/plugin-react` marks
-as experimental. It is pinned to an exact version, and `@vitejs/plugin-react` only accepts a
-narrow range of it (`>=0.152.0 <0.157.0` for plugin-react 6.3.1), so check the plugin's peer
-range before bumping it. Renovate never automerges it.
+`vite.config.js` enables the React Compiler with the stable Babel route: `react()` plus
+`babel({ presets: [reactCompilerPreset({ logger })] })`. `reactCompilerPreset` is exported by
+`@vitejs/plugin-react`, and the babel plugin comes from `@rolldown/plugin-babel`. The route
+needs `@babel/core` 7 and `babel-plugin-react-compiler` as dev dependencies; both are declared
+optional peers of `@vitejs/plugin-react` 6.3.
 
-The compiler memoizes components and hooks at build time. It skips a component it cannot
-compile instead of failing the build, so `logDiagnostics` reports those components in the build
-output. The lint rules from `eslint-plugin-react-hooks` do not report them. Constructs it could
-not lower in this codebase were `try`/`finally`, conditionals or optional chaining inside
-`try`, `var`, and a disabled `react-hooks/exhaustive-deps` (#428).
+The React Compiler memoizes components and hooks at build time. It skips a function it cannot
+compile instead of failing the build; the logger reports each result (`CompileSuccess`,
+`CompileError`, `CompileSkip`) in the build output. The lint rules from
+`eslint-plugin-react-hooks` do not report them. The constructs it could not lower before
+(#428) — `try`/`finally`, conditionals or optional chaining inside `try`, `var` — are gone
+from the source, and config reads inside `try` blocks in `ConfigPage.jsx` are hoisted out of
+the `try`, so every file the compiler filter selects now reports `CompileSuccess`.
 
-The existing `useCallback` and `useMemo` calls are left in place. Remove them only after checking
-the component compiles, because in a skipped component they keep callback identities stable.
+`babel-plugin-react-compiler` is pinned to an exact version, and a Renovate rule keeps its
+updates from being automerged. The existing `useCallback` and `useMemo` calls are left in
+place. Remove them only after checking the component compiles, because in a skipped component
+they keep callback identities stable.
 
 ## Linting and formatting
 

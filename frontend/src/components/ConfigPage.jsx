@@ -204,8 +204,9 @@ function ConfigPage() {
       return;
     }
 
+    const monitor = config?.monitor;
     try {
-      await updateMonitorConfig(config?.monitor);
+      await updateMonitorConfig(monitor);
       showAlert("success", "Monitor configuration updated");
       fetchConfig();
     } catch {
@@ -232,8 +233,9 @@ function ConfigPage() {
       return;
     }
 
+    const restart = config?.restart;
     try {
-      await updateRestartConfig(config?.restart);
+      await updateRestartConfig(restart);
       showAlert("success", "Restart policy updated");
       fetchConfig();
     } catch {
@@ -247,12 +249,11 @@ function ConfigPage() {
   };
 
   const handleObservabilityConfigSubmit = async () => {
+    const observability = config?.observability;
+    const message = `Settings Saved Successfully! Log level changed to ${observability?.log_level}. Changes are now active.`;
     try {
-      await updateObservabilityConfig(config?.observability);
-      showAlert(
-        "success",
-        `Settings Saved Successfully! Log level changed to ${config?.observability?.log_level}. Changes are now active.`,
-      );
+      await updateObservabilityConfig(observability);
+      showAlert("success", message);
       fetchConfig();
     } catch {
       showAlert(
