@@ -17,7 +17,10 @@ const DEMO_BASE = "/docker-autoheal/";
 export default defineConfig(({ mode }) => ({
   base: mode === "demo" ? DEMO_BASE : "/",
   plugins: [
-    react(),
+    // React Compiler through Oxc (oxc-transform-react, a Rust port that is
+    // experimental). logDiagnostics reports components it skips; without it
+    // the compiler skips them silently.
+    react({ compiler: { logDiagnostics: true } }),
     // The demo has no PWA: drop the manifest link, whose root-relative URLs
     // would point outside the Pages sub-path.
     {

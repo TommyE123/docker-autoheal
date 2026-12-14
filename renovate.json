@@ -135,6 +135,11 @@
       "automerge": true
     },
     {
+      "description": "oxc-transform-react is the experimental React Compiler that @vitejs/plugin-react runs on every frontend build. It is pinned to an exact version, and @vitejs/plugin-react only accepts a narrow range of it (>=0.152.0 <0.157.0 at the time of writing), so a patch update can change what the compiler emits or fall outside that range. Its updates always need a manual merge. Keep this after the general patch automerge rule, because later rules win.",
+      "matchPackageNames": ["oxc-transform-react"],
+      "automerge": false
+    },
+    {
       "description": "Label Renovate patch updates.",
       "matchUpdateTypes": ["patch"],
       "addLabels": ["renovate:patch"]

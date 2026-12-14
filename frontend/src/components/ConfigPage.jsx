@@ -205,7 +205,7 @@ function ConfigPage() {
     }
 
     try {
-      await updateMonitorConfig(config.monitor);
+      await updateMonitorConfig(config?.monitor);
       showAlert("success", "Monitor configuration updated");
       fetchConfig();
     } catch {
@@ -233,7 +233,7 @@ function ConfigPage() {
     }
 
     try {
-      await updateRestartConfig(config.restart);
+      await updateRestartConfig(config?.restart);
       showAlert("success", "Restart policy updated");
       fetchConfig();
     } catch {
@@ -248,10 +248,10 @@ function ConfigPage() {
 
   const handleObservabilityConfigSubmit = async () => {
     try {
-      await updateObservabilityConfig(config.observability);
+      await updateObservabilityConfig(config?.observability);
       showAlert(
         "success",
-        `Settings Saved Successfully! Log level changed to ${config.observability.log_level}. Changes are now active.`,
+        `Settings Saved Successfully! Log level changed to ${config?.observability?.log_level}. Changes are now active.`,
       );
       fetchConfig();
     } catch {
@@ -304,9 +304,9 @@ function ConfigPage() {
 
   const handleTestUptimeKumaConnection = async () => {
     const payload = {
-      server_url: config.uptime_kuma.server_url,
-      api_token: config.uptime_kuma.api_token,
-      username: config.uptime_kuma.username || "",
+      server_url: config?.uptime_kuma?.server_url,
+      api_token: config?.uptime_kuma?.api_token,
+      username: config?.uptime_kuma?.username || "",
     };
 
     let response;
@@ -330,10 +330,10 @@ function ConfigPage() {
 
   const handleEnableUptimeKuma = async () => {
     const payload = {
-      server_url: config.uptime_kuma.server_url,
-      api_token: config.uptime_kuma.api_token,
-      username: config.uptime_kuma.username || "",
-      auto_restart_on_down: config.uptime_kuma.auto_restart_on_down,
+      server_url: config?.uptime_kuma?.server_url,
+      api_token: config?.uptime_kuma?.api_token,
+      username: config?.uptime_kuma?.username || "",
+      auto_restart_on_down: config?.uptime_kuma?.auto_restart_on_down,
     };
 
     let response;

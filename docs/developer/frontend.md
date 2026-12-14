@@ -118,6 +118,23 @@ frontend/
   test its own client. Every polling page uses it: Events, Containers and the system status in
   `App.jsx` (#288).
 
+## React Compiler
+
+`vite.config.js` enables the React Compiler with `react({ compiler: { logDiagnostics: true } })`.
+That runs `oxc-transform-react`, a Rust port of the compiler, which `@vitejs/plugin-react` marks
+as experimental. It is pinned to an exact version, and `@vitejs/plugin-react` only accepts a
+narrow range of it (`>=0.152.0 <0.157.0` for plugin-react 6.3.1), so check the plugin's peer
+range before bumping it. Renovate never automerges it.
+
+The compiler memoizes components and hooks at build time. It skips a component it cannot
+compile instead of failing the build, so `logDiagnostics` reports those components in the build
+output. The lint rules from `eslint-plugin-react-hooks` do not report them. Constructs it could
+not lower in this codebase were `try`/`finally`, conditionals or optional chaining inside
+`try`, `var`, and a disabled `react-hooks/exhaustive-deps` (#428).
+
+The existing `useCallback` and `useMemo` calls are left in place. Remove them only after checking
+the component compiles, because in a skipped component they keep callback identities stable.
+
 ## Linting and formatting
 
 - `npm run lint` — ESLint (`frontend/eslint.config.js`), covering JS/JSX code quality
