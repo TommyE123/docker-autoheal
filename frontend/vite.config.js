@@ -36,7 +36,17 @@ export default defineConfig(({ mode }) => ({
     // (from @vitejs/plugin-react) is passed as a Babel preset to the babel
     // plugin, which applies babel-plugin-react-compiler.
     react(),
-    babel({ presets: [reactCompilerPreset({ logger: reactCompilerLogger })] }),
+    // Skipped under Vitest: the compiled output adds memo-cache branches and
+    // lines that v8 coverage counts against src/, which would depress the
+    // coverage of the source. The Docker-image Playwright suites run the
+    // compiled build.
+    ...(mode === "test"
+      ? []
+      : [
+          babel({
+            presets: [reactCompilerPreset({ logger: reactCompilerLogger })],
+          }),
+        ]),
     // The demo has no PWA: drop the manifest link, whose root-relative URLs
     // would point outside the Pages sub-path.
     {
