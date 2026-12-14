@@ -123,16 +123,19 @@ frontend/
 `vite.config.js` enables the React Compiler with the stable Babel route: `react()` plus
 `babel({ presets: [reactCompilerPreset({ logger })] })`. `reactCompilerPreset` is exported by
 `@vitejs/plugin-react`, and the babel plugin comes from `@rolldown/plugin-babel`. The route
-needs `@babel/core` 7 and `babel-plugin-react-compiler` as dev dependencies; both are declared
-optional peers of `@vitejs/plugin-react` 6.3.
+needs `@babel/core` 7, `@rolldown/plugin-babel` and `babel-plugin-react-compiler` as dev
+dependencies. `@babel/core` is a required peer of `@rolldown/plugin-babel`; the plugin and the
+compiler are optional peers of `@vitejs/plugin-react` 6.3.
 
 The React Compiler memoizes components and hooks at build time. It skips a function it cannot
 compile instead of failing the build; the logger reports each result (`CompileSuccess`,
 `CompileError`, `CompileSkip`) in the build output. The lint rules from
 `eslint-plugin-react-hooks` do not report them. The constructs it could not lower before
-(#428) — `try`/`finally`, conditionals or optional chaining inside `try`, `var` — are gone
-from the source, and config reads inside `try` blocks in `ConfigPage.jsx` are hoisted out of
-the `try`, so every file the compiler filter selects now reports `CompileSuccess`.
+(#428) — `try`/`finally`, conditionals or optional chaining inside `try`, `var` — were removed
+from the components and hooks it compiles, and config reads inside `try` blocks in
+`ConfigPage.jsx` are hoisted out of the `try`, so every file the compiler filter selects now
+reports `CompileSuccess`. Plain helpers it does not compile, such as `readStoredTheme` in
+`useTheme.js` and the JSON parse in `services/api.js`, still use conditionals inside `try`.
 
 `babel-plugin-react-compiler` is pinned to an exact version, and a Renovate rule keeps its
 updates from being automerged. Vitest runs without the compiler (`mode === "test"`), because the

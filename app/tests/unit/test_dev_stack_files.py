@@ -180,7 +180,10 @@ def test_react_compiler_updates_are_never_automerged():
     assert compiler_rules, "No Renovate rule covers babel-plugin-react-compiler"
     # Later rules win, so an earlier compiler rule would be overridden by the patch automerge.
     assert compiler_rules[0] > patch_automerge
-    assert rules[compiler_rules[0]]["automerge"] is False
+    compiler_rule = rules[compiler_rules[0]]
+    assert compiler_rule["automerge"] is False
+    # A rule limited to other update types would not stop the patch rule from automerging patches.
+    assert "patch" in compiler_rule.get("matchUpdateTypes", ["patch"])
 
 
 def test_python_runtime_versions_are_aligned():
