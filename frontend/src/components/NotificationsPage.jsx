@@ -146,20 +146,25 @@ function NotificationsPage() {
   const testRequestRef = useRef(0);
 
   const fetchConfig = useCallback(async () => {
+    setLoading(true);
+    let response;
     try {
-      setLoading(true);
-      const response = await getNotificationsConfig();
+      response = await getNotificationsConfig();
+    } catch (error) {
+      console.error("Failed to fetch notifications config:", error);
+      showAlert("danger", "Failed to load notifications configuration");
+      response = null;
+    }
+
+    if (response) {
       setConfig(
         requestedFilters
           ? { ...response.data, event_filters: requestedFilters }
           : response.data,
       );
-    } catch (error) {
-      console.error("Failed to fetch notifications config:", error);
-      showAlert("danger", "Failed to load notifications configuration");
-    } finally {
-      setLoading(false);
     }
+
+    setLoading(false);
   }, [showAlert]);
 
   useEffect(() => {
@@ -170,13 +175,11 @@ function NotificationsPage() {
 
   const handleToggleNotifications = (enabled) => {
     startSaving(async () => {
+      const message = `Notifications ${enabled ? "enabled" : "disabled"}`;
       try {
         await updateNotificationsConfig({ enabled });
         setConfig({ ...config, enabled });
-        showAlert(
-          "success",
-          `Notifications ${enabled ? "enabled" : "disabled"}`,
-        );
+        showAlert("success", message);
       } catch (error) {
         console.error("Failed to toggle notifications:", error);
         showAlert("danger", "Failed to update notifications");
@@ -248,20 +251,28 @@ function NotificationsPage() {
 
   const handleSaveService = () => {
     startSaving(async () => {
+      const isEditing = Boolean(editingService);
+      const save = isEditing
+        ? () =>
+            updateNotificationService(
+              editingService.name,
+              buildServicePayload(formData),
+            )
+        : () => addNotificationService(buildServicePayload(formData));
+      const successMessage = isEditing
+        ? "Notification service updated successfully"
+        : "Notification service added successfully";
+
+      let error;
+      let failed = false;
       try {
-        const cleanedData = buildServicePayload(formData);
+        await save();
+      } catch (caught) {
+        error = caught;
+        failed = true;
+      }
 
-        if (editingService) {
-          await updateNotificationService(editingService.name, cleanedData);
-          showAlert("success", "Notification service updated successfully");
-        } else {
-          await addNotificationService(cleanedData);
-          showAlert("success", "Notification service added successfully");
-        }
-
-        await fetchConfig();
-        handleCloseModal();
-      } catch (error) {
+      if (failed) {
         // Log the message and status only: never the request body, which
         // can include credentials such as the ntfy access token.
         console.error(
@@ -273,7 +284,12 @@ function NotificationsPage() {
           "danger",
           error.response?.data?.detail || "Failed to save notification service",
         );
+        return;
       }
+
+      showAlert("success", successMessage);
+      await fetchConfig();
+      handleCloseModal();
     });
   };
 
@@ -301,51 +317,66 @@ function NotificationsPage() {
   const handleTestForm = async () => {
     const requestId = ++testRequestRef.current;
     const isStale = () => requestId !== testRequestRef.current;
+    let error;
+    let failed = false;
     try {
       setTestingForm(true);
       setModalAlert(null);
       await testUnsavedNotificationService(buildServicePayload(formData));
-      if (isStale()) return;
-      setModalAlert({
-        variant: "success",
-        message: "Test notification sent successfully",
-      });
-    } catch (error) {
-      if (isStale()) return;
-      // Log the message and status only: never the request body, which
-      // can include credentials such as bot tokens and webhook URLs.
-      console.error(
-        "Failed to test service:",
-        error.message,
-        error.response?.status,
-      );
-      const detail = error.response?.data?.detail;
-      setModalAlert({
-        variant: "danger",
-        message:
-          typeof detail === "string"
-            ? detail
-            : "Failed to send test notification",
-      });
-    } finally {
-      if (!isStale()) setTestingForm(false);
+    } catch (caught) {
+      error = caught;
+      failed = true;
     }
+
+    if (!isStale()) {
+      if (failed) {
+        // Log the message and status only: never the request body, which
+        // can include credentials such as bot tokens and webhook URLs.
+        console.error(
+          "Failed to test service:",
+          error.message,
+          error.response?.status,
+        );
+        const detail = error.response?.data?.detail;
+        setModalAlert({
+          variant: "danger",
+          message:
+            typeof detail === "string"
+              ? detail
+              : "Failed to send test notification",
+        });
+      } else {
+        setModalAlert({
+          variant: "success",
+          message: "Test notification sent successfully",
+        });
+      }
+    }
+    if (!isStale()) setTestingForm(false);
   };
 
   const handleTestService = async (serviceName) => {
+    let error;
+    let failed = false;
     try {
       setTestingService(serviceName);
       await testNotificationService(serviceName);
-      showAlert("success", `Test notification sent to "${serviceName}"`);
-    } catch (error) {
+    } catch (caught) {
+      error = caught;
+      failed = true;
+    }
+
+    if (failed) {
       console.error("Failed to test service:", error);
       showAlert(
         "danger",
         error.response?.data?.detail || "Failed to send test notification",
       );
-    } finally {
-      setTestingService(null);
+    } else {
+      showAlert("success", `Test notification sent to "${serviceName}"`);
     }
+
+    setTestingService(null);
   };
 
   const renderServiceFields = () => {

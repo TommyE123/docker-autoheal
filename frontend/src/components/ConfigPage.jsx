@@ -112,31 +112,43 @@ function ConfigPage() {
   // Loads can overlap, so only the most recent one may update the state.
   const loadMonitors = useCallback(async () => {
     const load = ++latestMonitorLoad.current;
+    let response;
+    let error;
+    let failed = false;
     try {
-      const response = await api.get("/uptime-kuma/monitors");
-      if (load !== latestMonitorLoad.current) return;
-      setMonitors(response.data.monitors || []);
-      setMonitorsError(false);
-    } catch (error) {
-      if (load !== latestMonitorLoad.current) return;
+      response = await api.get("/uptime-kuma/monitors");
+    } catch (caught) {
+      error = caught;
+      failed = true;
+    }
+
+    if (load !== latestMonitorLoad.current) return;
+
+    if (failed) {
       console.error("Failed to load Uptime Kuma monitors:", error);
       setMonitors([]);
       setMonitorsError(true);
+    } else {
+      setMonitors(response.data.monitors || []);
+      setMonitorsError(false);
     }
   }, []);
 
   const loadMappingsAndContainers = useCallback(async () => {
+    let results = null;
     try {
-      const [mappingsRes, containersRes] = await Promise.all([
+      results = await Promise.all([
         api.get("/uptime-kuma/mappings"),
         api.get("/containers"),
       ]);
-
-      setMappings(mappingsRes.data.mappings || []);
-      setContainers(containersRes.data || []);
     } catch (error) {
       console.error("Failed to load Uptime Kuma data:", error);
     }
+    if (!results) return;
+
+    const [mappingsRes, containersRes] = results;
+    setMappings(mappingsRes.data.mappings || []);
+    setContainers(containersRes.data || []);
   }, []);
 
   const loadUptimeKumaData = useCallback(() => {
@@ -145,22 +157,25 @@ function ConfigPage() {
   }, [loadMonitors, loadMappingsAndContainers]);
 
   const fetchConfig = useCallback(async () => {
+    let response;
     try {
-      const response = await getConfig();
-      if (!isValidConfig(response.data)) {
-        throw new Error("Configuration response has missing or invalid values");
-      }
+      response = await getConfig();
+    } catch {
+      response = null;
+    }
+
+    if (response && isValidConfig(response.data)) {
       setConfig(response.data);
 
       // Load Uptime Kuma data if enabled
       if (response.data.uptime_kuma?.enabled) {
         loadUptimeKumaData();
       }
-    } catch {
+    } else {
       showAlert("danger", "Failed to load configuration");
-    } finally {
-      setLoading(false);
     }
+
+    setLoading(false);
   }, [showAlert, loadUptimeKumaData]);
 
   // Fetch configuration on mount
@@ -288,52 +303,58 @@ function ConfigPage() {
   };
 
   const handleTestUptimeKumaConnection = async () => {
-    try {
-      const response = await api.post("/uptime-kuma/test-connection", {
-        server_url: config.uptime_kuma.server_url,
-        api_token: config.uptime_kuma.api_token,
-        username: config.uptime_kuma.username || "",
-      });
+    const payload = {
+      server_url: config.uptime_kuma.server_url,
+      api_token: config.uptime_kuma.api_token,
+      username: config.uptime_kuma.username || "",
+    };
 
-      if (response.data.success) {
-        showAlert(
-          "success",
-          `Connection successful! Found ${response.data.monitor_count} monitors.`,
-        );
-        return true;
-      } else {
-        showAlert("danger", `${response.data.message}`);
-        return false;
-      }
+    let response;
+    try {
+      response = await api.post("/uptime-kuma/test-connection", payload);
     } catch (error) {
       showAlert("danger", `Connection failed: ${error.message}`);
       return false;
     }
+
+    if (response.data.success) {
+      showAlert(
+        "success",
+        `Connection successful! Found ${response.data.monitor_count} monitors.`,
+      );
+      return true;
+    }
+    showAlert("danger", `${response.data.message}`);
+    return false;
   };
 
   const handleEnableUptimeKuma = async () => {
-    try {
-      const response = await api.post("/uptime-kuma/enable", {
-        server_url: config.uptime_kuma.server_url,
-        api_token: config.uptime_kuma.api_token,
-        username: config.uptime_kuma.username || "",
-        auto_restart_on_down: config.uptime_kuma.auto_restart_on_down,
-      });
+    const payload = {
+      server_url: config.uptime_kuma.server_url,
+      api_token: config.uptime_kuma.api_token,
+      username: config.uptime_kuma.username || "",
+      auto_restart_on_down: config.uptime_kuma.auto_restart_on_down,
+    };
 
-      if (response.data.success) {
-        setMonitors(response.data.monitors);
-        setMonitorsError(false);
-        setMappings(response.data.auto_mappings);
-        showAlert(
-          "success",
-          `Integration enabled! ${response.data.auto_mappings.length} auto-mappings created.`,
-        );
-        fetchConfig();
-      } else {
-        showAlert("danger", `${response.data.message}`);
-      }
+    let response;
+    try {
+      response = await api.post("/uptime-kuma/enable", payload);
     } catch (error) {
       showAlert("danger", `Failed to enable integration: ${error.message}`);
+      return;
+    }
+
+    if (response.data.success) {
+      setMonitors(response.data.monitors);
+      setMonitorsError(false);
+      setMappings(response.data.auto_mappings);
+      showAlert(
+        "success",
+        `Integration enabled! ${response.data.auto_mappings.length} auto-mappings created.`,
+      );
+      fetchConfig();
+    } else {
+      showAlert("danger", `${response.data.message}`);
     }
   };
 
