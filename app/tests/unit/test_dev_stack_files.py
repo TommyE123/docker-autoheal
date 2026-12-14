@@ -163,6 +163,26 @@ def test_renovate_digest_updates_skip_release_age_check():
     assert "minimumReleaseAge" not in rules[digest_rules[0]]
 
 
+def test_react_compiler_updates_are_never_automerged():
+    """The compiler's patch updates need a manual merge, so its rule must follow the patch rule."""
+    rules = json.loads((REPO_ROOT / "renovate.json").read_text(encoding="utf-8"))["packageRules"]
+    patch_automerge = next(
+        i
+        for i, r in enumerate(rules)
+        if r.get("matchUpdateTypes") == ["patch"] and r.get("automerge") is True
+    )
+    compiler_rules = [
+        i
+        for i, r in enumerate(rules)
+        if "babel-plugin-react-compiler" in r.get("matchPackageNames", [])
+    ]
+
+    assert compiler_rules, "No Renovate rule covers babel-plugin-react-compiler"
+    # Later rules win, so an earlier compiler rule would be overridden by the patch automerge.
+    assert compiler_rules[0] > patch_automerge
+    assert rules[compiler_rules[0]]["automerge"] is False
+
+
 def test_python_runtime_versions_are_aligned():
     """All Python runtime and tooling targets must use the same version."""
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
