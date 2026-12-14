@@ -238,24 +238,21 @@ function ContainersPage() {
       6: { variant: "secondary", icon: "bi-question-circle", text: "Unknown" },
     };
 
-    var config = statusConfig[container.uptime_kuma_status] || {
+    // If the status is missing, the monitor is either not mapped (4) or
+    // mapped but its status is unavailable (6).
+    const status =
+      container.uptime_kuma_status === null ||
+      container.uptime_kuma_status === undefined
+        ? container.uptime_kuma_monitor_name
+          ? 6
+          : 4
+        : container.uptime_kuma_status;
+
+    const config = statusConfig[status] || {
       variant: "secondary",
       icon: "bi-question-circle",
       text: "Unknown",
     };
-
-    // If uptime kuma status is null or undefined, check if it's because it's not enabled or not mapped
-    if (
-      container.uptime_kuma_status === null ||
-      container.uptime_kuma_status === undefined
-    ) {
-      if (!container.uptime_kuma_monitor_name) {
-        config = statusConfig[4]; // Not Mapped
-      } else if (container.uptime_kuma_monitor_name !== null) {
-        // Mapped but status unavailable
-        config = statusConfig[6]; // unavailable
-      }
-    }
 
     return (
       <Badge

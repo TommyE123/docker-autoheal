@@ -33,12 +33,14 @@ function App() {
     queryClient.invalidateQueries({ queryKey: ["system-status"] });
 
   const handleMaintenanceToggle = async () => {
+    // React Compiler cannot lower conditionals inside try/catch, so choose
+    // the request before the try.
+    const toggleMaintenance = systemStatus?.maintenance_mode
+      ? disableMaintenanceMode
+      : enableMaintenanceMode;
+
     try {
-      if (systemStatus?.maintenance_mode) {
-        await disableMaintenanceMode();
-      } else {
-        await enableMaintenanceMode();
-      }
+      await toggleMaintenance();
       await fetchSystemStatus();
     } catch (error) {
       console.error("Failed to toggle maintenance mode:", error);
