@@ -145,10 +145,14 @@ def restore_service(
 def restore_services(
     incoming: list[NotificationService], stored: list[NotificationService]
 ) -> list[NotificationService]:
-    """Restore each incoming service against the first stored service with its name."""
-    by_name: dict[str, NotificationService] = {}
+    """Restore each incoming service against the stored service with its name.
+
+    A name shared by several stored services is ambiguous, so it has no stored match: a
+    placeholder is rejected rather than restored from the wrong entry, and real values are kept.
+    """
+    by_name: dict[str, NotificationService | None] = {}
     for service in stored:
-        by_name.setdefault(service.name, service)
+        by_name[service.name] = None if service.name in by_name else service
     return [restore_service(service, by_name.get(service.name)) for service in incoming]
 
 

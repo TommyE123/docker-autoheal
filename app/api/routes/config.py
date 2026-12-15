@@ -10,9 +10,9 @@ domains rather than preserving that historical placement).
 import json
 import logging
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, Body, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 
 from app.api.errors import escape_for_log, invalid_input_as_422
@@ -52,7 +52,7 @@ async def get_config():
 @router.put(
     "/api/config",
     response_model=ActionResult,
-    # The body is a dict (see below), so point the documented schema back at the model.
+    # The body is bound untyped (see below), so point the documented schema back at the model.
     openapi_extra={
         "requestBody": {
             "required": True,
@@ -63,10 +63,12 @@ async def get_config():
     },
     responses={422: {"description": "Not a valid configuration, or a masked value was rejected"}},
 )
-async def update_config(config: dict):
+async def update_config(config: Annotated[Any, Body()]):
     """Update configuration; masked credentials keep their stored values"""
-    # Validated here, not as a typed body, so a rejected value (which can be a credential)
-    # is not echoed back in FastAPI's own 422 detail.
+    # Checked and validated here, not as a typed body, so a rejected value (which can be a
+    # credential) is not echoed back in FastAPI's own 422 detail.
+    if not isinstance(config, dict):
+        raise HTTPException(status_code=422, detail="Request body must be a JSON object")
     with invalid_input_as_422():
         validated = AutoHealConfig.model_validate(config)
         restored = restore_config(validated, config_manager.get_config())

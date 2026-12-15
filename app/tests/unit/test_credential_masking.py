@@ -396,15 +396,6 @@ def test_restore_services_matches_by_name_and_keeps_order():
     assert restore_services(incoming, [first, second]) == [second, first]
 
 
-def test_restore_services_uses_the_first_stored_service_with_the_name():
-    first = _full_service(password="first")
-    duplicate = _full_service(password="second")
-
-    restored = restore_services([mask_service(first)], [first, duplicate])
-
-    assert restored[0].password == "first"
-
-
 def test_restore_services_rejects_a_placeholder_for_an_unknown_name():
     incoming = [mask_service(_full_service(name="renamed"))]
 
@@ -727,3 +718,27 @@ def test_kuma_token_placeholder_is_rejected_for_a_non_string_url():
 
     with pytest.raises(MaskedCredentialError):
         restore_uptime_kuma_token(123, PLACEHOLDER, stored)  # type: ignore[arg-type]
+
+
+def test_placeholders_are_rejected_for_an_ambiguous_stored_name():
+    first = NotificationService(name="dup", type="webhook", url="https://a.invalid/x")
+    second = NotificationService(name="dup", type="webhook", url="https://b.invalid/y")
+    unique = NotificationService(name="solo", type="webhook", url="https://c.invalid/z")
+    stored = [first, second, unique]
+
+    with pytest.raises(MaskedCredentialError):
+        restore_services([mask_service(first)], stored)
+    with pytest.raises(MaskedCredentialError):
+        restore_services([mask_service(second)], stored)
+    # Real values for a duplicated name, and placeholders for a unique name, still work.
+    real = restore_services([first, second, mask_service(unique)], stored)
+    assert [s.url for s in real] == [first.url, second.url, unique.url]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [["x"], "a-string", 7], ids=["list", "str", "int"])
+async def test_put_config_rejects_a_non_object_body_without_echoing_it(body):
+    status, text = await _call("PUT", "/api/config", body)
+
+    assert status == 422
+    assert json.loads(text) == {"detail": "Request body must be a JSON object"}
