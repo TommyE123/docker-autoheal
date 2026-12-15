@@ -42,6 +42,7 @@ from app.config.config_models import (  # noqa: F401
     UptimeKumaConfig,
     UptimeKumaMapping,
 )
+from app.config.credentials import restore_config
 from app.config.init_defaults import initialize_defaults
 
 if TYPE_CHECKING:
@@ -712,6 +713,10 @@ class ConfigManager:
     def import_config(self, json_str: str) -> None:
         """Import configuration from JSON string.
 
+        A credential sent as the masked placeholder keeps the stored value only for the
+        same service name and destination; otherwise ``MaskedCredentialError`` is raised
+        and nothing changes.
+
         Restart state is not part of the configuration: ``restart_counts`` and
         ``restart_history`` in an older export are ignored and the live restart state
         is left as it is.
@@ -735,8 +740,10 @@ class ConfigManager:
 
             # Validate the full payload before assigning anything, so a
             # failure anywhere leaves the live config and custom health
-            # checks completely untouched.
-            new_config = AutoHealConfig(**config_dict)
+            # checks completely untouched. Masked credentials (from a GET response, say)
+            # only import for a matching stored service and destination; anything else
+            # raises MaskedCredentialError.
+            new_config = restore_config(AutoHealConfig(**config_dict), self._config)
             new_custom_health_checks = {
                 cid: HealthCheckConfig(**hc) for cid, hc in custom_hc.items()
             }

@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from app.api import state
+from app.config.credentials import MaskedCredentialError
 from app.docker_client.docker_client_wrapper import DockerClientWrapper
 
 if TYPE_CHECKING:
@@ -75,13 +76,16 @@ def invalid_input_as_422() -> Iterator[None]:
     anywhere else is a server-side fault and falls through to the generic 500.
     Field locations and messages only: pydantic errors echo the submitted input,
     which can contain tokens and webhook URLs. The detail is a single string,
-    which is what the UI displays.
+    which is what the UI displays. A masked credential that cannot be restored is
+    reported the same way; its message names the field, never a value.
     """
     try:
         yield
     except ValidationError as exc:
         detail = "; ".join(_describe(err) for err in exc.errors(include_input=False))
         raise HTTPException(status_code=422, detail=detail or "Validation error") from None
+    except MaskedCredentialError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
 
 
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:

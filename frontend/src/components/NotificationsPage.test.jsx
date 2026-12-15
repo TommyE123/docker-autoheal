@@ -754,6 +754,46 @@ describe("NotificationsPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("sends masked credentials back unchanged when editing other fields", async () => {
+    const user = userEvent.setup();
+    const maskedConfig = {
+      ...configWithServices,
+      services: [
+        {
+          name: "Masked Webhook",
+          type: "webhook",
+          enabled: true,
+          url: "********",
+          headers: { Authorization: "********" },
+        },
+      ],
+    };
+    getNotificationsConfig.mockResolvedValue({ data: maskedConfig });
+    updateNotificationService.mockResolvedValue({});
+
+    render(<NotificationsPage />);
+
+    await screen.findByText("Masked Webhook");
+    await user.click(
+      screen.getByRole("button", { name: "Edit Masked Webhook" }),
+    );
+    const modal = screen.getByRole("dialog", {
+      name: "Edit Notification Service",
+    });
+    await user.click(within(modal).getByLabelText("Enabled"));
+    await user.click(screen.getByRole("button", { name: /update service/i }));
+
+    await waitFor(() =>
+      expect(updateNotificationService).toHaveBeenCalledWith("Masked Webhook", {
+        name: "Masked Webhook",
+        type: "webhook",
+        enabled: false,
+        url: "********",
+        headers: { Authorization: "********" },
+      }),
+    );
+  });
+
   it("shows an alert when updating a service fails", async () => {
     const user = userEvent.setup();
     getNotificationsConfig.mockResolvedValue({ data: configWithServices });

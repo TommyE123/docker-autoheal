@@ -15,6 +15,7 @@ import pytest
 from app.api import state
 from app.api.routes.health import get_system_status, health_check
 from app.config.config_manager import config_manager
+from app.config.credentials import PLACEHOLDER
 from app.tests.unit.conftest import make_container
 
 
@@ -96,3 +97,15 @@ class TestSystemStatus:
 
         assert status.total_containers == 1
         assert status.monitored_containers == 0
+
+    async def test_masks_credentials_in_the_returned_config(self, wired_api):
+        config = config_manager.get_config()
+        config.alerts.webhook = "https://alerts.invalid/secret"
+        config.uptime_kuma.api_token = "secret-kuma-token"
+        config_manager.update_config(config)
+
+        status = await get_system_status()
+
+        assert status.config.alerts.webhook == PLACEHOLDER
+        assert status.config.uptime_kuma.api_token == PLACEHOLDER
+        assert config_manager.get_config().uptime_kuma.api_token == "secret-kuma-token"

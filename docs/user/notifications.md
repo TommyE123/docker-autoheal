@@ -61,12 +61,36 @@ curl -X POST http://localhost:3131/api/notifications/services \
 ntfy services can authenticate with either a username and password (HTTP Basic) or an
 optional **access token** (`access_token`, sent as `Authorization: Bearer <token>`). If
 both are set, the access token is used. With neither, requests are sent unauthenticated.
-Like the other service credentials, the token is stored in the config file and returned
-by `GET /api/notifications/config`; it is never written to the application logs.
+Like the other service credentials, the token is stored in the config file and is never
+written to the application logs. The API returns it masked (see below).
 
 Credentials are sent exactly as configured, so use an `https://` server URL whenever the
 token (or password) crosses an untrusted network. Over plain `http://` they are sent
 unencrypted.
+
+### Masked credentials
+
+The notification endpoints return each set credential as `********`: `url`, `password`,
+`bot_token`, `access_token`, `app_token`, `user_key`, `api_token`, and every `headers` value
+(header names stay visible). `server_url`, `topic`, `username`, and `chat_id` are returned as
+stored. Only the configuration export returns the stored values.
+
+When you save or test a service, `********` keeps the stored value, so the UI can send a form
+back without the real credential:
+
+- It only does so for the saved service with the same name (for `PUT
+  /api/notifications/services/{name}`, the service in the path, so a rename keeps its
+  credentials), and only while the destination is unchanged: the same `type`, `url`, and
+  `server_url`. For webhook, Discord, and Slack, `url` is the destination, so a masked `url`
+  is kept when the `type` is unchanged.
+- Anywhere else, such as a new service, a changed destination, or a header name the stored
+  service doesn't have, the request is rejected with HTTP 422 naming the field. Enter the
+  credential again.
+- An empty or omitted field still clears the credential, and a new value replaces it.
+  `PUT /api/notifications/services/{name}` replaces the whole service, so leaving out a field
+  clears it.
+
+A real credential that is literally `********` can't be saved.
 
 ## Event filtering
 

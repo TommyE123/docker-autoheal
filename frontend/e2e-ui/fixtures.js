@@ -159,7 +159,8 @@ export const test = base.extend({
 export const exclusiveTest = test.extend({
   appStateRestored: [
     async ({ request }, provide) => {
-      const response = await request.get("/api/config");
+      // The export carries the stored credentials; GET /api/config masks them.
+      const response = await request.get("/api/config/export");
       expect(response.ok()).toBeTruthy();
       const snapshot = await response.json();
       await provide();

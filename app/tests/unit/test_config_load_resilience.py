@@ -356,6 +356,26 @@ def test_rejected_notification_credentials_are_not_logged_on_section_reset(
     assert "tk_leak_check" not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("section", "field"),
+    [("uptime_kuma", "api_token"), ("alerts", "webhook")],
+    ids=["uptime-kuma-token", "alert-webhook"],
+)
+def test_rejected_section_credentials_are_not_logged_on_section_reset(
+    isolated_config_manager, caplog, section, field
+):
+    payload = _valid_config_dict()
+    # A non-string credential fails validation of the whole section.
+    payload[section][field] = {"value": "tk_leak_check"}
+    _write_config(isolated_config_manager, payload)
+
+    config = isolated_config_manager._load_config()
+
+    assert getattr(config, section) == getattr(AutoHealConfig(), section)
+    assert f"Resetting config section '{section}' to defaults" in caplog.text
+    assert "tk_leak_check" not in caplog.text
+
+
 def test_non_mapping_custom_health_checks_block_defaults_to_empty(isolated_config_manager, caplog):
     payload = _valid_config_dict()
     payload["custom_health_checks"] = ["not", "a", "mapping"]

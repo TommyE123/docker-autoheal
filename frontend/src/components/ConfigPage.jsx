@@ -69,6 +69,13 @@ const isValidConfig = (data) =>
     typeof data.restart.backoff.max_seconds === "number") &&
   hasValidFields(data.observability, requiredFieldTypes.observability);
 
+// The server's explanation when it gave one as text (for example a masked token
+// that cannot be used with a changed server URL), otherwise the request error.
+const errorDetail = (error) => {
+  const detail = error.response?.data?.detail;
+  return typeof detail === "string" ? detail : error.message;
+};
+
 /**
  * ConfigPage Component
  * Main configuration page that orchestrates all configuration sections
@@ -313,7 +320,7 @@ function ConfigPage() {
     try {
       response = await api.post("/uptime-kuma/test-connection", payload);
     } catch (error) {
-      showAlert("danger", `Connection failed: ${error.message}`);
+      showAlert("danger", `Connection failed: ${errorDetail(error)}`);
       return false;
     }
 
@@ -340,7 +347,10 @@ function ConfigPage() {
     try {
       response = await api.post("/uptime-kuma/enable", payload);
     } catch (error) {
-      showAlert("danger", `Failed to enable integration: ${error.message}`);
+      showAlert(
+        "danger",
+        `Failed to enable integration: ${errorDetail(error)}`,
+      );
       return;
     }
 

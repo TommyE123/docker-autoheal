@@ -10,6 +10,7 @@ from app.api import state
 from app.api.models import HealthCheck, SystemStatus
 from app.api.routes.containers import _inspect_containers
 from app.config.config_manager import config_manager
+from app.config.credentials import mask_config
 
 logger = logging.getLogger(__name__)
 
@@ -68,5 +69,5 @@ async def get_system_status():
         quarantined_containers=len(config_manager.get_quarantined_containers()),
         maintenance_mode=config_manager.is_maintenance_mode(),
         maintenance_start_time=maintenance_start.isoformat() if maintenance_start else None,
-        config=config,
+        config=mask_config(config),
     )

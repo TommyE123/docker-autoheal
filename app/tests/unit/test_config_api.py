@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi import HTTPException, UploadFile
 
+from app.api.api import app
 from app.api.routes.config import (
     export_config,
     get_config,
@@ -24,12 +25,13 @@ from app.api.routes.config import (
 from app.api.routes.config import import_config as api_import_config
 from app.api.routes.config import update_config as api_update_config
 from app.config.config_manager import (
-    AutoHealConfig,
     HealthCheckConfig,
     MonitorConfig,
+    NotificationService,
     PersistenceError,
     config_manager,
 )
+from app.config.credentials import PLACEHOLDER
 from app.utils.log_format import JsonFormatter
 
 
@@ -48,7 +50,7 @@ class TestConfigurationEndpoints:
         new_config = config_manager.get_config()
         new_config.monitor.interval_seconds = 99
 
-        result = await api_update_config(new_config)
+        result = await api_update_config(new_config.model_dump())
 
         assert result["status"] == "success"
         assert config_manager.get_config().monitor.interval_seconds == 99
@@ -70,7 +72,7 @@ class TestConfigurationEndpoints:
         body["containers"]["restart_counts"] = {"web": 99, "fake": 5}
         body["containers"]["restart_history"] = {"web": [1.0], "fake": [2.0]}
 
-        await api_update_config(AutoHealConfig.model_validate(body))
+        await api_update_config(body)
 
         assert config_manager.get_config().monitor.interval_seconds == 77
         assert config_manager.get_total_restart_count("web") == 1
@@ -144,7 +146,7 @@ class TestConfigurationEndpoints:
 
         with pytest.raises(RuntimeError, match="disk error"):
             await endpoint(payload) if payload is not None else await endpoint(
-                config_manager.get_config()
+                config_manager.get_config().model_dump()
             )
 
 
@@ -387,3 +389,115 @@ class TestConfigExportImport:
 
         assert exc_info.value.status_code == 422
         assert exc_info.value.detail == detail
+
+
+def _store_credentials() -> None:
+    config = config_manager.get_config()
+    config.alerts.webhook = "https://alerts.invalid/secret-alert"
+    config.uptime_kuma.server_url = "http://kuma.example"
+    config.uptime_kuma.api_token = "secret-kuma-token"
+    config.notifications.services = [
+        NotificationService(
+            name="Ntfy", type="ntfy", topic="alerts", access_token="secret-ntfy-token"
+        )
+    ]
+    config_manager.update_config(config)
+
+
+def _upload(payload: dict) -> UploadFile:
+    return UploadFile(file=BytesIO(json.dumps(payload).encode()), filename="config.json")
+
+
+@pytest.mark.asyncio
+class TestConfigCredentialMasking:
+    async def test_get_config_masks_credentials(self):
+        _store_credentials()
+
+        result = await get_config()
+
+        assert result.alerts.webhook == PLACEHOLDER
+        assert result.uptime_kuma.api_token == PLACEHOLDER
+        assert result.uptime_kuma.server_url == "http://kuma.example"
+        assert result.notifications.services[0].access_token == PLACEHOLDER
+        assert result.notifications.services[0].topic == "alerts"
+
+    async def test_put_of_the_masked_config_keeps_the_stored_credentials(self):
+        _store_credentials()
+        before = config_manager.get_config()
+        body = (await get_config()).model_dump()
+        body["monitor"]["interval_seconds"] = 55
+
+        await api_update_config(body)
+
+        after = config_manager.get_config()
+        assert after.monitor.interval_seconds == 55
+        assert after.model_copy(update={"monitor": before.monitor}) == before
+
+    async def test_put_with_a_placeholder_and_nothing_stored_returns_422(self):
+        before = config_manager.get_config()
+
+        with pytest.raises(HTTPException) as exc_info:
+            await api_update_config({"alerts": {"webhook": PLACEHOLDER}})
+
+        assert exc_info.value.status_code == 422
+        assert exc_info.value.detail.startswith("alerts.webhook: the masked value")
+        assert config_manager.get_config() == before
+
+    async def test_put_422_does_not_echo_a_rejected_credential(self):
+        with pytest.raises(HTTPException) as exc_info:
+            await api_update_config({"uptime_kuma": {"api_token": ["secret-kuma-token"]}})
+
+        assert exc_info.value.status_code == 422
+        assert exc_info.value.detail.startswith("uptime_kuma.api_token: ")
+        assert "secret-kuma-token" not in exc_info.value.detail
+
+    async def test_put_config_documents_the_config_model_as_its_body(self):
+        body = app.openapi()["paths"]["/api/config"]["put"]["requestBody"]
+
+        assert body["required"] is True
+        schema = body["content"]["application/json"]["schema"]
+        assert schema["$ref"] == "#/components/schemas/AutoHealConfig"
+
+    async def test_export_returns_the_stored_credentials(self):
+        _store_credentials()
+
+        body = json.loads(bytes((await export_config()).body))
+
+        assert body["alerts"]["webhook"] == "https://alerts.invalid/secret-alert"
+        assert body["uptime_kuma"]["api_token"] == "secret-kuma-token"
+        assert body["notifications"]["services"][0]["access_token"] == "secret-ntfy-token"
+
+    async def test_import_of_a_masked_file_restores_matching_credentials(self):
+        _store_credentials()
+        before = config_manager.get_config()
+        payload = (await get_config()).model_dump()
+        payload["monitor"]["interval_seconds"] = 66
+
+        await api_import_config(_upload(payload))
+
+        after = config_manager.get_config()
+        assert after.monitor.interval_seconds == 66
+        assert after.model_copy(update={"monitor": before.monitor}) == before
+
+    async def test_import_of_a_masked_file_into_a_fresh_install_returns_422(self):
+        _store_credentials()
+        payload = (await get_config()).model_dump()
+        config_manager.update_config(type(config_manager.get_config())())
+        before = config_manager.get_config()
+
+        with pytest.raises(HTTPException) as exc_info:
+            await api_import_config(_upload(payload))
+
+        assert exc_info.value.status_code == 422
+        assert exc_info.value.detail.startswith("alerts.webhook: the masked value")
+        assert config_manager.get_config() == before
+
+    async def test_import_of_an_export_restores_every_credential(self):
+        _store_credentials()
+        exported = json.loads(bytes((await export_config()).body))
+        stored = config_manager.get_config()
+        config_manager.update_config(type(stored)())
+
+        await api_import_config(_upload(exported))
+
+        assert config_manager.get_config() == stored

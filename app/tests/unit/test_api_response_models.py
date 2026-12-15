@@ -219,8 +219,8 @@ async def test_notifications_service_lifecycle_shape(isolated_config_manager):
         "config": {"enabled": True, "services": [], "event_filters": filters},
     }
 
-    # Credentials are returned as stored: the Notifications page edits them in place.
-    created = _service(bot_token="123:secret", chat_id="42", headers={"X-Key": "v"})
+    # Credentials come back masked (header keys stay visible); the real values are stored.
+    created = _service(bot_token="********", chat_id="42", headers={"X-Key": "********"})
     assert await _send(
         "POST",
         "/api/notifications/services",
@@ -232,18 +232,21 @@ async def test_notifications_service_lifecycle_shape(isolated_config_manager):
             "headers": {"X-Key": "v"},
         },
     ) == {"status": "success", "message": "Notification service 'tg' added", "service": created}
+    stored = isolated_config_manager.get_config().notifications.services[0]
+    assert (stored.bot_token, stored.headers) == ("123:secret", {"X-Key": "v"})
     assert await _json("GET", "/api/notifications/config") == {
         "enabled": True,
         "services": [created],
         "event_filters": filters,
     }
 
-    updated = _service(bot_token="456:other", chat_id="42", enabled=False)
+    updated = _service(bot_token="********", chat_id="42", enabled=False)
     assert await _send(
         "PUT",
         "/api/notifications/services/tg",
         {"type": "telegram", "bot_token": "456:other", "chat_id": "42", "enabled": False},
     ) == {"status": "success", "message": "Notification service 'tg' updated", "service": updated}
+    assert isolated_config_manager.get_config().notifications.services[0].bot_token == "456:other"
 
     assert await _json("DELETE", "/api/notifications/services/tg") == {
         "status": "success",
@@ -327,7 +330,7 @@ async def test_uptime_kuma_error_and_empty_monitor_shapes(web_container, monkeyp
     _use_kuma_client(monkeypatch, FakeUptimeKumaClient(get_all_monitors_error=OSError("boom")))
     assert await _send("POST", "/api/uptime-kuma/test-connection", body) == {
         "success": False,
-        "message": "Connection error: boom",
+        "message": "Connection error: OSError",
     }
 
     _use_kuma_client(monkeypatch, FakeUptimeKumaClient(monitors=[]))

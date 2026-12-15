@@ -15,19 +15,24 @@ from app.api.models import (
     NotificationServiceChange,
 )
 from app.config.config_manager import NotificationsConfig, NotificationService, config_manager
+from app.config.credentials import mask_service, restore_service, restore_services
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 
+def _masked_services(services: list[NotificationService]) -> list[dict[str, Any]]:
+    return [mask_service(service).model_dump() for service in services]
+
+
 @router.get("/api/notifications/config", response_model=NotificationsConfigInfo)
 async def get_notifications_config():
-    """Get current notification configuration"""
+    """Get current notification configuration, with credentials masked"""
     config = config_manager.get_config()
     return {
         "enabled": config.notifications.enabled,
-        "services": [service.model_dump() for service in config.notifications.services],
+        "services": _masked_services(config.notifications.services),
         "event_filters": config.notifications.event_filters,
     }
 
@@ -36,6 +41,7 @@ async def get_notifications_config():
 async def update_notifications_config(notifications_config: dict):
     """Update notification configuration"""
     config = config_manager.get_config()
+    stored_services = config.notifications.services
 
     updates = {
         key: notifications_config[key]
@@ -45,9 +51,13 @@ async def update_notifications_config(notifications_config: dict):
     # Validate the merged section as one model, so a bad value is rejected here instead of
     # being saved and then reset (with every configured service) the next time the config loads.
     with invalid_input_as_422():
-        config.notifications = NotificationsConfig.model_validate(
+        notifications = NotificationsConfig.model_validate(
             {**config.notifications.model_dump(), **updates}
         )
+        if "services" in updates:
+            # Submitted services are matched to the stored ones by name.
+            notifications.services = restore_services(notifications.services, stored_services)
+    config.notifications = notifications
 
     config_manager.update_config(config)
 
@@ -56,7 +66,7 @@ async def update_notifications_config(notifications_config: dict):
         "message": "Notification configuration updated",
         "config": {
             "enabled": config.notifications.enabled,
-            "services": [s.model_dump() for s in config.notifications.services],
+            "services": _masked_services(config.notifications.services),
             "event_filters": config.notifications.event_filters,
         },
     }
@@ -79,13 +89,17 @@ async def add_notification_service(service: dict):
                 detail=f"Service with name '{new_service.name}' already exists",
             )
 
+    # A new service has no stored credential, so a masked value cannot be kept.
+    with invalid_input_as_422():
+        new_service = restore_service(new_service, None)
+
     config.notifications.services.append(new_service)
     config_manager.update_config(config)
 
     return {
         "status": "success",
         "message": f"Notification service '{new_service.name}' added",
-        "service": new_service.model_dump(),
+        "service": mask_service(new_service).model_dump(),
     }
 
 
@@ -93,28 +107,27 @@ async def add_notification_service(service: dict):
 async def update_notification_service(service_name: str, service: dict):
     """Update an existing notification service"""
     config = config_manager.get_config()
+    services = config.notifications.services
 
-    # Find and update service
-    updated_service = None
-    for i, existing in enumerate(config.notifications.services):
-        if existing.name == service_name:
-            # Preserve name if not provided
-            if "name" not in service:
-                service["name"] = service_name
-            with invalid_input_as_422():
-                updated_service = NotificationService(**service)
-            config.notifications.services[i] = updated_service
-            break
-
-    if updated_service is None:
+    index = next((i for i, s in enumerate(services) if s.name == service_name), None)
+    if index is None:
         raise HTTPException(status_code=404, detail=f"Service '{service_name}' not found")
+
+    # Preserve name if not provided
+    if "name" not in service:
+        service["name"] = service_name
+    # The body replaces the whole service: a field it leaves out is cleared. Masked values
+    # are restored from the service being updated, even when it is renamed.
+    with invalid_input_as_422():
+        updated_service = restore_service(NotificationService(**service), services[index])
+    services[index] = updated_service
 
     config_manager.update_config(config)
 
     return {
         "status": "success",
         "message": f"Notification service '{service_name}' updated",
-        "service": updated_service.model_dump(),
+        "service": mask_service(updated_service).model_dump(),
     }
 
 
@@ -160,6 +173,15 @@ async def test_unsaved_notification_service(service: Annotated[Any, Body()]):
         # Report field locations and messages only: pydantic errors echo the submitted input.
         errors = [{"loc": err["loc"], "msg": err["msg"]} for err in e.errors(include_input=False)]
         raise HTTPException(status_code=422, detail=errors) from None
+
+    # A masked value only resolves to the credential of the stored service with this name,
+    # and only for that service's own destination.
+    stored = next(
+        (s for s in config_manager.get_config().notifications.services if s.name == parsed.name),
+        None,
+    )
+    with invalid_input_as_422():
+        parsed = restore_service(parsed, stored)
 
     try:
         result = await state.notification_manager.send_test(parsed)

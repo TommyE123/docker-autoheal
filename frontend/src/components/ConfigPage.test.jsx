@@ -773,6 +773,46 @@ describe("ConfigPage", () => {
         await screen.findByText(/connection failed: network error/i),
       ).toBeInTheDocument();
     });
+
+    it("shows the server's detail when the connection test is rejected", async () => {
+      const user = userEvent.setup();
+      getConfig.mockResolvedValue({ data: kumaReadyConfig });
+      api.post.mockRejectedValue({
+        message: "Request failed with status code 422",
+        response: { data: { detail: "uptime_kuma.api_token: enter it again" } },
+      });
+
+      render(<ConfigPage />);
+      await user.click(
+        await screen.findByRole("button", { name: /test connection/i }),
+      );
+
+      expect(
+        await screen.findByText(
+          "Connection failed: uptime_kuma.api_token: enter it again",
+        ),
+      ).toBeInTheDocument();
+    });
+
+    it("falls back to the request error when the detail is not text", async () => {
+      const user = userEvent.setup();
+      getConfig.mockResolvedValue({ data: kumaReadyConfig });
+      api.post.mockRejectedValue({
+        message: "Request failed with status code 422",
+        response: { data: { detail: [{ loc: ["body"], msg: "x" }] } },
+      });
+
+      render(<ConfigPage />);
+      await user.click(
+        await screen.findByRole("button", { name: /test connection/i }),
+      );
+
+      expect(
+        await screen.findByText(
+          "Connection failed: Request failed with status code 422",
+        ),
+      ).toBeInTheDocument();
+    });
   });
 
   describe("uptime kuma enable", () => {
@@ -836,6 +876,37 @@ describe("ConfigPage", () => {
 
       expect(
         await screen.findByText(/failed to enable integration: server error/i),
+      ).toBeInTheDocument();
+    });
+
+    it("shows the server's detail when enabling is rejected with an error", async () => {
+      const user = userEvent.setup();
+      getConfig.mockResolvedValue({ data: kumaReadyConfig });
+      api.post.mockImplementation((url) => {
+        if (url === "/uptime-kuma/test-connection") {
+          return Promise.resolve({ data: { success: true, monitor_count: 2 } });
+        }
+        if (url === "/uptime-kuma/enable") {
+          return Promise.reject({
+            message: "Request failed with status code 422",
+            response: { data: { detail: "uptime_kuma.api_token: enter it" } },
+          });
+        }
+        return Promise.reject(new Error(`Unexpected POST ${url}`));
+      });
+
+      render(<ConfigPage />);
+      await user.click(
+        await screen.findByRole("button", { name: /test connection/i }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: /enable integration/i }),
+      );
+
+      expect(
+        await screen.findByText(
+          "Failed to enable integration: uptime_kuma.api_token: enter it",
+        ),
       ).toBeInTheDocument();
     });
   });

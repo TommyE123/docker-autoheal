@@ -95,6 +95,9 @@ class UIConfig(BaseModel):
 class AlertsConfig(BaseModel):
     """Alerting configuration"""
 
+    # The webhook URL is a credential; keep it out of ValidationError text.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     enabled: bool = Field(default=True, description="Enable alerts")
     webhook: str | None = Field(default=None, description="Webhook URL for alerts")
     notify_on_quarantine: bool = Field(
@@ -115,6 +118,9 @@ class ObservabilityConfig(BaseModel):
 
 class UptimeKumaConfig(BaseModel):
     """Uptime-Kuma integration configuration"""
+
+    # The API token is a credential; keep it out of ValidationError text.
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     enabled: bool = Field(default=False, description="Enable Uptime-Kuma integration")
     server_url: str = Field(
