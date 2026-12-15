@@ -174,14 +174,10 @@ async def test_unsaved_notification_service(service: Annotated[Any, Body()]):
         errors = [{"loc": err["loc"], "msg": err["msg"]} for err in e.errors(include_input=False)]
         raise HTTPException(status_code=422, detail=errors) from None
 
-    # A masked value only resolves to the credential of the stored service with this name,
-    # and only for that service's own destination.
-    stored = next(
-        (s for s in config_manager.get_config().notifications.services if s.name == parsed.name),
-        None,
-    )
+    # A masked value only resolves to the credential of the one stored service with this name,
+    # and only for that service's own destination. A name shared by several is ambiguous.
     with invalid_input_as_422():
-        parsed = restore_service(parsed, stored)
+        (parsed,) = restore_services([parsed], config_manager.get_config().notifications.services)
 
     try:
         result = await state.notification_manager.send_test(parsed)

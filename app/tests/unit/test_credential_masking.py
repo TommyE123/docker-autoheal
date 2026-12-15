@@ -648,6 +648,30 @@ async def test_unsaved_test_resolves_placeholders_against_the_service_with_its_n
 
 
 @pytest.mark.asyncio
+async def test_unsaved_test_rejects_placeholders_for_a_duplicated_name(
+    stored_credentials, sent_tests
+):
+    config = config_manager.get_config()
+    config.notifications.services = [
+        _full_service(),
+        _full_service(url="https://other.invalid/hook", password="other-password"),
+    ]
+    config_manager.update_config(config)
+    body = {"name": "all", "type": "webhook", "url": PLACEHOLDER, "password": PLACEHOLDER}
+
+    status, text = await _call("POST", "/api/notifications/test", body)
+
+    assert status == 422
+    assert json.loads(text) == {"detail": _message("url")}
+    sent_tests.assert_not_awaited()
+    # Real values for the same name are still sent as given.
+    real = {"name": "all", "type": "webhook", "url": "https://new.invalid/hook"}
+    status, _text = await _call("POST", "/api/notifications/test", real)
+    assert status == 200
+    assert sent_tests.await_args.args[0].url == "https://new.invalid/hook"
+
+
+@pytest.mark.asyncio
 async def test_unsaved_test_rejects_placeholders_for_an_unknown_service(
     stored_credentials, sent_tests
 ):
