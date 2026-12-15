@@ -240,7 +240,9 @@ class HealthEvaluator:
 
         # For non-zero exit codes or if we don't respect manual stops, restart
         if exit_code != 0:
-            return True, f"Container exited with code {exit_code}"
+            # The kernel's OOM killer exits the container with 137, which a SIGKILL also does
+            oom = " (OOM killed)" if state.get("OOMKilled") else ""
+            return True, f"Container exited with code {exit_code}{oom}"
         # exit_code = 0 but respect_manual_stop = False
         return True, "Container stopped (exit 0)"
 

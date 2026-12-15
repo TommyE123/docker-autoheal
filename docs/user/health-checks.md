@@ -14,6 +14,10 @@ A container that exits cleanly (exit code `0`) is **not** restarted by default â
 restart mode, so a cleanly stopped container is not restarted because its custom health
 check or Uptime Kuma monitor reports it down.
 
+When Docker reports that the kernel's out-of-memory killer ended the container, the restart
+reason, event log and notifications read `Container exited with code 137 (OOM killed)`, so
+the cause is visible without inspecting the container.
+
 A container stopped through Docker's API (`docker stop`, Compose, Portainer) is treated the
 same way even when it exits with another code, such as `143` (SIGTERM) or `137` (SIGKILL
 after the stop timeout). Docker Autoheal learns of such a stop from Docker's `stop` event.

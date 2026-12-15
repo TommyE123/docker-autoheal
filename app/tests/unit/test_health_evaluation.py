@@ -45,6 +45,24 @@ class TestExitStatusEvaluation:
         assert needs_restart is True
         assert reason == "Container exited with code 137"
 
+    async def test_oom_killed_exit_names_the_oom_kill(self, engine):
+        container, info = make_container(status="exited", exit_code=137)
+        info["state"]["OOMKilled"] = True
+
+        needs_restart, reason = await engine._evaluate_container_health(container, info)
+
+        assert needs_restart is True
+        assert reason == "Container exited with code 137 (OOM killed)"
+
+    async def test_exit_without_oom_flag_has_no_oom_suffix(self, engine):
+        container, info = make_container(status="exited", exit_code=137)
+        info["state"]["OOMKilled"] = False
+
+        needs_restart, reason = await engine._evaluate_container_health(container, info)
+
+        assert needs_restart is True
+        assert reason == "Container exited with code 137"
+
     async def test_clean_exit_respects_manual_stop(self, engine):
         container, info = make_container(status="exited", exit_code=0)
 
