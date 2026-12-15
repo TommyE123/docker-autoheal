@@ -11,7 +11,7 @@ handlers that need Docker.
 import logging
 import re
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -66,6 +66,17 @@ def _describe(error: ErrorDetails) -> str:
     """
     location = ".".join(str(part) for part in error["loc"])
     return f"{location}: {error['msg']}" if location else error["msg"]
+
+
+def require_json_object(body: Any) -> dict[str, Any]:
+    """Return ``body`` if it is a JSON object, else raise a 422 that does not repeat it.
+
+    Routes that take credentials bind their body as ``Any`` and call this, because FastAPI's
+    own 422 for a body of the wrong type echoes the submitted input.
+    """
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=422, detail="Request body must be a JSON object")
+    return body
 
 
 @contextmanager

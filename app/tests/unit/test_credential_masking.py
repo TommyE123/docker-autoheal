@@ -766,3 +766,26 @@ async def test_put_config_rejects_a_non_object_body_without_echoing_it(body):
 
     assert status == 422
     assert json.loads(text) == {"detail": "Request body must be a JSON object"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "route",
+    [
+        ("PUT", "/api/notifications/config"),
+        ("POST", "/api/notifications/services"),
+        ("PUT", "/api/notifications/services/all"),
+        ("POST", "/api/uptime-kuma/test-connection"),
+        ("POST", "/api/uptime-kuma/enable"),
+    ],
+)
+@pytest.mark.parametrize("body", [[SECRETS["password"]], SECRETS["bot_token"], 7])
+async def test_credential_routes_reject_a_non_object_body_without_echoing_it(
+    stored_credentials, monkeypatch, docker_client, route, body
+):
+    monkeypatch.setattr("app.api.state.docker_client", docker_client)
+
+    status, text = await _call(route[0], route[1], body)
+
+    assert status == 422
+    assert json.loads(text) == {"detail": "Request body must be a JSON object"}

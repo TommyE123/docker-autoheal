@@ -2,15 +2,16 @@
 
 import asyncio
 import logging
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Body, HTTPException
 
 from app.api import state
 from app.api.errors import (
     DockerClientDep,
     escape_for_log,
     invalid_input_as_422,
+    require_json_object,
 )
 from app.api.models import (
     SuccessResult,
@@ -39,8 +40,9 @@ def _stripped(value: Any) -> Any:
     response_model=UptimeKumaTestResult,
     response_model_exclude_unset=True,
 )
-async def test_uptime_kuma_connection(config_data: dict):
+async def test_uptime_kuma_connection(config_data: Annotated[Any, Body()]):
     """Test connection to Uptime-Kuma server"""
+    config_data = require_json_object(config_data)
     # Imported here (rather than at module level) so that patching
     # ``app.uptime_kuma.uptime_kuma_client.UptimeKumaClient`` in tests is
     # picked up on every call.
@@ -95,8 +97,11 @@ async def test_uptime_kuma_connection(config_data: dict):
         502: {"description": "Uptime-Kuma monitors could not be fetched"},
     },
 )
-async def enable_uptime_kuma_integration(docker_client: DockerClientDep, integration_config: dict):
+async def enable_uptime_kuma_integration(
+    docker_client: DockerClientDep, integration_config: Annotated[Any, Body()]
+):
     """Enable Uptime-Kuma integration and fetch monitors"""
+    integration_config = require_json_object(integration_config)
     from app.uptime_kuma.matching import MonitorInfo, match_uptime_kuma_monitors
     from app.uptime_kuma.uptime_kuma_client import UptimeKumaClient
 

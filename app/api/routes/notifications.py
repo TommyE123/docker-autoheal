@@ -7,7 +7,7 @@ from fastapi import APIRouter, Body, HTTPException
 from pydantic import ValidationError
 
 from app.api import state
-from app.api.errors import invalid_input_as_422
+from app.api.errors import invalid_input_as_422, require_json_object
 from app.api.models import (
     ActionResult,
     NotificationsConfigInfo,
@@ -38,8 +38,9 @@ async def get_notifications_config():
 
 
 @router.put("/api/notifications/config", response_model=NotificationsConfigUpdate)
-async def update_notifications_config(notifications_config: dict):
+async def update_notifications_config(notifications_config: Annotated[Any, Body()]):
     """Update notification configuration"""
+    notifications_config = require_json_object(notifications_config)
     config = config_manager.get_config()
     stored_services = config.notifications.services
 
@@ -73,8 +74,9 @@ async def update_notifications_config(notifications_config: dict):
 
 
 @router.post("/api/notifications/services", response_model=NotificationServiceChange)
-async def add_notification_service(service: dict):
+async def add_notification_service(service: Annotated[Any, Body()]):
     """Add a new notification service"""
+    service = require_json_object(service)
     config = config_manager.get_config()
 
     # Validate and create service
@@ -104,8 +106,9 @@ async def add_notification_service(service: dict):
 
 
 @router.put("/api/notifications/services/{service_name}", response_model=NotificationServiceChange)
-async def update_notification_service(service_name: str, service: dict):
+async def update_notification_service(service_name: str, service: Annotated[Any, Body()]):
     """Update an existing notification service"""
+    service = require_json_object(service)
     config = config_manager.get_config()
     services = config.notifications.services
 
