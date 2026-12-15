@@ -184,9 +184,8 @@ Manual review and merge applies to:
 * security updates that are not eligible patch updates
 * `babel-plugin-react-compiler` updates, including patches. It is pinned to an exact version
   because a patch can change the code the compiler emits for every frontend build. A narrower
-  `packageRules` entry after the patch rule keeps automerge off, and
-  `test_react_compiler_updates_are_never_automerged` in `app/tests/unit/test_dev_stack_files.py`
-  fails if it is reordered or removed.
+  `packageRules` entry after the patch rule keeps automerge off. Keep it after that rule, because
+  later rules win.
 
 Automerge is not blanket semver-based: it is limited to the explicit patch rule described
 above. Broadening it to other update types should be a separate, deliberate change.
