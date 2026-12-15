@@ -86,9 +86,28 @@ def _keep(
     return _stored_secret(label, stored, same_destination=same_destination)
 
 
-def _destination(service: NotificationService) -> tuple[str, str | None, str | None]:
-    """Where a service sends its notifications; ``""`` and ``None`` both mean unset."""
-    return (service.type, service.url or None, service.server_url or None)
+def _host_headers(headers: dict[str, str] | None) -> tuple[str, ...]:
+    """Every ``Host`` header value (names matched case-insensitively, whitespace aside).
+
+    All of them are kept because the HTTP client lets the last one win.
+    """
+    return tuple(v for k, v in (headers or {}).items() if k.strip().lower() == "host")
+
+
+def _destination(
+    service: NotificationService,
+) -> tuple[str, str | None, str | None, tuple[str, ...]]:
+    """Where a service sends its notifications; ``""`` and ``None`` both mean unset.
+
+    A ``Host`` header counts: a shared reverse proxy routes on it, so overriding it can
+    send the request, with its credentials, to a different virtual host.
+    """
+    return (
+        service.type,
+        service.url or None,
+        service.server_url or None,
+        _host_headers(service.headers),
+    )
 
 
 def _restore_headers(
@@ -119,14 +138,25 @@ def restore_service(
     first, only when the type is unchanged. The destination is then compared using the
     effective URL. Raises ``MaskedCredentialError`` for a placeholder that cannot be kept.
     """
+    stored_host = _host_headers(stored.headers) if stored else ()
+    # A masked Host value stands for the stored value under the same key, the way
+    # _restore_headers resolves it; a key that isn't stored never matches.
+    stored_headers = (stored.headers if stored else None) or {}
+    host = tuple(
+        stored_headers.get(key) or PLACEHOLDER if value == PLACEHOLDER else value
+        for key, value in (incoming.headers or {}).items()
+        if key.strip().lower() == "host"
+    )
     url = _keep(
         "url",
         incoming.url,
         stored.url if stored else None,
-        same_destination=stored is not None and incoming.type == stored.type,
+        same_destination=stored is not None
+        and incoming.type == stored.type
+        and host == stored_host,
     )
     updates: dict[str, object] = {"url": url}
-    effective = (incoming.type, url or None, incoming.server_url or None)
+    effective = (incoming.type, url or None, incoming.server_url or None, host)
     same_destination = stored is not None and effective == _destination(stored)
     for field in MASKED_SERVICE_FIELDS:
         if field != "url":

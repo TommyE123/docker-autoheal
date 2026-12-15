@@ -97,6 +97,7 @@ async def test_uptime_kuma_connection(config_data: Annotated[Any, Body()]):
     openapi_extra=JSON_OBJECT_BODY,
     responses={
         400: {"description": "server_url and api_token are required"},
+        409: {"description": "The stored Uptime-Kuma credentials changed during the request"},
         502: {"description": "Uptime-Kuma monitors could not be fetched"},
     },
 )
@@ -120,9 +121,10 @@ async def enable_uptime_kuma_integration(
     server_url = server_url.strip()
     # A masked token only resolves to the stored token for the stored server URL; the real
     # token is what gets saved.
+    submitted_token = api_token.strip()
     with invalid_input_as_422():
         api_token = restore_uptime_kuma_token(
-            server_url, api_token.strip(), config_manager.get_config().uptime_kuma
+            server_url, submitted_token, config_manager.get_config().uptime_kuma
         )
     # Validate every supplied field before contacting Uptime-Kuma: mutate() does not validate,
     # so a bad value would be saved and then reset the whole section (URL and token included)
@@ -175,6 +177,17 @@ async def enable_uptime_kuma_integration(
     # Applied in one mutate() after all the awaits above, so a change made
     # meanwhile (such as a manual mapping) is merged rather than overwritten.
     with config_manager.mutate() as config:
+        # The masked token was resolved before the awaits above; resolve it again against
+        # the fresh copy so a token rotated or cleared meanwhile is not silently undone.
+        with invalid_input_as_422():
+            current_token = restore_uptime_kuma_token(
+                server_url, submitted_token, config.uptime_kuma
+            )
+        if current_token != api_token:
+            raise HTTPException(
+                status_code=409,
+                detail="The Uptime-Kuma credentials changed while this request ran; try again",
+            )
         config.uptime_kuma.enabled = True
         config.uptime_kuma.server_url = server_url
         config.uptime_kuma.username = username

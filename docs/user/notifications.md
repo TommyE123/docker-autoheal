@@ -84,9 +84,10 @@ back without the real credential:
 
 - It only does so for the saved service with the same name (for `PUT
   /api/notifications/services/{name}`, the service in the path, so a rename keeps its
-  credentials), and only while the destination is unchanged: the same `type`, `url`, and
-  `server_url`. For webhook, Discord, and Slack, `url` is the destination, so a masked `url`
-  is kept when the `type` is unchanged.
+  credentials), and only while the destination is unchanged: the same `type`, `url`,
+  `server_url`, and `Host` header (a `Host` header can route the request to another site behind
+  a shared proxy). For webhook, Discord, and Slack, `url` is the destination, so a masked `url`
+  is kept when the `type` and `Host` header are unchanged.
 - Anywhere else, such as a new service, a changed destination, or a header name the stored
   service doesn't have, the request is rejected with HTTP 422 naming the field. Enter the
   credential again.

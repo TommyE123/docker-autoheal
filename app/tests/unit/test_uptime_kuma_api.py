@@ -218,6 +218,52 @@ class TestUptimeKumaMaskedToken:
         assert captured == []
         assert config_manager.get_config().uptime_kuma == before
 
+    async def test_enable_does_not_undo_a_token_rotated_while_fetching(
+        self, wired_api, monkeypatch, update_config
+    ):
+        _store_kuma_credentials()
+
+        class RotatingClient(FakeUptimeKumaClient):
+            async def get_all_monitors(self):
+                update_config(lambda c: setattr(c.uptime_kuma, "api_token", "rotated-token"))
+                return await super().get_all_monitors()
+
+        monkeypatch.setattr(
+            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
+            lambda *a, **k: RotatingClient(connect_result=True),
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await enable_uptime_kuma_integration(
+                get_docker_client(), {"server_url": "http://kuma.example", "api_token": "********"}
+            )
+
+        assert exc_info.value.status_code == 409
+        assert config_manager.get_config().uptime_kuma.api_token == "rotated-token"
+
+    async def test_enable_does_not_restore_a_token_cleared_while_fetching(
+        self, wired_api, monkeypatch, update_config
+    ):
+        _store_kuma_credentials()
+
+        class ClearingClient(FakeUptimeKumaClient):
+            async def get_all_monitors(self):
+                update_config(lambda c: setattr(c.uptime_kuma, "api_token", ""))
+                return await super().get_all_monitors()
+
+        monkeypatch.setattr(
+            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
+            lambda *a, **k: ClearingClient(connect_result=True),
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await enable_uptime_kuma_integration(
+                get_docker_client(), {"server_url": "http://kuma.example", "api_token": "********"}
+            )
+
+        assert exc_info.value.status_code == 422
+        assert config_manager.get_config().uptime_kuma.api_token == ""
+
     async def test_enable_saves_a_new_token_for_a_new_url(self, wired_api, monkeypatch):
         _store_kuma_credentials()
         captured = _record_clients(monkeypatch)

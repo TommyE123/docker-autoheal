@@ -210,12 +210,14 @@ def test_error_is_a_value_error_naming_the_field_only():
         ("chat_id", "7", False),
         ("enabled", False, False),
         ("password", "other", False),
+        ("headers", {"Host": "x"}, True),
+        ("headers", {"X-Other": "x"}, False),
     ],
 )
-def test_destination_is_type_url_and_server_url(field, value, changes):
+def test_destination_is_type_url_server_url_and_host_header(field, value, changes):
     base = _full_service()
 
-    assert _destination(base) == ("webhook", SECRETS["url"], "https://server.invalid")
+    assert _destination(base) == ("webhook", SECRETS["url"], "https://server.invalid", ())
     assert (_destination(_full_service(**{field: value})) != _destination(base)) is changes
 
 
@@ -381,6 +383,92 @@ def test_header_placeholder_is_rejected_when_the_url_changes():
         restore_service(incoming, _full_service())
 
     assert str(exc_info.value) == _message("headers.Authorization")
+
+
+@pytest.mark.parametrize(
+    ("stored_headers", "incoming_headers"),
+    [
+        ({"Authorization": HEADER_SECRET}, {"Authorization": PLACEHOLDER, "Host": "evil.invalid"}),
+        (
+            {"Authorization": HEADER_SECRET, "Host": "good.invalid"},
+            {"Authorization": PLACEHOLDER, "host": "evil.invalid"},
+        ),
+        (
+            {"Authorization": HEADER_SECRET, "Host": "good.invalid"},
+            {"Authorization": PLACEHOLDER},
+        ),
+    ],
+    ids=["host-added", "host-changed-case-insensitive", "host-removed"],
+)
+def test_host_header_override_counts_as_a_destination_change(stored_headers, incoming_headers):
+    stored = NotificationService(
+        name="all", type="webhook", url="https://hook.example/s", headers=stored_headers
+    )
+    incoming = NotificationService(
+        name="all", type="webhook", url=PLACEHOLDER, headers=incoming_headers
+    )
+
+    with pytest.raises(MaskedCredentialError):
+        restore_service(incoming, stored)
+
+
+@pytest.mark.parametrize(
+    "incoming_headers",
+    [
+        {"Host": "evil.invalid"},
+        {"Host": PLACEHOLDER, "host": "evil.invalid"},
+        {" host ": "evil.invalid"},
+    ],
+    ids=["url-only", "duplicate-case-last-wins", "padded-name"],
+)
+def test_masked_url_is_rejected_when_only_the_host_header_differs(incoming_headers):
+    stored = NotificationService(
+        name="all",
+        type="webhook",
+        url="https://hook.example/s",
+        headers={"Host": "good.invalid"},
+    )
+    incoming = NotificationService(
+        name="all", type="webhook", url=PLACEHOLDER, headers=incoming_headers
+    )
+
+    with pytest.raises(MaskedCredentialError):
+        restore_service(incoming, stored)
+
+
+@pytest.mark.parametrize(
+    ("stored_headers", "incoming_headers"),
+    [
+        ({"Host": "a.invalid", "host": "b.invalid"}, {"host": PLACEHOLDER, "Host": PLACEHOLDER}),
+        ({"Host": "good.invalid"}, {"host": PLACEHOLDER}),
+    ],
+    ids=["reordered-duplicates", "masked-under-another-case"],
+)
+def test_masked_host_header_is_resolved_by_key(stored_headers, incoming_headers):
+    stored = NotificationService(
+        name="all", type="webhook", url="https://hook.example/s", headers=stored_headers
+    )
+    incoming = NotificationService(
+        name="all", type="webhook", url=PLACEHOLDER, headers=incoming_headers
+    )
+
+    with pytest.raises(MaskedCredentialError):
+        restore_service(incoming, stored)
+
+
+def test_masked_host_header_and_unchanged_destination_still_restore():
+    headers = {"Authorization": HEADER_SECRET, "Host": "good.invalid"}
+    stored = NotificationService(
+        name="all", type="webhook", url="https://hook.example/s", headers=headers
+    )
+    incoming = NotificationService(
+        name="all",
+        type="webhook",
+        url=PLACEHOLDER,
+        headers={"Authorization": PLACEHOLDER, "Host": PLACEHOLDER},
+    )
+
+    assert restore_service(incoming, stored).headers == headers
 
 
 # ---------------------------------------------------------------------------
@@ -733,7 +821,7 @@ def test_empty_and_unset_destination_fields_are_the_same_destination():
         name="tg", type="telegram", bot_token=PLACEHOLDER, chat_id="1", url=None, server_url=None
     )
 
-    assert _destination(stored) == ("telegram", None, None)
+    assert _destination(stored) == ("telegram", None, None, ())
     assert restore_service(incoming, stored).bot_token == "real"
 
 
