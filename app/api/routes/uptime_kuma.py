@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, HTTPException
 
 from app.api import state
 from app.api.errors import (
+    JSON_OBJECT_BODY,
     DockerClientDep,
     escape_for_log,
     invalid_input_as_422,
@@ -39,6 +40,7 @@ def _stripped(value: Any) -> Any:
     "/api/uptime-kuma/test-connection",
     response_model=UptimeKumaTestResult,
     response_model_exclude_unset=True,
+    openapi_extra=JSON_OBJECT_BODY,
 )
 async def test_uptime_kuma_connection(config_data: Annotated[Any, Body()]):
     """Test connection to Uptime-Kuma server"""
@@ -92,6 +94,7 @@ async def test_uptime_kuma_connection(config_data: Annotated[Any, Body()]):
 @router.post(
     "/api/uptime-kuma/enable",
     response_model=UptimeKumaEnableResult,
+    openapi_extra=JSON_OBJECT_BODY,
     responses={
         400: {"description": "server_url and api_token are required"},
         502: {"description": "Uptime-Kuma monitors could not be fetched"},

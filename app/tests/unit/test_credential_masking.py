@@ -789,3 +789,34 @@ async def test_credential_routes_reject_a_non_object_body_without_echoing_it(
 
     assert status == 422
     assert json.loads(text) == {"detail": "Request body must be a JSON object"}
+
+
+@pytest.mark.asyncio
+async def test_masked_edit_of_a_duplicated_name_changes_nothing(stored_credentials):
+    first = _full_service(url="https://a.invalid/x", password="first")
+    second = _full_service(url="https://b.invalid/y", password="second")
+    config = config_manager.get_config()
+    config.notifications.services = [first, second]
+    config_manager.update_config(config)
+    body = {**mask_service(second).model_dump(), "topic": "edited"}
+
+    status, text = await _call("PUT", "/api/notifications/services/all", body)
+
+    assert status == 422
+    _assert_no_secret(text)
+    assert config_manager.get_config().notifications.services == [first, second]
+
+
+@pytest.mark.asyncio
+async def test_rename_onto_an_existing_name_is_rejected(stored_credentials):
+    other = _full_service(name="other")
+    config = config_manager.get_config()
+    config.notifications.services = [_full_service(), other]
+    config_manager.update_config(config)
+    body = {**mask_service(_full_service()).model_dump(), "name": "other"}
+
+    status, text = await _call("PUT", "/api/notifications/services/all", body)
+
+    assert status == 400
+    assert json.loads(text) == {"detail": "Service with name 'other' already exists"}
+    assert config_manager.get_config().notifications.services == [_full_service(), other]

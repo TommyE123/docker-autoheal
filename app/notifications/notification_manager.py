@@ -39,6 +39,8 @@ class _Failure:
 # Set by the sender that just failed. A ContextVar keeps concurrent tests from sharing it.
 _last_failure: ContextVar[_Failure | None] = ContextVar("notification_last_failure", default=None)
 
+_NTFY_TOPIC = re.compile(r"[-_A-Za-z0-9]{1,64}")
+
 _URL_IN_TEXT = re.compile(r"""[a-z][a-z0-9+.-]*://[^\s'"<>]+""", re.IGNORECASE)
 
 # Fields that can hold credentials or a credential-bearing URL.
@@ -256,6 +258,7 @@ class NotificationManager:
         else:
             reason = {
                 "unconfigured": f"{provider} settings are incomplete",
+                "invalid_topic": "the ntfy topic may only use letters, digits, - and _ (up to 64)",
                 "no_session": "the notification manager is not running",
                 "redirected": f"{provider} redirected the request instead of accepting it",
                 "unconfirmed": f"{provider} did not confirm delivery",
@@ -651,9 +654,19 @@ class NotificationManager:
         priority: NotificationPriority,
     ) -> bool:
         """Send ntfy.sh notification"""
+        # ntfy's own topic rule. Anything else (``/``, ``..``, ``?``) would send the request, and
+        # the stored token with it, to another endpoint on the server: the server decodes ``%2F``
+        # and the client normalises ``..``, so quoting alone is not enough.
         if not service.topic:
             logger.warning("Ntfy topic not configured")
-            return self._fail(service, "unconfigured")
+            failure = "unconfigured"
+        elif not _NTFY_TOPIC.fullmatch(service.topic):
+            logger.warning("Ntfy topic is not valid")
+            failure = "invalid_topic"
+        else:
+            failure = None
+        if failure:
+            return self._fail(service, failure)
 
         # Ntfy priority mapping (1-5)
         priority_map = {

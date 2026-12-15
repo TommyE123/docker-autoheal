@@ -7,7 +7,7 @@ from fastapi import APIRouter, Body, HTTPException
 from pydantic import ValidationError
 
 from app.api import state
-from app.api.errors import invalid_input_as_422, require_json_object
+from app.api.errors import JSON_OBJECT_BODY, invalid_input_as_422, require_json_object
 from app.api.models import (
     ActionResult,
     NotificationsConfigInfo,
@@ -37,7 +37,11 @@ async def get_notifications_config():
     }
 
 
-@router.put("/api/notifications/config", response_model=NotificationsConfigUpdate)
+@router.put(
+    "/api/notifications/config",
+    response_model=NotificationsConfigUpdate,
+    openapi_extra=JSON_OBJECT_BODY,
+)
 async def update_notifications_config(notifications_config: Annotated[Any, Body()]):
     """Update notification configuration"""
     notifications_config = require_json_object(notifications_config)
@@ -73,7 +77,11 @@ async def update_notifications_config(notifications_config: Annotated[Any, Body(
     }
 
 
-@router.post("/api/notifications/services", response_model=NotificationServiceChange)
+@router.post(
+    "/api/notifications/services",
+    response_model=NotificationServiceChange,
+    openapi_extra=JSON_OBJECT_BODY,
+)
 async def add_notification_service(service: Annotated[Any, Body()]):
     """Add a new notification service"""
     service = require_json_object(service)
@@ -105,20 +113,39 @@ async def add_notification_service(service: Annotated[Any, Body()]):
     }
 
 
-@router.put("/api/notifications/services/{service_name}", response_model=NotificationServiceChange)
+@router.put(
+    "/api/notifications/services/{service_name}",
+    response_model=NotificationServiceChange,
+    openapi_extra=JSON_OBJECT_BODY,
+)
 async def update_notification_service(service_name: str, service: Annotated[Any, Body()]):
     """Update an existing notification service"""
     service = require_json_object(service)
     config = config_manager.get_config()
     services = config.notifications.services
 
-    index = next((i for i, s in enumerate(services) if s.name == service_name), None)
-    if index is None:
+    matches = [i for i, s in enumerate(services) if s.name == service_name]
+    if not matches:
         raise HTTPException(status_code=404, detail=f"Service '{service_name}' not found")
+    if len(matches) > 1:
+        # Which entry the body is meant for cannot be told, so change none of them.
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Several services are named '{service_name}'; "
+                "give them distinct names in the configuration first"
+            ),
+        )
+    index = matches[0]
 
     # Preserve name if not provided
     if "name" not in service:
         service["name"] = service_name
+    # A rename onto another service's name would create the duplicate rejected above.
+    if service["name"] != service_name and any(s.name == service["name"] for s in services):
+        raise HTTPException(
+            status_code=400, detail=f"Service with name '{service['name']}' already exists"
+        )
     # The body replaces the whole service: a field it leaves out is cleared. Masked values
     # are restored from the service being updated, even when it is renamed.
     with invalid_input_as_422():
@@ -158,6 +185,7 @@ async def delete_notification_service(service_name: str):
 @router.post(
     "/api/notifications/test",
     response_model=ActionResult,
+    openapi_extra=JSON_OBJECT_BODY,
     responses={
         400: {"description": "Test notification was not delivered"},
         422: {"description": "Service values are invalid"},

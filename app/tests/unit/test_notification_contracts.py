@@ -190,6 +190,57 @@ async def test_ntfy_uses_the_configured_server(manager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "topic",
+    [
+        "v1/account/token",
+        "..",
+        ".",
+        "../admin",
+        "a?b=c#d",
+        "a%2Fb",
+        "a b",
+        "a\nb",
+        "x" * 65,
+    ],
+)
+async def test_ntfy_rejects_a_topic_that_could_reach_another_endpoint(manager, topic):
+    service = NotificationService(
+        name="n",
+        type="ntfy",
+        topic=topic,
+        server_url="https://ntfy.example.invalid",
+        access_token="tk_secret",
+    )
+
+    assert not await _send(manager, "_send_ntfy", service)
+
+    assert fake_session(manager).calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("topic", ["alerts", "a-b_C9", "x" * 64])
+async def test_ntfy_sends_to_a_valid_topic_unchanged(manager, topic):
+    service = NotificationService(
+        name="n", type="ntfy", topic=topic, server_url="https://ntfy.example.invalid"
+    )
+
+    assert await _send(manager, "_send_ntfy", service)
+
+    assert fake_session(manager).calls[0]["url"] == f"https://ntfy.example.invalid/{topic}"
+
+
+@pytest.mark.asyncio
+async def test_ntfy_test_reports_an_invalid_topic(manager):
+    service = NotificationService(name="n", type="ntfy", topic="a/b")
+
+    result = await manager.send_test(service)
+
+    assert result["success"] is False
+    assert "topic may only use" in result["message"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("username", "password"), [("user", None), (None, "pw"), ("", "pw")])
 async def test_ntfy_basic_auth_needs_both_username_and_password(manager, username, password):
     service = NotificationService(

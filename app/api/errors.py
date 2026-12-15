@@ -68,6 +68,18 @@ def _describe(error: ErrorDetails) -> str:
     return f"{location}: {error['msg']}" if location else error["msg"]
 
 
+# ``openapi_extra`` for a route whose body is bound as ``Any`` (see ``require_json_object``):
+# keeps the documented request body a free-form JSON object.
+JSON_OBJECT_BODY: dict[str, Any] = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "application/json": {"schema": {"type": "object", "additionalProperties": True}}
+        },
+    }
+}
+
+
 def require_json_object(body: Any) -> dict[str, Any]:
     """Return ``body`` if it is a JSON object, else raise a 422 that does not repeat it.
 

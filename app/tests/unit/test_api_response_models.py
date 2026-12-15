@@ -473,3 +473,22 @@ async def test_health_shape(isolated_config_manager):
     assert isinstance(body["timestamp"], str)
     assert body["docker_connected"] is False
     assert body["monitoring_active"] is False
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("put", "/api/notifications/config"),
+        ("post", "/api/notifications/services"),
+        ("put", "/api/notifications/services/{service_name}"),
+        ("post", "/api/uptime-kuma/test-connection"),
+        ("post", "/api/uptime-kuma/enable"),
+        ("post", "/api/notifications/test"),
+    ],
+)
+async def test_openapi_keeps_free_form_object_request_bodies(method, path):
+    body = app.openapi()["paths"][path][method]["requestBody"]
+
+    schema = body["content"]["application/json"]["schema"]
+    assert body["required"] is True
+    assert (schema["type"], schema["additionalProperties"]) == ("object", True)

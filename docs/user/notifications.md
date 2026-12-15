@@ -64,6 +64,10 @@ both are set, the access token is used. With neither, requests are sent unauthen
 Like the other service credentials, the token is stored in the config file and is never
 written to the application logs. The API returns it masked (see below).
 
+The ntfy topic may only use letters, digits, `-` and `_`, up to 64 characters (ntfy's own
+rule). A topic with any other character, such as `/` or `..`, is not sent, because it could
+point the request, and the credentials in it, at another path on the server.
+
 Credentials are sent exactly as configured, so use an `https://` server URL whenever the
 token (or password) crosses an untrusted network. Over plain `http://` they are sent
 unencrypted.
