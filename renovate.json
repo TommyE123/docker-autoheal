@@ -130,6 +130,14 @@
       "minimumReleaseAge": "7 days"
     },
     {
+      "description": "Hold @babel/core on 7. The frontend build fails on 8: vite-plugin-pwa uses workbox-build, whose Babel 7 presets and plugins are hoisted and load the root @babel/core (see PR #469). Minor and patch updates still flow. Remove this rule once workbox-build supports Babel 8.",
+      "matchManagers": ["npm"],
+      "matchFileNames": ["frontend/package.json"],
+      "matchPackageNames": ["@babel/core"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
       "description": "Automerge patch updates once all required CI checks pass, including 0.x dependencies. Minor and major updates keep automerge disabled. Relies on GitHub required status checks; see docs/maintainer/dependency-management.md.",
       "matchUpdateTypes": ["patch"],
       "automerge": true
