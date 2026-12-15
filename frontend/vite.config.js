@@ -4,7 +4,8 @@ import {
   configDefaults,
   coverageConfigDefaults,
 } from "vitest/config";
-import react from "@vitejs/plugin-react";
+import react, { reactCompilerPreset } from "@vitejs/plugin-react";
+import babel from "@rolldown/plugin-babel";
 import { VitePWA } from "vite-plugin-pwa";
 import { workbox } from "./workbox.config.js";
 
@@ -13,11 +14,39 @@ import { workbox } from "./workbox.config.js";
 // to dist/ instead of the backend's static/, and without a service worker.
 const DEMO_BASE = "/docker-autoheal/";
 
+// React Compiler reports per-function results (CompileSuccess, CompileError,
+// CompileSkip, ...) through this logger, so the build output shows which
+// functions the compiler processed and which it skipped or rejected.
+const reactCompilerLogger = {
+  logEvent(filename, event) {
+    const name = event.fnName ? ` (${event.fnName})` : "";
+    if (event.kind === "CompileSuccess") {
+      console.log(`${filename}: ${event.kind}${name}`);
+    } else {
+      console.warn(`${filename}: ${event.kind}${name}`);
+    }
+  },
+};
+
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => ({
   base: mode === "demo" ? DEMO_BASE : "/",
   plugins: [
+    // React Compiler through the stable Babel route: `reactCompilerPreset`
+    // (from @vitejs/plugin-react) is passed as a Babel preset to the babel
+    // plugin, which applies babel-plugin-react-compiler.
     react(),
+    // Skipped under Vitest: the compiled output adds memo-cache branches and
+    // lines that v8 coverage counts against src/, which would depress the
+    // coverage of the source. The Docker-image Playwright suites run the
+    // compiled build.
+    ...(mode === "test"
+      ? []
+      : [
+          babel({
+            presets: [reactCompilerPreset({ logger: reactCompilerLogger })],
+          }),
+        ]),
     // The demo has no PWA: drop the manifest link, whose root-relative URLs
     // would point outside the Pages sub-path.
     {

@@ -135,6 +135,12 @@
       "automerge": true
     },
     {
+      "description": "babel-plugin-react-compiler is the stable React Compiler that @vitejs/plugin-react runs on every frontend build through the Babel route. It is pinned to an exact version, and a patch update can change what the compiler emits, so its updates always need a manual merge. Keep this after the general patch automerge rule, because later rules win.",
+      "matchPackageNames": ["babel-plugin-react-compiler"],
+      "automerge": false,
+      "minimumReleaseAge": "7 days"
+    },
+    {
       "description": "Label Renovate patch updates.",
       "matchUpdateTypes": ["patch"],
       "addLabels": ["renovate:patch"]

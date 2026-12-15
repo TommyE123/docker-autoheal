@@ -182,6 +182,10 @@ Manual review and merge applies to:
 * `pin` updates
 * `pinDigest` updates
 * security updates that are not eligible patch updates
+* `babel-plugin-react-compiler` updates, including patches. It is pinned to an exact version
+  because a patch can change the code the compiler emits for every frontend build. A narrower
+  `packageRules` entry after the patch rule keeps automerge off. Keep it after that rule, because
+  later rules win.
 
 Automerge is not blanket semver-based: it is limited to the explicit patch rule described
 above. Broadening it to other update types should be a separate, deliberate change.
