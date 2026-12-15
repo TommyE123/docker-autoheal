@@ -135,7 +135,8 @@
       "matchFileNames": ["frontend/package.json"],
       "matchPackageNames": ["@babel/core"],
       "matchUpdateTypes": ["major"],
-      "enabled": false
+      "enabled": false,
+      "minimumReleaseAge": "7 days"
     },
     {
       "description": "Automerge patch updates once all required CI checks pass, including 0.x dependencies. Minor and major updates keep automerge disabled. Relies on GitHub required status checks; see docs/maintainer/dependency-management.md.",
