@@ -409,7 +409,7 @@ function NotificationsPage() {
                 <Form.Control
                   type="password"
                   autoComplete="new-password"
-                  value={formData.headers[key] ?? ""}
+                  value={formData.headers[key]}
                   onChange={(e) =>
                     setFormData({
                       ...formData,
