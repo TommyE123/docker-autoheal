@@ -18,10 +18,12 @@ reached here touches Docker.
 
 import asyncio
 import json
-from typing import TYPE_CHECKING, Any
+from typing import Any
+lazy from collections.abc import MutableMapping
 
 import pytest
 from fastapi.routing import APIRoute
+lazy from fastapi import FastAPI
 
 from app.api.api import app
 from app.api.routes import (
@@ -35,11 +37,6 @@ from app.api.routes import (
     ui,
     uptime_kuma,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import MutableMapping
-
-    from fastapi import FastAPI
 
 # The order `app/api/api.py` must register routers in, pinning the order the pre-split module had.
 EXPECTED_ROUTER_ORDER = [

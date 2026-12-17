@@ -10,14 +10,11 @@ Requires a real Docker daemon; does not require a running Docker Autoheal instan
 """
 
 import uuid
-from typing import TYPE_CHECKING
 
 import pytest
 
 from app.monitor.monitoring_engine import MonitoringEngine
-
-if TYPE_CHECKING:
-    from app.docker_client.docker_client_wrapper import DockerClientWrapper
+lazy from app.docker_client.docker_client_wrapper import DockerClientWrapper
 
 pytestmark = pytest.mark.integration
 

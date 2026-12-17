@@ -12,7 +12,9 @@ import threading
 import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn
+from typing import NoReturn
+lazy from types import FrameType
+lazy from wsgiref.simple_server import WSGIServer
 
 import uvicorn
 from prometheus_client import start_http_server
@@ -25,10 +27,6 @@ from app.monitor.uptime_kuma_monitor import UptimeKumaMonitor
 from app.notifications.notification_manager import notification_manager
 from app.utils.log_format import TEXT_FORMAT, apply_log_format
 from app.utils.log_level import apply_log_level
-
-if TYPE_CHECKING:
-    from types import FrameType
-    from wsgiref.simple_server import WSGIServer
 
 # Ensure /data/logs directory exists
 LOG_DIR = Path("/data/logs")

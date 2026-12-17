@@ -10,12 +10,10 @@ Requires a real Docker daemon; does not require a running Docker Autoheal instan
 """
 
 import time
-from typing import TYPE_CHECKING
 
 import pytest
 
-if TYPE_CHECKING:
-    from app.docker_client.docker_client_wrapper import DockerClientWrapper
+lazy from app.docker_client.docker_client_wrapper import DockerClientWrapper
 
 pytestmark = pytest.mark.integration
 
