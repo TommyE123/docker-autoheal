@@ -26,8 +26,9 @@ before or after this phase.
   third-party boundaries (Docker SDK, aiohttp, config documents). `ANN401` is therefore
   ignored. Prefer a precise type or `object` whenever the real type is known.
 - **Forward references:** `from __future__ import annotations` is not adopted. Python
-  3.15 evaluates annotations lazily, so type-only imports are module-level `lazy import`
-  / `lazy from ... import` statements (PEP 810) without quoting. Don't use
+  3.14+ evaluates annotations lazily and 3.15 adds `lazy import` (PEP 810), so type-only
+  imports are module-level `lazy import` / `lazy from ... import` statements without
+  quoting. Don't use
   `if TYPE_CHECKING:` blocks: their names don't exist at runtime, so
   `annotationlib.get_annotations()` and `typing.get_type_hints()` fail with
   `NameError`. `lazy` is only valid at module scope.
