@@ -177,10 +177,22 @@ jobs:
       - name: Smoke-test the browser demo
         run: npm run test:demo-e2e
 
+      # As in production-smoke-test.yml: a test that passes only on retry leaves the job green,
+      # but its failed attempt's trace is in test-results-demo/ (and in the report below).
+      - name: Check for diagnostics kept from failed attempts
+        id: demo-attempts
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -n "$(find test-results-demo -type f ! -name .last-run.json -print -quit 2>/dev/null)" ]; then
+            echo "kept=true" >> "${GITHUB_OUTPUT}"
+            echo "::warning::A demo E2E test attempt failed; see the demo-e2e-report artifact"
+          fi
+
       - name: Upload demo smoke test report
-        if: failure()
+        if: ${{ failure() || steps.demo-attempts.outputs.kept == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: demo-e2e-report
           path: frontend/playwright-report-demo
+          overwrite: true
           retention-days: 7
