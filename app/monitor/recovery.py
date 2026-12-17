@@ -10,12 +10,9 @@ initial delay is only read from the configuration when a backoff is being tracke
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+lazy from collections.abc import Callable
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from app.config.config_manager import RestartConfig
+lazy from app.config.config_manager import RestartConfig
 
 logger = logging.getLogger(__name__)
 

@@ -8,16 +8,14 @@ import os
 import socket
 import threading
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import docker
 import docker.errors
 import docker.utils
 import requests
-
-if TYPE_CHECKING:
-    from docker.models.containers import Container
+lazy from docker.models.containers import Container
 
 logger = logging.getLogger(__name__)
 

@@ -15,13 +15,9 @@ modules can import this shared state without creating a circular import with
 ``api.py`` (which imports the route modules to register them).
 """
 
-from typing import TYPE_CHECKING
-
 from app.notifications.notification_manager import notification_manager  # noqa: F401
-
-if TYPE_CHECKING:
-    from app.docker_client.docker_client_wrapper import DockerClientWrapper
-    from app.monitor.monitoring_engine import MonitoringEngine
+lazy from app.docker_client.docker_client_wrapper import DockerClientWrapper
+lazy from app.monitor.monitoring_engine import MonitoringEngine
 
 docker_client: DockerClientWrapper | None = None
 monitoring_engine: MonitoringEngine | None = None

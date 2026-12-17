@@ -11,20 +11,17 @@ handlers that need Docker.
 import logging
 import re
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import Annotated, Any
+lazy from collections.abc import Iterator
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+lazy from pydantic_core import ErrorDetails
 
 from app.api import state
 from app.config.credentials import MaskedCredentialError
 from app.docker_client.docker_client_wrapper import DockerClientWrapper
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-    from pydantic_core import ErrorDetails
 
 logger = logging.getLogger(__name__)
 

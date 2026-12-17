@@ -10,7 +10,7 @@ Requests use the in-process ASGI caller from ``test_api_routing.py`` rather than
 ``httpx``/``TestClient``, because the repository carries no test-only HTTP client.
 """
 
-from typing import TYPE_CHECKING
+lazy from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -18,9 +18,6 @@ from fastapi import FastAPI
 from app.api.routes import ui as ui_module
 from app.api.routes.ui import PLACEHOLDER_HTML, mount_ui
 from app.tests.unit.test_api_routing import EXPECTED_ROUTER_ORDER, _request
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 NAVIGATION = {"Accept": "text/html,application/xhtml+xml"}
 INDEX_HTML = b"<!doctype html><title>built app</title>"
@@ -36,7 +33,7 @@ def _new_app() -> FastAPI:
 
 
 @pytest.fixture
-def build_dir(tmp_path) -> "Path":  # noqa: UP037 - Path is TYPE_CHECKING-only
+def build_dir(tmp_path) -> Path:
     build = tmp_path / "static"
     (build / "assets").mkdir(parents=True)
     (build / "index.html").write_bytes(INDEX_HTML)

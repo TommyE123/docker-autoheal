@@ -6,17 +6,15 @@ cover what the evaluator owns on its own: the Uptime Kuma dependency it is given
 stable identifier the engine passes in.
 """
 
-from typing import TYPE_CHECKING, cast
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+lazy from docker.models.containers import Container
 
 from app.monitor.health import HealthEvaluator
 from app.monitor.monitoring_engine import MonitoringEngine
 from app.tests.unit.conftest import make_container
-
-if TYPE_CHECKING:
-    from docker.models.containers import Container
 
 
 def web_container() -> tuple[Container, dict]:

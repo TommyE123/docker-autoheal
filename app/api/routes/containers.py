@@ -3,7 +3,6 @@
 import asyncio
 import logging
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException
 
@@ -25,9 +24,7 @@ from app.docker_client.docker_client_wrapper import RestartInProgressError
 from app.docker_client.identity import recovery_keys
 from app.monitor.health import find_custom_health_check
 from app.monitor.selection import _listed
-
-if TYPE_CHECKING:
-    from app.docker_client.docker_client_wrapper import DockerClientWrapper
+lazy from app.docker_client.docker_client_wrapper import DockerClientWrapper
 
 logger = logging.getLogger(__name__)
 

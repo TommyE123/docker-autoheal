@@ -16,7 +16,8 @@ deployment's first boot.
 """
 
 import json
-from typing import TYPE_CHECKING, get_args, get_origin
+from typing import get_args, get_origin
+lazy from pathlib import Path
 
 import pytest
 from pydantic import BaseModel
@@ -28,9 +29,6 @@ from app.config.config_manager import (
     NotificationService,
 )
 from app.config.init_defaults import get_default_config
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def _assert_keys_match_model_fields(data: dict, model: type[BaseModel], path: str) -> None:
