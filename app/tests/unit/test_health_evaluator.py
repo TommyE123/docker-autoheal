@@ -6,17 +6,17 @@ cover what the evaluator owns on its own: the Uptime Kuma dependency it is given
 stable identifier the engine passes in.
 """
 
-from typing import TYPE_CHECKING, cast
+import annotationlib
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+lazy from docker.models.containers import Container
 
 from app.monitor.health import HealthEvaluator
-from app.monitor.monitoring_engine import MonitoringEngine
+from app.monitor.monitoring_engine import DockerClient, MonitoringEngine
+from app.monitor.uptime_kuma_monitor import UptimeKumaMonitor
 from app.tests.unit.conftest import make_container
-
-if TYPE_CHECKING:
-    from docker.models.containers import Container
 
 
 def web_container() -> tuple[Container, dict]:
@@ -99,3 +99,17 @@ class TestEngineHandOff:
         await engine._evaluate_container_health(container, info)
 
         monitor.should_restart_from_uptime_kuma.assert_awaited_once_with("stable-from-engine")
+
+
+def test_evaluator_annotations_resolve_at_runtime() -> None:
+    """Type-only imports are ``lazy`` rather than ``TYPE_CHECKING``-guarded, so they resolve.
+
+    A ``TYPE_CHECKING`` name does not exist at runtime, so evaluating these annotations would
+    raise ``NameError``. This pins the lazy-import policy in docs/developer/type-annotations.md.
+    """
+    hints = annotationlib.get_annotations(
+        HealthEvaluator.__init__, format=annotationlib.Format.VALUE
+    )
+
+    assert hints["docker_client"] is DockerClient
+    assert hints["uptime_kuma_monitor"] == UptimeKumaMonitor | None

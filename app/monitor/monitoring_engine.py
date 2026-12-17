@@ -8,7 +8,10 @@ import logging
 import time
 from datetime import UTC, datetime
 from http import HTTPStatus
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import Any, Protocol
+lazy from collections.abc import Callable
+
+lazy from docker.models.containers import Container
 
 from app.config.config_manager import (
     AutoHealEvent,
@@ -24,13 +27,7 @@ from app.monitor.recovery import RecoveryPolicy
 from app.monitor.selection import should_monitor
 from app.notifications.notification_manager import notification_manager
 from app.utils.tasks import cancel_and_wait
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from docker.models.containers import Container
-
-    from app.monitor.uptime_kuma_monitor import UptimeKumaMonitor
+lazy from app.monitor.uptime_kuma_monitor import UptimeKumaMonitor
 
 logger = logging.getLogger(__name__)
 

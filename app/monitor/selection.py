@@ -5,10 +5,8 @@ Decides, from configuration and container information alone, whether a container
 
 import fnmatch
 import logging
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from app.config.config_manager import AutoHealConfig, FiltersConfig
+lazy from app.config.config_manager import AutoHealConfig, FiltersConfig
 
 logger = logging.getLogger(__name__)
 

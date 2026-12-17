@@ -14,7 +14,6 @@ Docker Autoheal instance.
 
 import asyncio
 import time
-from typing import TYPE_CHECKING
 
 import docker
 import pytest
@@ -22,9 +21,7 @@ import pytest_asyncio
 
 from app.monitor.monitoring_engine import MonitoringEngine
 from app.tests.unit.conftest import cancel_and_wait, wait_until
-
-if TYPE_CHECKING:
-    from app.docker_client.docker_client_wrapper import DockerClientWrapper
+lazy from app.docker_client.docker_client_wrapper import DockerClientWrapper
 
 pytestmark = pytest.mark.integration
 

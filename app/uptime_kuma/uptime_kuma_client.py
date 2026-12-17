@@ -6,15 +6,11 @@ import logging
 import math
 import re
 from http import HTTPStatus
-from typing import TYPE_CHECKING
+lazy from types import TracebackType
 
 import aiohttp
 from prometheus_client.parser import text_string_to_metric_families
-
-if TYPE_CHECKING:
-    from types import TracebackType
-
-    from prometheus_client.samples import Sample
+lazy from prometheus_client.samples import Sample
 
 logger = logging.getLogger(__name__)
 
