@@ -320,6 +320,7 @@ async def test_pushover_sends_the_documented_form(manager, priority, expected):
                 "message": "Container: web\nEvent: restart",
                 "priority": expected,
             },
+            "allow_redirects": False,
         }
     ]
 
@@ -344,6 +345,7 @@ async def test_telegram_keeps_quotes_unescaped_and_bolds_labels(manager):
                 "text": '<b>Say "hi" &amp; &lt;go&gt;</b>\n\n<b>Message:</b> "quoted" &lt;x&gt; &amp; y',
                 "parse_mode": "HTML",
             },
+            "allow_redirects": False,
         }
     ]
 
