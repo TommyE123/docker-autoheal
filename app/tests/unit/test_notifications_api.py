@@ -214,7 +214,7 @@ class TestNotificationServiceCrud:
 
         assert result["status"] == "success"
         assert result["service"]["name"] == "Webhook"
-        assert result["service"]["url"] == "https://example.invalid/updated"
+        assert result["service"]["url"] == "********"
         stored = config_manager.get_config().notifications.services[0]
         assert stored.url == "https://example.invalid/updated"
 
@@ -250,7 +250,7 @@ class TestNotificationServiceCrud:
             "Slack", {"type": "slack", "url": "https://example.invalid/new"}
         )
 
-        assert result["service"]["url"] == "https://example.invalid/new"
+        assert result["service"]["url"] == "********"
         services = config_manager.get_config().notifications.services
         assert services[0].url == "https://example.invalid/hook"
         assert services[1].url == "https://example.invalid/new"

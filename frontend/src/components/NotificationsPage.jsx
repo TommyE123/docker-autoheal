@@ -396,6 +396,29 @@ function NotificationsPage() {
                 required
               />
             </Form.Group>
+            {/* Header values arrive masked. Keep them to leave a header as it is, or type a
+                new value, which is required if the URL changes: the server refuses to send a
+                stored header value to a different destination. */}
+            {Object.keys(formData.headers || {}).map((key) => (
+              <Form.Group
+                key={key}
+                controlId={controlId(`webhook-header-${key}`)}
+                className="mb-3"
+              >
+                <Form.Label>{`Header: ${key}`}</Form.Label>
+                <Form.Control
+                  type="password"
+                  autoComplete="new-password"
+                  value={formData.headers[key]}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      headers: { ...formData.headers, [key]: e.target.value },
+                    })
+                  }
+                />
+              </Form.Group>
+            ))}
           </>
         );
 

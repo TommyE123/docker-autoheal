@@ -197,7 +197,13 @@ const clickUpdateAndWaitForSave = async (page, dialog) => {
   ).toBeTruthy();
 };
 
+// The export is the one route that returns stored credentials; the others mask them.
 const storedService = async (request, name) => {
+  const config = await (await request.get("/api/config/export")).json();
+  return config.notifications.services.find((service) => service.name === name);
+};
+
+const returnedService = async (request, name) => {
   const config = await (await request.get("/api/notifications/config")).json();
   return config.services.find((service) => service.name === name);
 };
@@ -237,6 +243,11 @@ test(
       type: "ntfy",
       topic: "e2e-alerts",
       access_token: "tk_e2e_secret",
+    });
+    // The notifications API returns the token masked.
+    expect(await returnedService(request, "E2E Ntfy Token")).toMatchObject({
+      topic: "e2e-alerts",
+      access_token: "********",
     });
   },
 );
@@ -283,7 +294,8 @@ test(
       .getByRole("button", { name: "Edit E2E Ntfy Edit", exact: true })
       .click();
     const dialog = dialogTitled(page, "Edit Notification Service");
-    await expect(tokenField(dialog)).toHaveValue("tk_e2e_edit");
+    // The form is loaded with the masked token, never the stored one.
+    await expect(tokenField(dialog)).toHaveValue("********");
 
     // Saving without touching the token leaves it in place.
     await dialog.getByPlaceholder("docker-autoheal").fill("e2e-edit-2");

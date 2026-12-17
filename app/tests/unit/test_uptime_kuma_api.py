@@ -116,13 +116,165 @@ class TestUptimeKumaConnection:
     async def test_client_error_reports_connection_error(self, monkeypatch):
         monkeypatch.setattr(
             "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            MagicMock(side_effect=RuntimeError("connection exploded")),
+            MagicMock(side_effect=RuntimeError("connection exploded http://kuma.example token")),
         )
 
         result = await api_test_uptime_kuma_connection({"server_url": "http://kuma.example"})
 
-        assert result["success"] is False
-        assert result["message"] == "Connection error: connection exploded"
+        # The exception type only: its text can carry the server URL or token.
+        assert result == {"success": False, "message": "Connection error: RuntimeError"}
+
+
+def _store_kuma_credentials(server_url: str = "http://kuma.example") -> None:
+    config = config_manager.get_config()
+    config.uptime_kuma.server_url = server_url
+    config.uptime_kuma.api_token = "stored-token"
+    config_manager.update_config(config)
+
+
+def _record_clients(monkeypatch) -> list:
+    captured = []
+
+    def build_client(*args):
+        captured.append(args)
+        return FakeUptimeKumaClient(connect_result=True)
+
+    monkeypatch.setattr("app.uptime_kuma.uptime_kuma_client.UptimeKumaClient", build_client)
+    return captured
+
+
+@pytest.mark.asyncio
+class TestUptimeKumaMaskedToken:
+    """The UI sends the masked token back; it only resolves for the stored server URL."""
+
+    @pytest.mark.parametrize(
+        ("stored_url", "sent_url"),
+        [
+            ("http://kuma.example", "http://kuma.example"),
+            ("http://kuma.example", " http://kuma.example\n"),
+        ],
+        ids=["same-url", "same-url-with-whitespace"],
+    )
+    async def test_connection_test_uses_the_stored_token(self, monkeypatch, stored_url, sent_url):
+        _store_kuma_credentials(stored_url)
+        captured = _record_clients(monkeypatch)
+
+        result = await api_test_uptime_kuma_connection(
+            {"server_url": sent_url, "api_token": "********", "username": "user"}
+        )
+
+        assert result["success"] is True
+        assert captured == [("http://kuma.example", "stored-token", "user")]
+
+    async def test_connection_test_rejects_the_masked_token_for_a_non_string_url(self, monkeypatch):
+        _store_kuma_credentials()
+        captured = _record_clients(monkeypatch)
+
+        with pytest.raises(HTTPException) as exc_info:
+            await api_test_uptime_kuma_connection({"server_url": 123, "api_token": "********"})
+
+        assert exc_info.value.status_code == 422
+        assert captured == []
+
+    async def test_connection_test_rejects_the_masked_token_for_another_url(self, monkeypatch):
+        _store_kuma_credentials()
+        captured = _record_clients(monkeypatch)
+
+        with pytest.raises(HTTPException) as exc_info:
+            await api_test_uptime_kuma_connection(
+                {"server_url": "http://attacker.example", "api_token": "********"}
+            )
+
+        assert exc_info.value.status_code == 422
+        assert exc_info.value.detail.startswith("uptime_kuma.api_token: ")
+        assert captured == []
+
+    async def test_enable_saves_the_stored_token_not_the_placeholder(self, wired_api, monkeypatch):
+        _store_kuma_credentials()
+        captured = _record_clients(monkeypatch)
+
+        await enable_uptime_kuma_integration(
+            get_docker_client(),
+            {"server_url": "http://kuma.example ", "api_token": " ********"},
+        )
+
+        saved = config_manager.get_config().uptime_kuma
+        assert (saved.enabled, saved.api_token) == (True, "stored-token")
+        assert captured == [("http://kuma.example", "stored-token", "")]
+
+    async def test_enable_rejects_the_masked_token_for_another_url(self, wired_api, monkeypatch):
+        _store_kuma_credentials()
+        captured = _record_clients(monkeypatch)
+        before = config_manager.get_config().uptime_kuma
+
+        with pytest.raises(HTTPException) as exc_info:
+            await enable_uptime_kuma_integration(
+                get_docker_client(),
+                {"server_url": "http://attacker.example", "api_token": "********"},
+            )
+
+        assert exc_info.value.status_code == 422
+        assert exc_info.value.detail.startswith("uptime_kuma.api_token: ")
+        assert captured == []
+        assert config_manager.get_config().uptime_kuma == before
+
+    async def test_enable_does_not_undo_a_token_rotated_while_fetching(
+        self, wired_api, monkeypatch, update_config
+    ):
+        _store_kuma_credentials()
+
+        class RotatingClient(FakeUptimeKumaClient):
+            async def get_all_monitors(self):
+                update_config(lambda c: setattr(c.uptime_kuma, "api_token", "rotated-token"))
+                return await super().get_all_monitors()
+
+        monkeypatch.setattr(
+            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
+            lambda *a, **k: RotatingClient(connect_result=True),
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await enable_uptime_kuma_integration(
+                get_docker_client(), {"server_url": "http://kuma.example", "api_token": "********"}
+            )
+
+        assert exc_info.value.status_code == 409
+        assert config_manager.get_config().uptime_kuma.api_token == "rotated-token"
+
+    async def test_enable_does_not_restore_a_token_cleared_while_fetching(
+        self, wired_api, monkeypatch, update_config
+    ):
+        _store_kuma_credentials()
+
+        class ClearingClient(FakeUptimeKumaClient):
+            async def get_all_monitors(self):
+                update_config(lambda c: setattr(c.uptime_kuma, "api_token", ""))
+                return await super().get_all_monitors()
+
+        monkeypatch.setattr(
+            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
+            lambda *a, **k: ClearingClient(connect_result=True),
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await enable_uptime_kuma_integration(
+                get_docker_client(), {"server_url": "http://kuma.example", "api_token": "********"}
+            )
+
+        assert exc_info.value.status_code == 422
+        assert config_manager.get_config().uptime_kuma.api_token == ""
+
+    async def test_enable_saves_a_new_token_for_a_new_url(self, wired_api, monkeypatch):
+        _store_kuma_credentials()
+        captured = _record_clients(monkeypatch)
+
+        await enable_uptime_kuma_integration(
+            get_docker_client(), {"server_url": "http://new.example", "api_token": "new-token"}
+        )
+
+        saved = config_manager.get_config().uptime_kuma
+        assert (saved.server_url, saved.api_token) == ("http://new.example", "new-token")
+        assert captured == [("http://new.example", "new-token", "")]
 
 
 @pytest.mark.asyncio

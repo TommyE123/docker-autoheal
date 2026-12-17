@@ -24,7 +24,7 @@ immediately.
 **Via the API:**
 
 ```bash
-# Read current configuration
+# Read current configuration (credentials are masked)
 curl http://localhost:3131/api/config
 
 # Update just the monitor settings
@@ -33,12 +33,27 @@ curl -X PUT http://localhost:3131/api/config/monitor \
   -d '{"interval_seconds": 15, "label_key": "autoheal", "label_value": "true", "include_all": false}'
 ```
 
+**Masked credentials:** `GET /api/config`, `GET /api/status`, and the notification endpoints
+return each set credential as `********`: `alerts.webhook`, `uptime_kuma.api_token`, and the
+notification service credentials listed in
+[Notifications](notifications.md#masked-credentials). Sending `********` back with
+`PUT /api/config` keeps the stored value, as long as the destination is unchanged (the same
+`uptime_kuma.server_url` for the token, the same service name and destination for a
+notification service). Otherwise the request is rejected with HTTP 422. A real credential that
+is literally `********` can't be saved. A `PUT /api/config` body that is valid JSON but fails
+validation returns a 422 whose `detail` is a single string, not a list of field errors, so the
+response never repeats the submitted values.
+
 **Export/import:** the Configuration tab has Export (downloads the current config as
 JSON) and Import (uploads a JSON file to replace it) — useful for backups or moving
-configuration between environments. Restart counts and history are not part of the
-configuration: an export doesn't include them, and an import leaves the target's own restart
-state as it is. The `restart_counts` and `restart_history` keys in an export from an older
-version are ignored.
+configuration between environments. The export is the one route that returns the stored
+credentials, so keep the file private. Importing an export restores them. A file with masked
+values (`********`, for example a saved `GET /api/config` response) only imports when this
+instance already has the matching credential, for the same service name and destination;
+otherwise the import is rejected with HTTP 422 and nothing changes. Restart counts and history
+are not part of the configuration: an export doesn't include them, and an import leaves the
+target's own restart state as it is. The `restart_counts` and `restart_history` keys in an
+export from an older version are ignored.
 
 **Request size limits:** the API rejects request bodies over 1 MiB with HTTP 413, and
 the Import upload is limited to 2 MiB. Import accepts exactly one file; more files or any
@@ -148,7 +163,7 @@ Uptime Kuma** in the UI, or via `/api/uptime-kuma/*`:
 |--------------------------|----------|------------------------------------------------------------------------|
 | `enabled`                | `false`  | Enable the integration                                                 |
 | `server_url`             | *(none)* | Uptime Kuma server URL, e.g. `http://localhost:3001`                   |
-| `username` / `api_token` | *(none)* | Credentials (API key or username/password)                             |
+| `username` / `api_token` | *(none)* | Credentials (API key or username/password); `api_token` is masked      |
 | `auto_restart_on_down`   | `true`   | Restart the mapped container when its Uptime Kuma monitor reports DOWN |
 
 Containers are mapped to Uptime Kuma monitors automatically when you enable the
@@ -199,7 +214,8 @@ applied, so another container in the same request that removes the entry resolve
 other container should stay excluded by the entry, read the configuration with `GET /api/config`,
 remove the entry from `containers.excluded`, and send the whole configuration back with
 `PUT /api/config`. `PUT` replaces the configuration, and any field left out of the request body
-is reset to its default. Disabling such a container likewise leaves a matching
+is reset to its default. The masked credentials in the `GET` response keep their stored values
+when sent back unchanged. Disabling such a container likewise leaves a matching
 `containers.selected` entry in place, where it keeps applying to the service's other containers.
 An entry equal to the container's own stable identifier is always removed, so enabling a plain
 container named `web`, or one labelled `monitoring.id: web`, also clears a `web` entry that other

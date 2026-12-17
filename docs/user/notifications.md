@@ -61,12 +61,49 @@ curl -X POST http://localhost:3131/api/notifications/services \
 ntfy services can authenticate with either a username and password (HTTP Basic) or an
 optional **access token** (`access_token`, sent as `Authorization: Bearer <token>`). If
 both are set, the access token is used. With neither, requests are sent unauthenticated.
-Like the other service credentials, the token is stored in the config file and returned
-by `GET /api/notifications/config`; it is never written to the application logs.
+Like the other service credentials, the token is stored in the config file and is never
+written to the application logs. The API returns it masked (see below).
+
+The ntfy topic may only use letters, digits, `-` and `_`, up to 64 characters (ntfy's own
+rule). A topic with any other character, such as `/` or `..`, is not sent, because it could
+point the request, and the credentials in it, at another path on the server.
 
 Credentials are sent exactly as configured, so use an `https://` server URL whenever the
 token (or password) crosses an untrusted network. Over plain `http://` they are sent
 unencrypted.
+
+### Masked credentials
+
+The notification endpoints return each set credential as `********`: `url`, `password`,
+`bot_token`, `access_token`, `app_token`, `user_key`, `api_token`, and every `headers` value
+(header names stay visible). `server_url`, `topic`, `username`, and `chat_id` are returned as
+stored. Only the configuration export returns the stored values.
+
+When you save or test a service, `********` keeps the stored value, so the UI can send a form
+back without the real credential:
+
+- It only does so for the saved service with the same name (for `PUT
+  /api/notifications/services/{name}`, the service in the path, so a rename keeps its
+  credentials), and only while the destination is unchanged: the same `type`, `url`,
+  `server_url`, and `Host` header (a `Host` header can route the request to another site behind
+  a shared proxy). For webhook, Discord, and Slack, `url` is the destination, so a masked `url`
+  is kept when the `type` and `Host` header are unchanged.
+- Anywhere else, such as a new service, a changed destination, or a header name the stored
+  service doesn't have, the request is rejected with HTTP 422 naming the field. Enter the
+  credential again.
+- An empty or omitted field still clears the credential, and a new value replaces it.
+  `PUT /api/notifications/services/{name}` replaces the whole service, so leaving out a field
+  clears it.
+
+A real credential that is literally `********` can't be saved.
+
+In the web UI, each stored webhook header appears as a password field showing the mask. Leave
+it to keep the header, or type a new value. If you change the webhook URL or a `Host` header,
+you must type the URL and every header value again, because a stored credential is never sent
+to a different destination.
+
+Services that share a name can't be updated from the UI, because masked values can't be
+restored for them. Give them distinct names in the configuration file first.
 
 ## Event filtering
 

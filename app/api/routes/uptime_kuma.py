@@ -2,15 +2,17 @@
 
 import asyncio
 import logging
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Body, HTTPException
 
 from app.api import state
 from app.api.errors import (
+    JSON_OBJECT_BODY,
     DockerClientDep,
     escape_for_log,
     invalid_input_as_422,
+    require_json_object,
 )
 from app.api.models import (
     SuccessResult,
@@ -21,6 +23,7 @@ from app.api.models import (
     UptimeKumaTestResult,
 )
 from app.config.config_manager import UptimeKumaConfig, UptimeKumaMapping, config_manager
+from app.config.credentials import restore_uptime_kuma_token
 
 logger = logging.getLogger(__name__)
 
@@ -37,18 +40,29 @@ def _stripped(value: Any) -> Any:
     "/api/uptime-kuma/test-connection",
     response_model=UptimeKumaTestResult,
     response_model_exclude_unset=True,
+    openapi_extra=JSON_OBJECT_BODY,
 )
-async def test_uptime_kuma_connection(config_data: dict):
+async def test_uptime_kuma_connection(config_data: Annotated[Any, Body()]):
     """Test connection to Uptime-Kuma server"""
+    config_data = require_json_object(config_data)
     # Imported here (rather than at module level) so that patching
     # ``app.uptime_kuma.uptime_kuma_client.UptimeKumaClient`` in tests is
     # picked up on every call.
     from app.uptime_kuma.uptime_kuma_client import UptimeKumaClient
 
+    server_url = _stripped(config_data.get("server_url")) or ""
+    # A masked token only resolves to the stored token for the stored server URL.
+    with invalid_input_as_422():
+        api_token = restore_uptime_kuma_token(
+            server_url,
+            _stripped(config_data.get("api_token")) or "",
+            config_manager.get_config().uptime_kuma,
+        )
+
     try:
         async with UptimeKumaClient(
-            _stripped(config_data.get("server_url")) or "",
-            _stripped(config_data.get("api_token")) or "",  # password (API key or user password)
+            server_url,
+            api_token,  # password (API key or user password)
             _stripped(config_data.get("username", "")),  # username (optional, empty for API key)
         ) as client:
             success = await client.connect()
@@ -67,8 +81,9 @@ async def test_uptime_kuma_connection(config_data: dict):
                     "monitor_count": len(monitors),
                 }
     except Exception as e:
-        logger.error("Uptime-Kuma connection test failed: %s", e)
-        return {"success": False, "message": f"Connection error: {e!s}"}
+        # Name the exception type only: the message can embed the server URL or token.
+        logger.error("Uptime-Kuma connection test failed: %s", type(e).__name__)
+        return {"success": False, "message": f"Connection error: {type(e).__name__}"}
     else:
         return {
             "success": False,
@@ -79,13 +94,18 @@ async def test_uptime_kuma_connection(config_data: dict):
 @router.post(
     "/api/uptime-kuma/enable",
     response_model=UptimeKumaEnableResult,
+    openapi_extra=JSON_OBJECT_BODY,
     responses={
         400: {"description": "server_url and api_token are required"},
+        409: {"description": "The stored Uptime-Kuma credentials changed during the request"},
         502: {"description": "Uptime-Kuma monitors could not be fetched"},
     },
 )
-async def enable_uptime_kuma_integration(docker_client: DockerClientDep, integration_config: dict):
+async def enable_uptime_kuma_integration(
+    docker_client: DockerClientDep, integration_config: Annotated[Any, Body()]
+):
     """Enable Uptime-Kuma integration and fetch monitors"""
+    integration_config = require_json_object(integration_config)
     from app.uptime_kuma.matching import MonitorInfo, match_uptime_kuma_monitors
     from app.uptime_kuma.uptime_kuma_client import UptimeKumaClient
 
@@ -99,7 +119,13 @@ async def enable_uptime_kuma_integration(docker_client: DockerClientDep, integra
     ):
         raise HTTPException(status_code=400, detail="server_url and api_token are required")
     server_url = server_url.strip()
-    api_token = api_token.strip()
+    # A masked token only resolves to the stored token for the stored server URL; the real
+    # token is what gets saved.
+    submitted_token = api_token.strip()
+    with invalid_input_as_422():
+        api_token = restore_uptime_kuma_token(
+            server_url, submitted_token, config_manager.get_config().uptime_kuma
+        )
     # Validate every supplied field before contacting Uptime-Kuma: mutate() does not validate,
     # so a bad value would be saved and then reset the whole section (URL and token included)
     # on the next load.
@@ -151,6 +177,17 @@ async def enable_uptime_kuma_integration(docker_client: DockerClientDep, integra
     # Applied in one mutate() after all the awaits above, so a change made
     # meanwhile (such as a manual mapping) is merged rather than overwritten.
     with config_manager.mutate() as config:
+        # The masked token was resolved before the awaits above; resolve it again against
+        # the fresh copy so a token rotated or cleared meanwhile is not silently undone.
+        with invalid_input_as_422():
+            current_token = restore_uptime_kuma_token(
+                server_url, submitted_token, config.uptime_kuma
+            )
+        if current_token != api_token:
+            raise HTTPException(
+                status_code=409,
+                detail="The Uptime-Kuma credentials changed while this request ran; try again",
+            )
         config.uptime_kuma.enabled = True
         config.uptime_kuma.server_url = server_url
         config.uptime_kuma.username = username

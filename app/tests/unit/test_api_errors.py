@@ -15,8 +15,14 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from app.api.errors import INTERNAL_ERROR_DETAIL, escape_for_log, get_docker_client
+from app.api.errors import (
+    INTERNAL_ERROR_DETAIL,
+    escape_for_log,
+    get_docker_client,
+    invalid_input_as_422,
+)
 from app.config.config_manager import AutoHealEvent, config_manager
+from app.config.credentials import MaskedCredentialError
 from app.tests.unit.conftest import make_container
 from app.tests.unit.test_api_routing import _request
 
@@ -395,3 +401,15 @@ class TestModelValidationErrors:
 
         assert status == 422
         assert json.loads(text)["detail"] == "type: Field required"
+
+    def test_masked_credential_error_is_a_422_with_its_message(self):
+        with pytest.raises(HTTPException) as exc_info, invalid_input_as_422():
+            raise MaskedCredentialError("headers.Authorization")
+
+        assert exc_info.value.status_code == 422
+        assert exc_info.value.detail == str(MaskedCredentialError("headers.Authorization"))
+        assert exc_info.value.__suppress_context__ is True
+
+    def test_other_value_errors_are_not_turned_into_422(self):
+        with pytest.raises(ValueError, match="server fault"), invalid_input_as_422():
+            raise ValueError("server fault")

@@ -11,13 +11,14 @@ handlers that need Docker.
 import logging
 import re
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from app.api import state
+from app.config.credentials import MaskedCredentialError
 from app.docker_client.docker_client_wrapper import DockerClientWrapper
 
 if TYPE_CHECKING:
@@ -67,6 +68,29 @@ def _describe(error: ErrorDetails) -> str:
     return f"{location}: {error['msg']}" if location else error["msg"]
 
 
+# ``openapi_extra`` for a route whose body is bound as ``Any`` (see ``require_json_object``):
+# keeps the documented request body a free-form JSON object.
+JSON_OBJECT_BODY: dict[str, Any] = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "application/json": {"schema": {"type": "object", "additionalProperties": True}}
+        },
+    }
+}
+
+
+def require_json_object(body: Any) -> dict[str, Any]:
+    """Return ``body`` if it is a JSON object, else raise a 422 that does not repeat it.
+
+    Routes that take credentials bind their body as ``Any`` and call this, because FastAPI's
+    own 422 for a body of the wrong type echoes the submitted input.
+    """
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=422, detail="Request body must be a JSON object")
+    return body
+
+
 @contextmanager
 def invalid_input_as_422() -> Iterator[None]:
     """Report a model validation failure on user-supplied data as 422.
@@ -75,13 +99,16 @@ def invalid_input_as_422() -> Iterator[None]:
     anywhere else is a server-side fault and falls through to the generic 500.
     Field locations and messages only: pydantic errors echo the submitted input,
     which can contain tokens and webhook URLs. The detail is a single string,
-    which is what the UI displays.
+    which is what the UI displays. A masked credential that cannot be restored is
+    reported the same way; its message names the field, never a value.
     """
     try:
         yield
     except ValidationError as exc:
         detail = "; ".join(_describe(err) for err in exc.errors(include_input=False))
         raise HTTPException(status_code=422, detail=detail or "Validation error") from None
+    except MaskedCredentialError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
 
 
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:

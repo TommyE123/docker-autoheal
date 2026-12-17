@@ -113,7 +113,8 @@ test(
   async ({ page, request, baseURL, createContainer }) => {
     // Two full enable cycles through the UI, with modals and alerts in between.
     test.setTimeout(90000);
-    const current = await request.get("/api/config");
+    // The export carries the stored credentials, so the snapshot can be restored as is.
+    const current = await request.get("/api/config/export");
     expect(current.ok()).toBeTruthy();
     const config = await current.json();
     // The test disables the integration at the end, which stops the app's monitor and
@@ -250,7 +251,8 @@ test(
   async ({ request, baseURL, createContainer }) => {
     test.setTimeout(240000);
     const intervalSeconds = 2;
-    const config = await (await request.get("/api/config")).json();
+    // The export carries the stored credentials, so the snapshot can be restored as is.
+    const config = await (await request.get("/api/config/export")).json();
     // The test disables the integration at the end, so it must not run on an instance
     // that already uses Uptime-Kuma.
     expect(

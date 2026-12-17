@@ -754,6 +754,150 @@ describe("NotificationsPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("sends masked credentials back unchanged when editing other fields", async () => {
+    const user = userEvent.setup();
+    const maskedConfig = {
+      ...configWithServices,
+      services: [
+        {
+          name: "Masked Webhook",
+          type: "webhook",
+          enabled: true,
+          url: "********",
+          headers: { Authorization: "********" },
+        },
+      ],
+    };
+    getNotificationsConfig.mockResolvedValue({ data: maskedConfig });
+    updateNotificationService.mockResolvedValue({});
+
+    render(<NotificationsPage />);
+
+    await screen.findByText("Masked Webhook");
+    await user.click(
+      screen.getByRole("button", { name: "Edit Masked Webhook" }),
+    );
+    const modal = screen.getByRole("dialog", {
+      name: "Edit Notification Service",
+    });
+    await user.click(within(modal).getByLabelText("Enabled"));
+    await user.click(screen.getByRole("button", { name: /update service/i }));
+
+    await waitFor(() =>
+      expect(updateNotificationService).toHaveBeenCalledWith("Masked Webhook", {
+        name: "Masked Webhook",
+        type: "webhook",
+        enabled: false,
+        url: "********",
+        headers: { Authorization: "********" },
+      }),
+    );
+  });
+
+  describe("webhook headers", () => {
+    const maskedConfig = {
+      ...configWithServices,
+      services: [
+        {
+          name: "Masked Webhook",
+          type: "webhook",
+          enabled: true,
+          url: "********",
+          headers: { Authorization: "********", "X-Team": "********" },
+        },
+      ],
+    };
+
+    async function openMaskedWebhook() {
+      const user = userEvent.setup();
+      getNotificationsConfig.mockResolvedValue({ data: maskedConfig });
+      updateNotificationService.mockResolvedValue({});
+      render(<NotificationsPage />);
+      await screen.findByText("Masked Webhook");
+      await user.click(
+        screen.getByRole("button", { name: "Edit Masked Webhook" }),
+      );
+      return {
+        user,
+        modal: screen.getByRole("dialog", {
+          name: "Edit Notification Service",
+        }),
+      };
+    }
+
+    it("shows a password input for each stored header, holding only the mask", async () => {
+      const { modal } = await openMaskedWebhook();
+
+      for (const key of ["Authorization", "X-Team"]) {
+        const input = within(modal).getByLabelText(`Header: ${key}`);
+        expect(input).toHaveAttribute("type", "password");
+        expect(input).toHaveValue("********");
+      }
+    });
+
+    it("sends a re-entered header value together with a changed URL", async () => {
+      const { user, modal } = await openMaskedWebhook();
+
+      const url = within(modal).getByLabelText(/webhook url/i);
+      await user.clear(url);
+      await user.type(url, "https://new.example/hook");
+      const auth = within(modal).getByLabelText("Header: Authorization");
+      await user.clear(auth);
+      await user.type(auth, "Bearer new");
+      await user.click(screen.getByRole("button", { name: /update service/i }));
+
+      await waitFor(() =>
+        expect(updateNotificationService).toHaveBeenCalledWith(
+          "Masked Webhook",
+          expect.objectContaining({
+            url: "https://new.example/hook",
+            headers: { Authorization: "Bearer new", "X-Team": "********" },
+          }),
+        ),
+      );
+    });
+
+    it("does not replace an untouched masked header when the URL changes", async () => {
+      const { user, modal } = await openMaskedWebhook();
+      updateNotificationService.mockRejectedValue({
+        response: {
+          data: {
+            detail: "headers.Authorization: the masked value can only be kept",
+          },
+        },
+      });
+
+      const url = within(modal).getByLabelText(/webhook url/i);
+      await user.clear(url);
+      await user.type(url, "https://new.example/hook");
+      await user.click(screen.getByRole("button", { name: /update service/i }));
+
+      // The mask goes to the server unchanged, so it can reject it; the UI never
+      // substitutes a stored value, and shows the server's reason.
+      await waitFor(() =>
+        expect(updateNotificationService).toHaveBeenCalledWith(
+          "Masked Webhook",
+          expect.objectContaining({
+            headers: { Authorization: "********", "X-Team": "********" },
+          }),
+        ),
+      );
+      expect(
+        await screen.findByText(/masked value can only be kept/i),
+      ).toBeInTheDocument();
+    });
+
+    it("renders no header inputs for a webhook without headers", async () => {
+      const user = userEvent.setup();
+      getNotificationsConfig.mockResolvedValue({ data: configWithServices });
+      render(<NotificationsPage />);
+      await screen.findByText("My Webhook");
+      await user.click(screen.getByRole("button", { name: "Edit My Webhook" }));
+
+      expect(screen.queryByLabelText(/^Header:/)).not.toBeInTheDocument();
+    });
+  });
+
   it("shows an alert when updating a service fails", async () => {
     const user = userEvent.setup();
     getNotificationsConfig.mockResolvedValue({ data: configWithServices });
