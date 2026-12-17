@@ -95,13 +95,15 @@ ten pull request runs, median 15.2). So on a pull request,
 - **full**: the whole suite, as before, whenever a focused run could miss a regression. That is
   when `pyproject.toml`, `pytest.ini`, `.coveragerc`, `mutation.sh`, `requirements.txt` (when
   another change starts the run), `requirements-dev.txt`, the `Dockerfile`, the workflow or the
-  selection script change, when shared test code (a `conftest.py`, a helper, or a test module that
-  other tests import) changes, when a changed test names `app` code that no mutant can be selected
+  selection script change, when shared test code (a `conftest.py` or a helper outside the unit
+  tests) changes, when a changed test names `app` code that no mutant can be selected
   for (for example only the bare `app` package), when a changed `__init__.py` defines functions,
   when a unit test is deleted, renamed or cannot be parsed, when more than eight modules are
   affected, or when the changed files cannot be listed.
 
-A focused run follows imports and `app.x.y` string literals in changed tests. A test that
+A focused run follows imports and `app.x.y` string literals in changed tests. A changed test
+module that other tests import also selects the modules those tests reach, following importers
+transitively; if that makes more than eight modules the run is full. A test that
 imports from `conftest.py` or asks for one of its fixtures also selects the modules conftest
 imports (the engine, Docker client and notification code), which usually makes such a run
 large or full. References a test dropped since the base commit, including fixture requests,

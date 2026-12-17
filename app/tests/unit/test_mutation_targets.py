@@ -169,19 +169,80 @@ def test_ignored_test_that_another_test_imports_is_still_shared_code(repo):
     (repo / "pyproject.toml").write_text(
         f'[tool.mutmut]\npytest_add_cli_args_test_selection = ["--ignore={ignored}"]\n'
     )
-    assert _plan(repo, ignored).mode == "full"
+    assert _plan(repo, ignored).modules == ("app.a",)  # selected, not skipped as unrun
 
 
 def test_both_requirements_files_force_a_full_run():
     assert {"requirements.txt", "requirements-dev.txt"} <= mt.FULL_RUN_FILES
 
 
-def test_test_module_imported_by_another_test_forces_a_full_run(repo):
-    assert _plan(repo, "app/tests/unit/test_helper.py").mode == "full"
-    (repo / "app/tests/unit/test_consumer.py").unlink()
-    assert _plan(repo, "app/tests/unit/test_helper.py").mode == "full"  # the other consumer
-    (repo / "app/tests/unit/test_consumer2.py").unlink()
-    assert _plan(repo, "app/tests/unit/test_helper.py").mode == "focused"
+def test_test_module_imported_by_other_tests_selects_their_modules_too(repo):
+    helper = "app/tests/unit/test_helper.py"
+    (repo / "app/tests/unit/test_consumer.py").write_text(
+        "from app.tests.unit.test_helper import fake\nfrom app.pkg import sub\n"
+    )
+    assert _plan(repo, helper).modules == ("app.a", "app.pkg.sub")
+    (repo / "app/tests/unit/test_consumer2.py").write_text(
+        "from app.tests.unit import test_helper\nimport app.b.c\n"
+    )
+    assert _plan(repo, helper).modules == ("app.a", "app.b.c", "app.pkg.sub")
+
+
+def test_importers_are_followed_transitively(repo):
+    tests = repo / "app/tests/unit"
+    (tests / "test_consumer.py").write_text("from app.tests.unit.test_helper import fake\n")
+    (tests / "test_consumer2.py").write_text("from app.tests.unit import test_helper\n")
+    (tests / "test_outer.py").write_text(
+        "from app.tests.unit.test_consumer import fake\nimport app.b.c\n"
+    )
+    (tests / "test_cycle.py").write_text(
+        "from app.tests.unit import test_helper\nfrom app.tests.unit import test_consumer\n"
+    )
+    assert _plan(repo, "app/tests/unit/test_helper.py").modules == ("app.a", "app.b.c")
+
+
+def test_helper_importers_still_obey_the_module_limit(tmp_path):
+    tests = tmp_path / "app/tests/unit"
+    tests.mkdir(parents=True)
+    (tests / "test_helper.py").write_text("def fake():\n    pass\n")
+    for i in range(mt.MAX_MODULES + 1):
+        (tmp_path / f"app/m{i}.py").write_text("x = 1\n")
+        (tests / f"test_use{i}.py").write_text(
+            f"from app.tests.unit.test_helper import fake\nimport app.m{i}\n"
+        )
+    result = _plan(tmp_path, "app/tests/unit/test_helper.py")
+    assert result.mode == "full"
+    assert "limit" in result.reason
+
+
+def test_helper_with_no_app_references_still_selects_its_importers_modules(repo):
+    (repo / "app/tests/unit/test_helper.py").write_text("def fake():\n    pass\n")
+    assert _plan(repo, "app/tests/unit/test_helper.py").modules == ()
+    (repo / "app/tests/unit/test_consumer.py").write_text(
+        "from app.tests.unit.test_helper import fake\nimport app.b.c\n"
+    )
+    assert _plan(repo, "app/tests/unit/test_helper.py").modules == ("app.b.c",)
+
+
+def test_importer_reaching_production_code_only_indirectly_forces_a_full_run(repo):
+    (repo / "app/tests/unit/test_helper.py").write_text("def fake():\n    pass\n")
+    (repo / "app/tests/unit/test_consumer.py").write_text(
+        "import app\nfrom app.tests.unit.test_helper import fake\n"
+    )
+    result = _plan(repo, "app/tests/unit/test_helper.py")
+    assert result.mode == "full"
+    assert "only indirectly" in result.reason
+
+
+def test_importer_result_does_not_depend_on_file_order(repo):
+    tests = repo / "app/tests/unit"
+    (tests / "test_consumer.py").unlink()
+    (tests / "test_consumer2.py").unlink()
+    (tests / "test_c.py").write_text(  # sorts first, imports the helper and another importer
+        "from app.tests.unit import test_helper\nfrom app.tests.unit import test_d\n"
+    )
+    (tests / "test_d.py").write_text("from app.tests.unit import test_helper\nimport app.b.c\n")
+    assert _plan(repo, "app/tests/unit/test_helper.py").modules == ("app.a", "app.b.c")
 
 
 def test_unparseable_other_test_is_assumed_to_import_it(repo):

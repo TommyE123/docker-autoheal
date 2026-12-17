@@ -150,19 +150,28 @@ def _app_names(tree: ast.AST) -> set[str]:
     return names
 
 
-def _imported_by_other_tests(path: str, root: Path) -> bool:
-    """True when another unit test imports this test module (it is shared helper code)."""
+def _importers(path: str, root: Path) -> list[str] | None:
+    """Other unit tests that import this test module (it is shared helper code).
+
+    None when a test cannot be read: it might import this one, so the caller must assume so.
+    """
     dotted = _module_of(path)
+    found: list[str] = []
     for other in sorted((root / "app/tests/unit").glob("test_*.py")):
         if other == root / path:
             continue
         try:
             names = _app_names(ast.parse(other.read_text(encoding="utf-8")))
         except OSError, SyntaxError, UnicodeDecodeError:
-            return True  # cannot tell, so assume it is shared
+            return None
         if dotted in names:
-            return True
-    return False
+            found.append(other.relative_to(root).as_posix())
+    return found
+
+
+def _imported_by_other_tests(path: str, root: Path) -> bool:
+    """True when another unit test imports this test module, or one cannot be read."""
+    return _importers(path, root) != []
 
 
 def _base_tree(path: str, root: Path, base: str | None) -> ast.AST | None:
@@ -185,8 +194,7 @@ def _base_tree(path: str, root: Path, base: str | None) -> ast.AST | None:
 def _unit_test_modules(path: str, root: Path, base: str | None = None) -> set[str] | str:
     """Production modules a changed test file touches, or why a full run is needed (a str).
 
-    References the test dropped since ``base`` count too: a module that loses a covering test
-    can gain survivors, and the full run used to check it.
+    Includes the modules of the tests that import it, transitively.
     """
     if not (path.startswith("app/tests/unit/") and Path(path).name.startswith("test_")):
         return "shared test code changed"
@@ -196,10 +204,51 @@ def _unit_test_modules(path: str, root: Path, base: str | None = None) -> set[st
         tree = ast.parse((root / path).read_text(encoding="utf-8"))
     except OSError, SyntaxError, UnicodeDecodeError:
         return "a changed unit test could not be parsed"
-    if _imported_by_other_tests(path, root):
-        return "a changed unit test is imported by other tests"
+    modules, named = _reached(tree, _base_tree(path, root, base), root)
+    if named and not modules:
+        return "a changed unit test reaches production code only indirectly (for example conftest)"
+    # A helper's change can alter every test that imports it, so those tests' modules count too.
+    importer_modules = _importer_modules(path, root)
+    if isinstance(importer_modules, str):
+        return importer_modules
+    return modules | importer_modules
+
+
+def _importer_modules(path: str, root: Path) -> set[str] | str:
+    """Modules reached by the tests that import ``path``, transitively, or why to run in full."""
+    pending, seen = [path], {path}
+    while pending:
+        importers = _importers(pending.pop(), root)
+        if importers is None:
+            return "a unit test that might import a changed test could not be parsed"
+        for other in importers:
+            if other not in seen:
+                seen.add(other)
+                pending.append(other)
+    # Only now are all the helpers known, so the result does not depend on file order.
+    helpers = {_module_of(p) for p in seen}
+    modules: set[str] = set()
+    for other in sorted(seen - {path}):
+        found, named = _reached(
+            ast.parse((root / other).read_text(encoding="utf-8")), None, root, ignore=helpers
+        )
+        if named and not found:
+            return "a unit test importing a changed test reaches production code only indirectly"
+        modules |= found
+    return modules
+
+
+def _reached(
+    tree: ast.AST, old_tree: ast.AST | None, root: Path, ignore: set[str] = frozenset()
+) -> tuple[set[str], bool]:
+    """Production modules a test file reaches, and whether it names any ``app`` code at all.
+
+    Names inside the ``ignore`` test modules (the helpers being followed) do not count as naming.
+
+    References the test dropped (``old_tree``, the file at the base commit) count too: a module
+    that loses a covering test can gain survivors, and the full run used to check it.
+    """
     current = _app_names(tree)
-    old_tree = _base_tree(path, root, base)
     old = _app_names(old_tree) if old_tree else set()
     names = current | old
     resolved = {_resolve(name, root) for name in names}
@@ -216,14 +265,23 @@ def _unit_test_modules(path: str, root: Path, base: str | None = None) -> set[st
         and not any(n != m and _resolve(n, root) == m for n in names)
     }
     fixtures, conftest_modules = _conftest_modules(root)
-    # Fixtures inject the modules conftest builds; a fixture request dropped since ``base`` counts.
+    # Fixtures inject the modules conftest builds; a fixture request dropped since ``old_tree``
+    # counts.
     if _uses_conftest(tree, current, fixtures) or (
         old_tree and _uses_conftest(old_tree, old, fixtures)
     ):
         modules |= conftest_modules
-    if names and not modules:
-        return "a changed unit test reaches production code only indirectly (for example conftest)"
-    return modules
+
+    # ``from app.tests.unit import helper`` names the helper, its attribute and the package, but
+    # the bare ``app`` package is never one of those: it is the unselectable case being detected.
+    def _is_helper_name(n: str) -> bool:
+        return any(
+            n == i or n.startswith(f"{i}.") or (n != "app" and i.startswith(f"{n}."))
+            for i in ignore
+        )
+
+    named = any(not _is_helper_name(n) for n in names)
+    return modules, named
 
 
 def _has_code(path: Path) -> bool:
