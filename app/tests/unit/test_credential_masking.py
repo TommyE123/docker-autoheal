@@ -354,6 +354,8 @@ def _gotify(server_url: str | None = SERVER_URL, **fields: Any) -> NotificationS
         ("http://user:p:w@host/a@b", f"http://user:{PLACEHOLDER}@host/a@b"),
         ("https:\t//u:p@gotify.invalid", f"https:\t//u:{PLACEHOLDER}@gotify.invalid"),
         ("https:/\n/u:p@gotify.invalid", f"https:/\n/u:{PLACEHOLDER}@gotify.invalid"),
+        ("//u:p@gotify.invalid:8080", f"//u:{PLACEHOLDER}@gotify.invalid:8080"),
+        ("/\t/u:p@gotify.invalid", f"/\t/u:{PLACEHOLDER}@gotify.invalid"),
         ("http://user@host", "http://user@host"),
         ("http://user:@host", "http://user:@host"),
         ("https://host:8080/a@b?c=d@e", "https://host:8080/a@b?c=d@e"),
@@ -374,6 +376,15 @@ def test_mask_config_masks_a_server_url_password():
     config.notifications.services = [_gotify()]
 
     assert mask_config(config).notifications.services[0].server_url == MASKED_SERVER_URL
+
+
+def test_a_masked_scheme_relative_server_url_is_restored_like_any_other():
+    stored = _gotify("//u:secret@gotify.invalid:8080/base")
+    incoming = _gotify("//u:********@gotify.invalid:8080/base")
+
+    assert restore_service(incoming, stored).server_url == stored.server_url
+    with pytest.raises(MaskedCredentialError):
+        restore_service(_gotify("//u:********@attacker.invalid:8080/base"), stored)
 
 
 def test_masked_server_url_keeps_the_stored_password_and_the_other_credentials():
