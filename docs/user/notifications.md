@@ -97,6 +97,14 @@ back without the real credential:
 
 A real credential that is literally `********` can't be saved.
 
+In the web UI, each stored webhook header appears as a password field showing the mask. Leave
+it to keep the header, or type a new value. If you change the webhook URL or a `Host` header,
+you must type the URL and every header value again, because a stored credential is never sent
+to a different destination.
+
+Services that share a name can't be updated from the UI, because masked values can't be
+restored for them. Give them distinct names in the configuration file first.
+
 ## Event filtering
 
 By default, notifications are sent for these event types:
