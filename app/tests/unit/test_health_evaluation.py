@@ -45,6 +45,35 @@ class TestExitStatusEvaluation:
         assert needs_restart is True
         assert reason == "Container exited with code 137"
 
+    async def test_oom_flag_is_reported_as_recorded_by_docker(self, engine):
+        container, info = make_container(status="exited", exit_code=137)
+        info["state"]["OOMKilled"] = True
+
+        needs_restart, reason = await engine._evaluate_container_health(container, info)
+
+        assert needs_restart is True
+        assert reason == "Container exited with code 137 (OOM kill recorded by Docker)"
+
+    async def test_oom_flag_does_not_claim_the_oom_kill_caused_a_later_crash(self, engine):
+        # A child process was OOM killed earlier in this run; the main process then crashed
+        container, info = make_container(status="exited", exit_code=1)
+        info["state"]["OOMKilled"] = True
+
+        needs_restart, reason = await engine._evaluate_container_health(container, info)
+
+        assert needs_restart is True
+        assert reason == "Container exited with code 1 (OOM kill recorded by Docker)"
+        assert "OOM killed" not in reason
+
+    async def test_exit_without_oom_flag_has_no_oom_suffix(self, engine):
+        container, info = make_container(status="exited", exit_code=137)
+        info["state"]["OOMKilled"] = False
+
+        needs_restart, reason = await engine._evaluate_container_health(container, info)
+
+        assert needs_restart is True
+        assert reason == "Container exited with code 137"
+
     async def test_clean_exit_respects_manual_stop(self, engine):
         container, info = make_container(status="exited", exit_code=0)
 
