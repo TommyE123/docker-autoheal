@@ -7,17 +7,14 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+
+lazy from docker.models.containers import Container
 
 from app.config.config_manager import AutoHealEvent, PersistenceError, config_manager
 from app.monitor.metrics import record_health_check
-
-if TYPE_CHECKING:
-    from docker.models.containers import Container
-
-    from app.config.config_manager import AutoHealConfig, HealthCheckConfig
-    from app.monitor.monitoring_engine import DockerClient
-    from app.monitor.uptime_kuma_monitor import UptimeKumaMonitor
+lazy from app.config.config_manager import AutoHealConfig, HealthCheckConfig
+lazy from app.monitor.monitoring_engine import DockerClient
+lazy from app.monitor.uptime_kuma_monitor import UptimeKumaMonitor
 
 logger = logging.getLogger(__name__)
 

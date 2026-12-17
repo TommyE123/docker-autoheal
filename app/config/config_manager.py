@@ -14,7 +14,8 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
+lazy from collections.abc import Iterator
 
 from pydantic import (
     BaseModel,
@@ -44,9 +45,6 @@ from app.config.config_models import (  # noqa: F401
 )
 from app.config.credentials import restore_config
 from app.config.init_defaults import initialize_defaults
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 logger = logging.getLogger(__name__)
 

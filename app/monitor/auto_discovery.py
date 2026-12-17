@@ -9,15 +9,12 @@ import logging
 import threading
 import time
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
+lazy from collections.abc import Awaitable, Callable
 
 from app.config.config_manager import AutoHealEvent, PersistenceError, config_manager
 from app.notifications.notification_manager import notification_manager
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
-
-    from app.monitor.monitoring_engine import DockerClient
+lazy from app.monitor.monitoring_engine import DockerClient
 
 logger = logging.getLogger(__name__)
 

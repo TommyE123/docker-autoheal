@@ -8,10 +8,7 @@ never saved. An empty value still clears a credential, and a new value replaces 
 ``/api/config/export`` is the one route that returns the stored values.
 """
 
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from app.config.config_models import AutoHealConfig, NotificationService, UptimeKumaConfig
+lazy from app.config.config_models import AutoHealConfig, NotificationService, UptimeKumaConfig
 
 PLACEHOLDER = "********"
 
