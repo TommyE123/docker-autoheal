@@ -240,8 +240,10 @@ class HealthEvaluator:
 
         # For non-zero exit codes or if we don't respect manual stops, restart
         if exit_code != 0:
-            # The kernel's OOM killer exits the container with 137, which a SIGKILL also does
-            oom = " (OOM killed)" if state.get("OOMKilled") else ""
+            # Docker sets OOMKilled when any process in the container was OOM killed since it
+            # started, so it can stay true when the main process later exits for another reason.
+            # Report what Docker recorded, not that the OOM kill caused this exit.
+            oom = " (OOM kill recorded by Docker)" if state.get("OOMKilled") else ""
             return True, f"Container exited with code {exit_code}{oom}"
         # exit_code = 0 but respect_manual_stop = False
         return True, "Container stopped (exit 0)"
