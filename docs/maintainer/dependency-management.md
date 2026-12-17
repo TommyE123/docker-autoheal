@@ -201,6 +201,15 @@ updates are not part of that group, and unrelated frontend dependencies such as 
 ESLint are not grouped with it. Manual review and merge, the seven-day minimum release age and
 disabled automerge apply to the group as usual.
 
+### Held dependencies
+
+Renovate does not propose **major** updates of `@babel/core` in `frontend/package.json`. The
+frontend build fails on Babel 8: `vite-plugin-pwa` generates the service worker with
+`workbox-build`, whose Babel 7 presets and plugins are hoisted and load the root `@babel/core`,
+so the build stops with `Requires Babel "^7.0.0-0", but was loaded with "8.x"` (PR #469). An npm
+`overrides` entry did not fix it. Minor and patch updates of `@babel/core` still arrive. Remove
+the rule from `renovate.json` once `workbox-build` supports Babel 8.
+
 ### Vulnerability scanning
 
 Two scanners look at the dependency lockfiles, and each other check has one owner:
