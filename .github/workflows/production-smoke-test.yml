@@ -204,7 +204,7 @@ jobs:
           status=0
           # SCRATCH (#492): repeat the containers specs to capture a trace of the flake. Never merge.
           UI_E2E_TAG=@containers npm --prefix frontend run test:ui-e2e -- \
-            --project=parallel --repeat-each=20 || status=$?
+            --project=parallel --repeat-each=100 || status=$?
           if [ "$status" -eq 1 ]; then
             echo "::error::UI E2E tests failed; see the Playwright report artifact"
           fi
