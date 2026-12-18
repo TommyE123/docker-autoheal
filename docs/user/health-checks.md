@@ -18,9 +18,10 @@ A **paused** container, or one that was **created** but never started, is also l
 every restart mode, and `restart.respect_manual_stop` does not change that. Docker reports a
 paused container as `unhealthy`, and a restart would wait out the stop timeout and then
 SIGKILL the frozen process. No custom check, Docker health status or Uptime Kuma DOWN status
-restarts it. After an unpause, a container can still be restarted once if Uptime Kuma keeps
-reporting it DOWN: the default backoff delays that restart by one wait, and
-`restart.backoff.enabled` set to `false` removes the delay.
+restarts it. After an unpause, a container can still be restarted if Uptime Kuma keeps
+reporting it DOWN. Cooldown, backoff and quarantine limit those restarts as for any other
+container. The default backoff delays the first one by a wait, and `restart.backoff.enabled`
+set to `false` removes that delay.
 
 When a container exits with a non-zero code in `on-failure` or `both` mode and Docker has
 recorded an out-of-memory kill, the restart reason, event log and notifications read, for
