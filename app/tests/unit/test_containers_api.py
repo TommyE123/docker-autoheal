@@ -185,6 +185,18 @@ class TestListContainers:
 
         assert result == []
 
+    @pytest.mark.parametrize("include_stopped", [True, False])
+    async def test_listing_asks_docker_to_raise_instead_of_returning_an_empty_list(
+        self, wired_api, monkeypatch, include_stopped
+    ):
+        docker_client, _engine = wired_api
+        listing = MagicMock(return_value=[])
+        monkeypatch.setattr(docker_client, "list_containers", listing)
+
+        await list_containers(get_docker_client(), include_stopped=include_stopped)
+
+        listing.assert_called_once_with(all_containers=include_stopped, raise_errors=True)
+
     async def test_docker_listing_error_propagates(self, wired_api, monkeypatch):
         docker_client, _engine = wired_api
         monkeypatch.setattr(

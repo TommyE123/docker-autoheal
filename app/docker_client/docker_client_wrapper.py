@@ -339,7 +339,9 @@ class DockerClientWrapper:
             List of Container objects
         """
         try:
-            return self._require_client().containers.list(all=all_containers)
+            # A container another process removes mid-listing is left out, not an error:
+            # docker-py inspects each listed container and would otherwise fail the whole call.
+            return self._require_client().containers.list(all=all_containers, ignore_removed=True)
         except Exception as e:
             logger.error("Failed to list containers: %s", e)
             if not self.is_connected():

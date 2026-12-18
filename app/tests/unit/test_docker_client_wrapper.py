@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import docker
 import docker.errors
 import pytest
+from docker.models.containers import ContainerCollection
 
 from app.docker_client.docker_client_wrapper import (
     DockerClientWrapper,
@@ -429,7 +430,24 @@ class TestListingAndLookup:
         sdk_client.containers.list.return_value = [container]
 
         assert wrapper.list_containers(all_containers=True) == [container]
-        sdk_client.containers.list.assert_called_once_with(all=True)
+        sdk_client.containers.list.assert_called_once_with(all=True, ignore_removed=True)
+
+    def test_list_containers_skips_a_container_removed_while_listing(self, wrapper, sdk_client):
+        """One container removed while docker-py inspects the listing must not empty the list."""
+
+        def inspect(container_id):
+            if container_id == "gone":
+                raise docker.errors.NotFound("removed")
+            return {"Id": container_id}
+
+        api = MagicMock()
+        api.containers.return_value = [{"Id": "gone"}, {"Id": "kept"}]
+        api.inspect_container.side_effect = inspect
+        sdk_client.containers = ContainerCollection(client=MagicMock(api=api))
+
+        listed = wrapper.list_containers(all_containers=True)
+
+        assert [c.id for c in listed] == ["kept"]
 
     def test_list_containers_does_not_reconnect_while_the_daemon_is_reachable(
         self, wrapper, sdk_client
@@ -471,7 +489,7 @@ class TestListingAndLookup:
         sdk_client.containers.list.return_value = []
 
         assert wrapper.list_containers(all_containers=True, raise_errors=True) == []
-        sdk_client.containers.list.assert_called_once_with(all=True)
+        sdk_client.containers.list.assert_called_once_with(all=True, ignore_removed=True)
 
     def test_require_client_returns_the_sdk_client(self, wrapper, sdk_client):
         assert wrapper._require_client() is sdk_client
