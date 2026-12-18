@@ -407,6 +407,22 @@ def test_references_removed_from_a_test_still_select_their_module(repo):
     assert mt.plan([rel], repo).modules == ("app.a",)  # no base: only the final references
 
 
+def test_relative_import_removed_since_base_forces_a_full_run(repo):
+    rel = _commit_test_change(
+        repo,
+        "test_drop_rel.py",
+        "from .helper2 import fake\n",  # reached production code through helper2
+        "def fake():\n    pass\n",
+    )
+    (repo / "app/tests/unit/test_consumer.py").write_text(
+        "from app.tests.unit.test_drop_rel import fake\nfrom app.a import x\n"
+    )
+    result = mt.plan([rel], repo, "HEAD")
+    assert result.mode == "full"
+    assert "relative import at the base commit" in result.reason
+    assert mt.plan([rel], repo).mode == "focused"  # no base: nothing to compare with
+
+
 def test_test_emptied_of_references_does_not_skip_its_modules(repo):
     rel = _commit_test_change(
         repo, "test_empty.py", "from app.a import x\n", "def test_x():\n    pass\n"

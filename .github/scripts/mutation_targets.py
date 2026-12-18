@@ -222,7 +222,10 @@ def _unit_test_modules(path: str, root: Path, base: str | None = None) -> set[st
     tree = _changed_test_tree(path, root)
     if isinstance(tree, str):
         return tree
-    modules, named = _reached(tree, _base_tree(path, root, base), root)
+    old_tree = _base_tree(path, root, base)
+    if old_tree and _has_relative_import(old_tree):
+        return "a changed unit test used a relative import at the base commit"
+    modules, named = _reached(tree, old_tree, root)
     if named and not modules:
         return "a changed unit test reaches production code only indirectly (for example conftest)"
     # A helper's change can alter every test that imports it, so those tests' modules count too.
