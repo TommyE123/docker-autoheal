@@ -14,6 +14,14 @@ A container that exits cleanly (exit code `0`) is **not** restarted by default â
 restart mode, so a cleanly stopped container is not restarted because its custom health
 check or Uptime Kuma monitor reports it down.
 
+A **paused** container, or one that was **created** but never started, is also left alone in
+every restart mode, and `restart.respect_manual_stop` does not change that. Docker reports a
+paused container as `unhealthy`, and a restart would wait out the stop timeout and then
+SIGKILL the frozen process. No custom check, Docker health status or Uptime Kuma DOWN status
+restarts it. After an unpause, a container can still be restarted once if Uptime Kuma keeps
+reporting it DOWN: the default backoff delays that restart by one wait, and
+`restart.backoff.enabled` set to `false` removes the delay.
+
 When a container exits with a non-zero code in `on-failure` or `both` mode and Docker has
 recorded an out-of-memory kill, the restart reason, event log and notifications read, for
 example, `Container exited with code 137 (OOM kill recorded by Docker)`. Docker sets that flag

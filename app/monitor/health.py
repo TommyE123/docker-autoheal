@@ -177,6 +177,16 @@ class HealthEvaluator:
             )
             return False, "Container is starting"
 
+        # Docker reports a paused container as unhealthy, and a created one was never started,
+        # so no health check or Uptime Kuma result may restart either
+        if status in ["paused", "created"]:
+            logger.debug(
+                "Container %s is %s, skipping health evaluation",
+                info.get("name"),
+                status,
+            )
+            return False, f"Container is {status}"
+
         if status in ["exited", "stopped", "dead"]:
             stopped_result = self._stopped_container_result(
                 config, info, state, stop_requested=stop_requested
