@@ -49,9 +49,13 @@ def _mask(value: str | None) -> str | None:
 # ``scheme://userinfo@rest``: the userinfo ends at the last ``@`` before the first ``/``, ``?``
 # or ``#``. Working on the text keeps the rest of the URL exactly as stored. The URL parser
 # used for sending ignores tabs and line breaks, so they may appear around the slashes too.
-# The scheme is optional so that a scheme-relative ``//user:password@host`` is masked as well.
+# The scheme is optional so that a scheme-relative ``//user:password@host`` is masked as well,
+# and leading spaces or control characters, which the parser also skips, are kept as they are.
+# The prefix and scheme quantifiers are possessive so that a long run of spaces cannot make the
+# match take quadratic time.
 _USERINFO_URL = re.compile(
-    r"^(?P<scheme>(?:[^:/?#]+:)?[\t\r\n]*/[\t\r\n]*/)(?P<userinfo>[^/?#]*)@(?P<rest>.*)$",
+    r"^(?P<scheme>[\x00-\x20]*+(?:[^:/?#]++:)?[\t\r\n]*/[\t\r\n]*/)"
+    r"(?P<userinfo>[^/?#]*)@(?P<rest>.*)$",
     re.DOTALL,
 )
 
