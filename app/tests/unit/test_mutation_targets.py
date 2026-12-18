@@ -169,19 +169,132 @@ def test_ignored_test_that_another_test_imports_is_still_shared_code(repo):
     (repo / "pyproject.toml").write_text(
         f'[tool.mutmut]\npytest_add_cli_args_test_selection = ["--ignore={ignored}"]\n'
     )
-    assert _plan(repo, ignored).mode == "full"
+    assert _plan(repo, ignored).modules == ("app.a",)  # selected, not skipped as unrun
+
+
+def test_ignored_test_that_only_conftest_imports_is_still_shared_code(repo):
+    ignored = "app/tests/unit/test_helper.py"
+    (repo / "app/tests/unit/test_consumer.py").unlink()
+    (repo / "app/tests/unit/test_consumer2.py").unlink()
+    (repo / "pyproject.toml").write_text(
+        f'[tool.mutmut]\npytest_add_cli_args_test_selection = ["--ignore={ignored}"]\n'
+    )
+    assert _plan(repo, ignored).mode == "none"  # nothing imports it: skipped as unrun
+    (repo / "app/tests/unit/conftest.py").write_text("from app.tests.unit import test_helper\n")
+    result = _plan(repo, ignored)
+    assert result.mode == "full"
+    assert "conftest.py imports a changed test" in result.reason
 
 
 def test_both_requirements_files_force_a_full_run():
     assert {"requirements.txt", "requirements-dev.txt"} <= mt.FULL_RUN_FILES
 
 
-def test_test_module_imported_by_another_test_forces_a_full_run(repo):
-    assert _plan(repo, "app/tests/unit/test_helper.py").mode == "full"
-    (repo / "app/tests/unit/test_consumer.py").unlink()
-    assert _plan(repo, "app/tests/unit/test_helper.py").mode == "full"  # the other consumer
-    (repo / "app/tests/unit/test_consumer2.py").unlink()
-    assert _plan(repo, "app/tests/unit/test_helper.py").mode == "focused"
+def test_test_module_imported_by_other_tests_selects_their_modules_too(repo):
+    helper = "app/tests/unit/test_helper.py"
+    (repo / "app/tests/unit/test_consumer.py").write_text(
+        "from app.tests.unit.test_helper import fake\nfrom app.pkg import sub\n"
+    )
+    assert _plan(repo, helper).modules == ("app.a", "app.pkg.sub")
+    (repo / "app/tests/unit/test_consumer2.py").write_text(
+        "from app.tests.unit import test_helper\nimport app.b.c\n"
+    )
+    assert _plan(repo, helper).modules == ("app.a", "app.b.c", "app.pkg.sub")
+
+
+def test_importers_are_followed_transitively(repo):
+    tests = repo / "app/tests/unit"
+    (tests / "test_consumer.py").write_text("from app.tests.unit.test_helper import fake\n")
+    (tests / "test_consumer2.py").write_text("from app.tests.unit import test_helper\n")
+    (tests / "test_outer.py").write_text(
+        "from app.tests.unit.test_consumer import fake\n"
+        "from app.tests.unit import test_cycle\nimport app.b.c\n"
+    )
+    (tests / "test_cycle.py").write_text(  # imports test_outer, which imports it back
+        "from app.tests.unit import test_helper\nfrom app.tests.unit import test_outer\n"
+    )
+    assert _plan(repo, "app/tests/unit/test_helper.py").modules == ("app.a", "app.b.c")
+
+
+def test_helper_importers_still_obey_the_module_limit(tmp_path):
+    tests = tmp_path / "app/tests/unit"
+    tests.mkdir(parents=True)
+    (tests / "test_helper.py").write_text("def fake():\n    pass\n")
+    for i in range(mt.MAX_MODULES + 1):
+        (tmp_path / f"app/m{i}.py").write_text("x = 1\n")
+        (tests / f"test_use{i}.py").write_text(
+            f"from app.tests.unit.test_helper import fake\nimport app.m{i}\n"
+        )
+    result = _plan(tmp_path, "app/tests/unit/test_helper.py")
+    assert result.mode == "full"
+    assert "limit" in result.reason
+
+
+def test_helper_with_no_app_references_still_selects_its_importers_modules(repo):
+    (repo / "app/tests/unit/test_helper.py").write_text("def fake():\n    pass\n")
+    assert _plan(repo, "app/tests/unit/test_helper.py").modules == ()
+    (repo / "app/tests/unit/test_consumer.py").write_text(
+        "from app.tests.unit.test_helper import fake\nimport app.b.c\n"
+    )
+    assert _plan(repo, "app/tests/unit/test_helper.py").modules == ("app.b.c",)
+
+
+def test_importer_reaching_production_code_only_indirectly_forces_a_full_run(repo):
+    (repo / "app/tests/unit/test_helper.py").write_text("def fake():\n    pass\n")
+    (repo / "app/tests/unit/test_consumer.py").write_text(
+        "import app\nfrom app.tests.unit.test_helper import fake\n"
+    )
+    result = _plan(repo, "app/tests/unit/test_helper.py")
+    assert result.mode == "full"
+    assert "only indirectly" in result.reason
+
+
+def test_importer_result_does_not_depend_on_file_order(repo):
+    tests = repo / "app/tests/unit"
+    (tests / "test_consumer.py").unlink()
+    (tests / "test_consumer2.py").unlink()
+    (tests / "test_c.py").write_text(  # sorts first, imports the helper and another importer
+        "from app.tests.unit import test_helper\nfrom app.tests.unit import test_d\n"
+    )
+    (tests / "test_d.py").write_text("from app.tests.unit import test_helper\nimport app.b.c\n")
+    assert _plan(repo, "app/tests/unit/test_helper.py").modules == ("app.a", "app.b.c")
+
+
+def test_conftest_importing_a_followed_helper_forces_a_full_run(repo):
+    helper = "app/tests/unit/test_helper.py"
+    (repo / "app/tests/unit/conftest.py").write_text(
+        "import pytest\n\nfrom app.tests.unit.test_helper import fake\n\n\n"
+        "@pytest.fixture\ndef engine():\n    return fake\n"
+    )
+    result = _plan(repo, helper)
+    assert result.mode == "full"
+    assert "conftest.py imports a changed test" in result.reason
+    (repo / "app/tests/unit/conftest.py").write_text("def (:\n")
+    assert _plan(repo, helper).mode == "full"  # unreadable conftest: cannot tell
+
+
+def test_importer_using_a_relative_import_forces_a_full_run(repo):
+    (repo / "app/tests/unit/test_relative.py").write_text("from .test_helper import fake\n")
+    result = _plan(repo, "app/tests/unit/test_helper.py")
+    assert result.mode == "full"
+    assert "could not be analysed" in result.reason
+
+
+def test_changed_test_using_a_relative_import_forces_a_full_run(repo):
+    tests = repo / "app/tests/unit"
+    (tests / "test_helper.py").write_text("from .helper2 import fake\n")  # helper2 reaches app.a
+    result = _plan(repo, "app/tests/unit/test_helper.py")
+    assert result.mode == "full"  # not "none", which would skip the modules behind helper2
+    assert "uses a relative import" in result.reason
+    (tests / "test_consumer.py").write_text("from app.tests.unit.test_helper import fake\n")
+    assert _plan(repo, "app/tests/unit/test_helper.py").mode == "full"  # also when imported
+
+
+def test_conftest_using_a_relative_import_forces_a_full_run(repo):
+    (repo / "app/tests/unit/conftest.py").write_text("from . import test_helper\n")
+    result = _plan(repo, "app/tests/unit/test_helper.py")
+    assert result.mode == "full"
+    assert "conftest.py imports a changed test" in result.reason
 
 
 def test_unparseable_other_test_is_assumed_to_import_it(repo):
@@ -292,6 +405,22 @@ def test_references_removed_from_a_test_still_select_their_module(repo):
     )
     assert mt.plan([rel], repo, "HEAD").modules == ("app.a", "app.b.c")
     assert mt.plan([rel], repo).modules == ("app.a",)  # no base: only the final references
+
+
+def test_relative_import_removed_since_base_forces_a_full_run(repo):
+    rel = _commit_test_change(
+        repo,
+        "test_drop_rel.py",
+        "from .helper2 import fake\n",  # reached production code through helper2
+        "def fake():\n    pass\n",
+    )
+    (repo / "app/tests/unit/test_consumer.py").write_text(
+        "from app.tests.unit.test_drop_rel import fake\nfrom app.a import x\n"
+    )
+    result = mt.plan([rel], repo, "HEAD")
+    assert result.mode == "full"
+    assert "relative import at the base commit" in result.reason
+    assert mt.plan([rel], repo).mode == "focused"  # no base: nothing to compare with
 
 
 def test_test_emptied_of_references_does_not_skip_its_modules(repo):
