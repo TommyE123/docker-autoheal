@@ -963,6 +963,14 @@ class TestPausedAndCreatedEvaluation:
         assert reason == f"Container is {status}"
         engine._health_evaluator.perform_custom_health_check.assert_not_called()
 
+    async def test_skip_is_logged_with_container_name_and_status(self, engine, caplog, status):
+        container, info = make_container(name="web", status=status)
+
+        with caplog.at_level(logging.DEBUG, logger="app.monitor.health"):
+            await engine._evaluate_container_health(container, info)
+
+        assert f"Container web is {status}, skipping health evaluation" in caplog.messages
+
     @pytest.mark.parametrize("mode", ["on-failure", "health", "both"])
     async def test_down_uptime_kuma_monitor_does_not_restart(
         self, engine, update_config, status, mode
