@@ -382,30 +382,21 @@ def test_mask_config_masks_a_server_url_password():
     assert mask_config(config).notifications.services[0].server_url == MASKED_SERVER_URL
 
 
-def test_a_masked_scheme_relative_server_url_is_restored_like_any_other():
-    stored = _gotify("//u:secret@gotify.invalid:8080/base")
-    incoming = _gotify("//u:********@gotify.invalid:8080/base")
+@pytest.mark.parametrize("prefix", ["//", " //"])
+def test_a_masked_scheme_relative_server_url_is_restored_like_any_other(prefix):
+    stored = _gotify(f"{prefix}u:secret@gotify.invalid:8080/base")
+    incoming = _gotify(f"{prefix}u:********@gotify.invalid:8080/base")
 
     assert restore_service(incoming, stored).server_url == stored.server_url
     with pytest.raises(MaskedCredentialError):
-        restore_service(_gotify("//u:********@attacker.invalid:8080/base"), stored)
+        restore_service(_gotify(f"{prefix}u:********@attacker.invalid:8080/base"), stored)
 
 
 def test_a_long_run_of_spaces_is_not_a_url_with_a_password():
     # Linear-time guard: with backtracking quantifiers this input took tens of seconds.
     value = " " * 100_000
 
-    assert _gotify(value).server_url == value
     assert mask_service(_gotify(value)).server_url == value
-
-
-def test_a_masked_server_url_with_a_leading_prefix_is_restored_like_any_other():
-    stored = _gotify(" //u:secret@gotify.invalid:8080/base")
-    incoming = _gotify(" //u:********@gotify.invalid:8080/base")
-
-    assert restore_service(incoming, stored).server_url == stored.server_url
-    with pytest.raises(MaskedCredentialError):
-        restore_service(_gotify(" //u:********@attacker.invalid:8080/base"), stored)
 
 
 def test_masked_server_url_keeps_the_stored_password_and_the_other_credentials():

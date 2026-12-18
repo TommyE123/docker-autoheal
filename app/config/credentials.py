@@ -47,12 +47,10 @@ def _mask(value: str | None) -> str | None:
 
 
 # ``scheme://userinfo@rest``: the userinfo ends at the last ``@`` before the first ``/``, ``?``
-# or ``#``. Working on the text keeps the rest of the URL exactly as stored. The URL parser
-# used for sending ignores tabs and line breaks, so they may appear around the slashes too.
-# The scheme is optional so that a scheme-relative ``//user:password@host`` is masked as well,
-# and leading spaces or control characters, which the parser also skips, are kept as they are.
-# The prefix and scheme quantifiers are possessive so that a long run of spaces cannot make the
-# match take quadratic time.
+# or ``#``. Working on the text keeps the rest of the URL exactly as stored. The scheme and
+# leading spaces or control characters are optional, and tabs or line breaks may sit around the
+# slashes, because the URL parser used for sending accepts all of those. The possessive
+# quantifiers keep a long run of spaces from taking quadratic time.
 _USERINFO_URL = re.compile(
     r"^(?P<scheme>[\x00-\x20]*+(?:[^:/?#]++:)?[\t\r\n]*/[\t\r\n]*/)"
     r"(?P<userinfo>[^/?#]*)@(?P<rest>.*)$",
@@ -65,8 +63,7 @@ def _userinfo_password(value: str | None) -> str | None:
     match = _USERINFO_URL.match(value or "")
     if match is None:
         return None
-    password = match["userinfo"].partition(":")[2]
-    return password or None
+    return match["userinfo"].partition(":")[2] or None
 
 
 def _mask_server_url(value: str | None) -> str | None:
@@ -76,9 +73,11 @@ def _mask_server_url(value: str | None) -> str | None:
     ``username`` field) are returned unchanged.
     """
     match = _USERINFO_URL.match(value or "")
-    if match is None or _userinfo_password(value) is None:
+    if match is None:
         return value
-    user = match["userinfo"].partition(":")[0]
+    user, _, password = match["userinfo"].partition(":")
+    if not password:
+        return value
     return f"{match['scheme']}{user}:{PLACEHOLDER}@{match['rest']}"
 
 
@@ -203,8 +202,9 @@ def restore_service(
     updates: dict[str, object] = {"url": url}
     server_url = incoming.server_url
     if _userinfo_password(server_url) == PLACEHOLDER:
-        # A masked password in the URL stands for the stored one, but only for the same URL
-        # otherwise (scheme, user, host, port, path, query and fragment), type and Host header.
+        # A masked password in the URL stands for the stored one, but only when the type, the
+        # Host header and the rest of the URL (scheme, user, host, port, path, query and
+        # fragment) are unchanged.
         if not (
             stored is not None
             and incoming.type == stored.type
