@@ -369,10 +369,14 @@ the UI suite does not run on it, and real `arm64` hardware is not tested.
 Any failing step fails the job. `run.sh` exits with 3 when the environment cannot be used
 (including a failed isolation check) and 1 when a test fails; the log annotation says which.
 On failure the Playwright HTML report, traces and screenshots are uploaded as the
-`ui-e2e-report` artifact, and the diagnostics step prints the container's logs. The real
-auto-heal restart of a failing container is covered by the suite itself (`@events`: "Autoheal
-restarts a container that exits and logs the restart"). Whether the jobs block a merge
-depends on the repository's branch-protection required checks.
+`ui-e2e-report` artifact, and the diagnostics step prints the container's logs. The artifact is
+also uploaded, with a warning annotation, when the job passes but a test only passed on retry:
+Playwright keeps the failed attempt's trace, screenshot and error context, and a clean run
+uploads nothing. The artifact is kept for 7 days.
+
+The real auto-heal restart of a failing container is covered by the suite itself (`@events`:
+"Autoheal restarts a container that exits and logs the restart"). Whether the jobs block a
+merge depends on the repository's branch-protection required checks.
 
 Nothing in CI uses the development stack or `docker-compose.dev.yml`; that is the local
 workflow above.
@@ -422,7 +426,9 @@ npm run test:demo-e2e
 ```
 
 CI runs it in the `frontend-tests` job of `tests.yml`, and `demo-pages.yml` runs it on
-the files it is about to deploy.
+the files it is about to deploy. `tests.yml` uploads the `demo-e2e-report` artifact (kept for
+7 days) when the demo test fails, or passes only on retry, with a warning annotation in the
+second case. `demo-pages.yml` uploads no report.
 
 ## CI
 

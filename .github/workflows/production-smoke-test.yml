@@ -208,8 +208,23 @@ jobs:
           fi
           exit "$status"
 
+      # A test that fails and then passes on retry leaves the job green, but Playwright keeps
+      # the failed attempt's trace, screenshot and error context in test-results-ui/. Any file
+      # there other than .last-run.json (which says "passed" for a flaky run) means an attempt
+      # failed, so the report is uploaded for that case too.
+      - name: Check for diagnostics kept from failed attempts
+        id: attempts
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+        run: |
+          if [ -n "$(find test-results-ui -type f ! -name .last-run.json -print -quit 2>/dev/null)" ]; then
+            echo "kept=true" >> "${GITHUB_OUTPUT}"
+            echo "::warning::A UI E2E test attempt failed; see the ui-e2e-report artifact"
+          fi
+
+      # overwrite: a re-run of the whole workflow run uploads the same name again.
       - name: Upload Playwright report
-        if: failure()
+        if: ${{ failure() || steps.attempts.outputs.kept == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-e2e-report
@@ -217,6 +232,7 @@ jobs:
             frontend/playwright-report-ui/
             frontend/test-results-ui/
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 7
 
       - name: Diagnostics on failure
