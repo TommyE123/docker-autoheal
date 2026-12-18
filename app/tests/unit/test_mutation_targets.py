@@ -172,6 +172,20 @@ def test_ignored_test_that_another_test_imports_is_still_shared_code(repo):
     assert _plan(repo, ignored).modules == ("app.a",)  # selected, not skipped as unrun
 
 
+def test_ignored_test_that_only_conftest_imports_is_still_shared_code(repo):
+    ignored = "app/tests/unit/test_helper.py"
+    (repo / "app/tests/unit/test_consumer.py").unlink()
+    (repo / "app/tests/unit/test_consumer2.py").unlink()
+    (repo / "pyproject.toml").write_text(
+        f'[tool.mutmut]\npytest_add_cli_args_test_selection = ["--ignore={ignored}"]\n'
+    )
+    assert _plan(repo, ignored).mode == "none"  # nothing imports it: skipped as unrun
+    (repo / "app/tests/unit/conftest.py").write_text("from app.tests.unit import test_helper\n")
+    result = _plan(repo, ignored)
+    assert result.mode == "full"
+    assert "conftest.py imports a changed test" in result.reason
+
+
 def test_both_requirements_files_force_a_full_run():
     assert {"requirements.txt", "requirements-dev.txt"} <= mt.FULL_RUN_FILES
 

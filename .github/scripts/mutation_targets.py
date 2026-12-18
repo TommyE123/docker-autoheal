@@ -178,8 +178,8 @@ def _importers(path: str, root: Path) -> list[str] | None:
 
 
 def _imported_by_other_tests(path: str, root: Path) -> bool:
-    """True when another unit test imports this test module, or one cannot be read."""
-    return _importers(path, root) != []
+    """True when another unit test or ``conftest.py`` imports this test module, or one cannot be read."""
+    return _importers(path, root) != [] or _conftest_imports({_module_of(path)}, root)
 
 
 def _base_tree(path: str, root: Path, base: str | None) -> ast.AST | None:
