@@ -193,10 +193,11 @@ def test_importers_are_followed_transitively(repo):
     (tests / "test_consumer.py").write_text("from app.tests.unit.test_helper import fake\n")
     (tests / "test_consumer2.py").write_text("from app.tests.unit import test_helper\n")
     (tests / "test_outer.py").write_text(
-        "from app.tests.unit.test_consumer import fake\nimport app.b.c\n"
+        "from app.tests.unit.test_consumer import fake\n"
+        "from app.tests.unit import test_cycle\nimport app.b.c\n"
     )
-    (tests / "test_cycle.py").write_text(
-        "from app.tests.unit import test_helper\nfrom app.tests.unit import test_consumer\n"
+    (tests / "test_cycle.py").write_text(  # imports test_outer, which imports it back
+        "from app.tests.unit import test_helper\nfrom app.tests.unit import test_outer\n"
     )
     assert _plan(repo, "app/tests/unit/test_helper.py").modules == ("app.a", "app.b.c")
 
@@ -243,6 +244,33 @@ def test_importer_result_does_not_depend_on_file_order(repo):
     )
     (tests / "test_d.py").write_text("from app.tests.unit import test_helper\nimport app.b.c\n")
     assert _plan(repo, "app/tests/unit/test_helper.py").modules == ("app.a", "app.b.c")
+
+
+def test_conftest_importing_a_followed_helper_forces_a_full_run(repo):
+    helper = "app/tests/unit/test_helper.py"
+    (repo / "app/tests/unit/conftest.py").write_text(
+        "import pytest\n\nfrom app.tests.unit.test_helper import fake\n\n\n"
+        "@pytest.fixture\ndef engine():\n    return fake\n"
+    )
+    result = _plan(repo, helper)
+    assert result.mode == "full"
+    assert "conftest.py imports a changed test" in result.reason
+    (repo / "app/tests/unit/conftest.py").write_text("def (:\n")
+    assert _plan(repo, helper).mode == "full"  # unreadable conftest: cannot tell
+
+
+def test_importer_using_a_relative_import_forces_a_full_run(repo):
+    (repo / "app/tests/unit/test_relative.py").write_text("from .test_helper import fake\n")
+    result = _plan(repo, "app/tests/unit/test_helper.py")
+    assert result.mode == "full"
+    assert "could not be analysed" in result.reason
+
+
+def test_conftest_using_a_relative_import_forces_a_full_run(repo):
+    (repo / "app/tests/unit/conftest.py").write_text("from . import test_helper\n")
+    result = _plan(repo, "app/tests/unit/test_helper.py")
+    assert result.mode == "full"
+    assert "conftest.py imports a changed test" in result.reason
 
 
 def test_unparseable_other_test_is_assumed_to_import_it(repo):

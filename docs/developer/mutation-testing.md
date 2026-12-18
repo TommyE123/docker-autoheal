@@ -103,7 +103,9 @@ ten pull request runs, median 15.2). So on a pull request,
 
 A focused run follows imports and `app.x.y` string literals in changed tests. A changed test
 module that other tests import also selects the modules those tests reach, following importers
-transitively; if that makes more than eight modules the run is full. A test that
+transitively; if that makes more than eight modules the run is full, and so it is when
+`conftest.py` imports the changed test or any unit test uses a relative import (the script does
+not resolve those). A test that
 imports from `conftest.py` or asks for one of its fixtures also selects the modules conftest
 imports (the engine, Docker client and notification code), which usually makes such a run
 large or full. References a test dropped since the base commit, including fixture requests,

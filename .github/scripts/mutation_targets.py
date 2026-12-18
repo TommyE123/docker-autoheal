@@ -150,10 +150,15 @@ def _app_names(tree: ast.AST) -> set[str]:
     return names
 
 
+def _has_relative_import(tree: ast.AST) -> bool:
+    return any(isinstance(n, ast.ImportFrom) and n.level > 0 for n in ast.walk(tree))
+
+
 def _importers(path: str, root: Path) -> list[str] | None:
     """Other unit tests that import this test module (it is shared helper code).
 
-    None when a test cannot be read: it might import this one, so the caller must assume so.
+    None when a test cannot be read or uses a relative import: it might import this one, so the
+    caller must assume so.
     """
     dotted = _module_of(path)
     found: list[str] = []
@@ -161,9 +166,12 @@ def _importers(path: str, root: Path) -> list[str] | None:
         if other == root / path:
             continue
         try:
-            names = _app_names(ast.parse(other.read_text(encoding="utf-8")))
+            tree = ast.parse(other.read_text(encoding="utf-8"))
         except OSError, SyntaxError, UnicodeDecodeError:
             return None
+        if _has_relative_import(tree):
+            return None  # ``_app_names`` does not resolve it, so it might import this module
+        names = _app_names(tree)
         if dotted in names:
             found.append(other.relative_to(root).as_posix())
     return found
@@ -214,19 +222,35 @@ def _unit_test_modules(path: str, root: Path, base: str | None = None) -> set[st
     return modules | importer_modules
 
 
+def _conftest_imports(helpers: set[str], root: Path) -> bool:
+    """True when ``conftest.py`` imports one of the test modules, or cannot be read."""
+    if not (root / CONFTEST).is_file():
+        return False  # no conftest, no fixtures
+    try:
+        tree = ast.parse((root / CONFTEST).read_text(encoding="utf-8"))
+    except OSError, SyntaxError, UnicodeDecodeError:
+        return True
+    if _has_relative_import(tree):
+        return True  # ``_app_names`` does not resolve it, so it might import a helper
+    names = _app_names(tree)
+    return any(n == h or n.startswith(f"{h}.") for n in names for h in helpers)
+
+
 def _importer_modules(path: str, root: Path) -> set[str] | str:
     """Modules reached by the tests that import ``path``, transitively, or why to run in full."""
     pending, seen = [path], {path}
     while pending:
         importers = _importers(pending.pop(), root)
         if importers is None:
-            return "a unit test that might import a changed test could not be parsed"
+            return "a unit test that might import a changed test could not be analysed"
         for other in importers:
             if other not in seen:
                 seen.add(other)
                 pending.append(other)
     # Only now are all the helpers known, so the result does not depend on file order.
     helpers = {_module_of(p) for p in seen}
+    if _conftest_imports(helpers, root):
+        return "conftest.py imports a changed test, so every fixture may be affected"
     modules: set[str] = set()
     for other in sorted(seen - {path}):
         found, named = _reached(
