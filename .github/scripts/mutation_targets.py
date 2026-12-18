@@ -199,11 +199,8 @@ def _base_tree(path: str, root: Path, base: str | None) -> ast.AST | None:
         return None
 
 
-def _unit_test_modules(path: str, root: Path, base: str | None = None) -> set[str] | str:
-    """Production modules a changed test file touches, or why a full run is needed (a str).
-
-    Includes the modules of the tests that import it, transitively.
-    """
+def _changed_test_tree(path: str, root: Path) -> ast.AST | str:
+    """The changed unit test parsed, or why a full run is needed (a str)."""
     if not (path.startswith("app/tests/unit/") and Path(path).name.startswith("test_")):
         return "shared test code changed"
     if not (root / path).is_file():
@@ -212,6 +209,19 @@ def _unit_test_modules(path: str, root: Path, base: str | None = None) -> set[st
         tree = ast.parse((root / path).read_text(encoding="utf-8"))
     except OSError, SyntaxError, UnicodeDecodeError:
         return "a changed unit test could not be parsed"
+    if _has_relative_import(tree):
+        return "a changed unit test uses a relative import, which is not resolved"
+    return tree
+
+
+def _unit_test_modules(path: str, root: Path, base: str | None = None) -> set[str] | str:
+    """Production modules a changed test file touches, or why a full run is needed (a str).
+
+    Includes the modules of the tests that import it, transitively.
+    """
+    tree = _changed_test_tree(path, root)
+    if isinstance(tree, str):
+        return tree
     modules, named = _reached(tree, _base_tree(path, root, base), root)
     if named and not modules:
         return "a changed unit test reaches production code only indirectly (for example conftest)"

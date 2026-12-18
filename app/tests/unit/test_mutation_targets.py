@@ -280,6 +280,16 @@ def test_importer_using_a_relative_import_forces_a_full_run(repo):
     assert "could not be analysed" in result.reason
 
 
+def test_changed_test_using_a_relative_import_forces_a_full_run(repo):
+    tests = repo / "app/tests/unit"
+    (tests / "test_helper.py").write_text("from .helper2 import fake\n")  # helper2 reaches app.a
+    result = _plan(repo, "app/tests/unit/test_helper.py")
+    assert result.mode == "full"  # not "none", which would skip the modules behind helper2
+    assert "uses a relative import" in result.reason
+    (tests / "test_consumer.py").write_text("from app.tests.unit.test_helper import fake\n")
+    assert _plan(repo, "app/tests/unit/test_helper.py").mode == "full"  # also when imported
+
+
 def test_conftest_using_a_relative_import_forces_a_full_run(repo):
     (repo / "app/tests/unit/conftest.py").write_text("from . import test_helper\n")
     result = _plan(repo, "app/tests/unit/test_helper.py")
