@@ -202,7 +202,9 @@ jobs:
           UI_E2E_BASE_URL: http://localhost:3132
         run: |
           status=0
-          bash frontend/e2e-ui/run.sh full headless || status=$?
+          # SCRATCH (#492): repeat the containers specs to verify the list fix. Never merge.
+          UI_E2E_TAG=@containers npm --prefix frontend run test:ui-e2e -- \
+            --project=parallel --repeat-each=100 || status=$?
           if [ "$status" -eq 1 ]; then
             echo "::error::UI E2E tests failed; see the Playwright report artifact"
           fi
