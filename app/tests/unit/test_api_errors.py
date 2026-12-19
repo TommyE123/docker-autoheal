@@ -11,6 +11,7 @@ import logging
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
+import docker.errors
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -23,6 +24,7 @@ from app.api.errors import (
 )
 from app.config.config_manager import AutoHealEvent, config_manager
 from app.config.credentials import MaskedCredentialError
+from app.docker_client.docker_client_wrapper import DockerClientWrapper
 from app.tests.unit.conftest import make_container
 from app.tests.unit.test_api_routing import _request
 
@@ -53,6 +55,25 @@ class TestUnexpectedErrors:
         monkeypatch.setattr("app.api.state.docker_client", docker_client)
 
         status, text = await _call("GET", path)
+
+        assert status == 500
+        assert json.loads(text) == {"detail": INTERNAL_ERROR_DETAIL}
+        assert SECRET not in text
+
+    @pytest.mark.asyncio
+    async def test_failed_docker_listing_is_a_500_not_an_empty_list(self, monkeypatch):
+        """The real wrapper swallows a failed listing into [] unless the route asks it to raise."""
+        sdk_client = MagicMock()
+        sdk_client.ping.return_value = True
+        sdk_client.containers.list.side_effect = docker.errors.APIError(SECRET)
+        with patch(
+            "app.docker_client.docker_client_wrapper.docker.DockerClient",
+            return_value=sdk_client,
+        ):
+            wrapper = DockerClientWrapper(base_url="unix://var/run/docker.sock")
+        monkeypatch.setattr("app.api.state.docker_client", wrapper)
+
+        status, text = await _call("GET", "/api/containers")
 
         assert status == 500
         assert json.loads(text) == {"detail": INTERNAL_ERROR_DETAIL}
