@@ -8,8 +8,9 @@ rather than through an HTTP client - ``config_manager`` is isolated per test
 Uptime-Kuma client so no outbound HTTP request is ever attempted.
 """
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import docker.errors
 import pytest
 from fastapi import HTTPException
 
@@ -26,7 +27,8 @@ from app.api.routes.uptime_kuma import (
     test_uptime_kuma_connection as api_test_uptime_kuma_connection,
 )
 from app.config.config_manager import UptimeKumaMapping, config_manager
-from app.tests.unit.conftest import FakeUptimeKumaClient, make_container
+from app.docker_client.docker_client_wrapper import DockerClientWrapper
+from app.tests.unit.conftest import FakeDockerClient, FakeUptimeKumaClient, make_container
 
 
 @pytest.fixture
@@ -35,6 +37,23 @@ def wired_api(monkeypatch, docker_client, engine):
     monkeypatch.setattr("app.api.state.docker_client", docker_client)
     monkeypatch.setattr("app.api.state.monitoring_engine", engine)
     return docker_client, engine
+
+
+class WrapperLikeDockerClient(FakeDockerClient):
+    """Fails a listing like the real wrapper: ``[]`` unless ``raise_errors=True`` (#490)."""
+
+    def list_containers(self, all_containers=False, *, raise_errors=False):
+        if self.list_containers_error is not None and not raise_errors:
+            return []
+        return super().list_containers(all_containers, raise_errors=raise_errors)
+
+
+@pytest.fixture
+def wrapper_like_api(monkeypatch, engine):
+    docker_client = WrapperLikeDockerClient()
+    monkeypatch.setattr("app.api.state.docker_client", docker_client)
+    monkeypatch.setattr("app.api.state.monitoring_engine", engine)
+    return docker_client
 
 
 @pytest.mark.asyncio
@@ -412,24 +431,6 @@ class TestUptimeKumaIntegration:
         assert persisted[0].container_id == "vpn-apps_trawl"
         assert persisted[0].monitor_friendly_name == "Trawl"
         assert persisted[0].auto_mapped is True
-
-    async def test_enable_skips_containers_without_stable_ids(self, wired_api, monkeypatch):
-        docker_client, _engine = wired_api
-        container, _info = make_container(name="web", container_id="a" * 64)
-        docker_client.add_container(container, _info)
-        monkeypatch.setattr(docker_client, "get_container_info", lambda _container: {})
-        fake_client = FakeUptimeKumaClient(monitors=[{"friendly_name": "web"}])
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
-
-        result = await enable_uptime_kuma_integration(
-            get_docker_client(), {"server_url": "http://kuma.example", "api_token": "token"}
-        )
-
-        assert result["success"] is True
-        assert result["auto_mappings"] == []
 
     async def test_enable_preserves_manual_mappings_and_refreshes_auto_mappings(
         self, wired_api, monkeypatch
@@ -874,3 +875,166 @@ class TestUptimeKumaIntegration:
 
         with pytest.raises(RuntimeError, match="disk error"):
             await disable_uptime_kuma_integration()
+
+
+ENABLE_BODY = {"server_url": "http://kuma.example", "api_token": "token"}
+
+
+def _seed_mappings():
+    config = config_manager.get_config()
+    config.uptime_kuma_mappings = [
+        UptimeKumaMapping(container_id="web", monitor_friendly_name="web", auto_mapped=True),
+        UptimeKumaMapping(container_id="db", monitor_friendly_name="Manual DB", auto_mapped=False),
+    ]
+    config_manager.update_config(config)
+    return list(config.uptime_kuma_mappings)
+
+
+@pytest.fixture
+def kuma_monitors(monkeypatch):
+    monkeypatch.setattr(
+        "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
+        lambda *a, **k: FakeUptimeKumaClient(
+            monitors=[{"friendly_name": "web"}, {"friendly_name": "db"}]
+        ),
+    )
+
+
+@pytest.mark.asyncio
+class TestUptimeKumaEnableDockerFailures:
+    """Enabling never drops an automatic mapping because of a Docker problem (#490)."""
+
+    async def test_failed_listing_is_a_503_and_changes_nothing(
+        self, wrapper_like_api, kuma_monitors
+    ):
+        container, info = make_container(name="web", container_id="a" * 64)
+        wrapper_like_api.add_container(container, info)
+        wrapper_like_api.list_containers_error = ConnectionError("daemon gone")
+        before = _seed_mappings()
+        before_config = config_manager.get_config().model_dump()
+
+        with pytest.raises(HTTPException) as caught:
+            await enable_uptime_kuma_integration(get_docker_client(), dict(ENABLE_BODY))
+
+        assert caught.value.status_code == 503
+        assert config_manager.get_config().uptime_kuma_mappings == before
+        assert config_manager.get_config().model_dump() == before_config
+        assert config_manager.get_config().uptime_kuma.enabled is False
+
+    async def test_failed_inspection_is_a_503_and_keeps_the_mapping(
+        self, wrapper_like_api, kuma_monitors, monkeypatch
+    ):
+        container, info = make_container(name="web", container_id="a" * 64)
+        wrapper_like_api.add_container(container, info)
+        monkeypatch.setattr(wrapper_like_api, "get_container_info", lambda _container: {})
+        before = _seed_mappings()
+
+        with pytest.raises(HTTPException) as caught:
+            await enable_uptime_kuma_integration(get_docker_client(), dict(ENABLE_BODY))
+
+        assert caught.value.status_code == 503
+        assert "web" in caught.value.detail
+        assert config_manager.get_config().uptime_kuma_mappings == before
+        assert config_manager.get_config().uptime_kuma.enabled is False
+
+    async def test_stopped_container_keeps_its_automatic_mapping(
+        self, wrapper_like_api, kuma_monitors
+    ):
+        container, info = make_container(name="web", container_id="a" * 64, status="exited")
+        wrapper_like_api.add_container(container, info)
+        _seed_mappings()
+
+        result = await enable_uptime_kuma_integration(get_docker_client(), dict(ENABLE_BODY))
+
+        assert [m["container_id"] for m in result["auto_mappings"]] == ["web"]
+        persisted = {
+            m.container_id: m.auto_mapped for m in config_manager.get_config().uptime_kuma_mappings
+        }
+        assert persisted == {"web": True, "db": False}
+
+    async def test_empty_docker_host_enables_and_keeps_manual_mappings(
+        self, wrapper_like_api, kuma_monitors
+    ):
+        _seed_mappings()
+
+        result = await enable_uptime_kuma_integration(get_docker_client(), dict(ENABLE_BODY))
+
+        assert result["success"] is True
+        assert result["auto_mappings"] == []
+        assert config_manager.get_config().uptime_kuma.enabled is True
+        persisted = config_manager.get_config().uptime_kuma_mappings
+        assert [(m.container_id, m.auto_mapped) for m in persisted] == [("db", False)]
+
+    async def test_manual_mapping_still_wins_over_a_stopped_container_match(
+        self, wrapper_like_api, kuma_monitors
+    ):
+        container, info = make_container(name="db", container_id="b" * 64, status="exited")
+        wrapper_like_api.add_container(container, info)
+        _seed_mappings()
+
+        result = await enable_uptime_kuma_integration(get_docker_client(), dict(ENABLE_BODY))
+
+        assert result["auto_mappings"] == []
+        persisted = {m.container_id: m for m in config_manager.get_config().uptime_kuma_mappings}
+        assert persisted["db"].monitor_friendly_name == "Manual DB"
+        assert persisted["db"].auto_mapped is False
+
+    async def test_stopped_replica_of_a_service_makes_its_monitor_ambiguous(
+        self, wrapper_like_api, monkeypatch
+    ):
+        """Including stopped containers means a stopped replica sharing a Compose service
+        with a running one leaves that monitor unmapped, as the matcher does for any two
+        containers claiming one monitor (documented in configuration.md)."""
+        labels = {
+            "autoheal": "true",
+            "com.docker.compose.project": "vpn-apps",
+            "com.docker.compose.service": "trawl",
+        }
+        for name, cid, status in (
+            ("vpn-apps-trawl-1", "a", "running"),
+            ("vpn-apps-trawl-2", "b", "exited"),
+        ):
+            container, info = make_container(
+                name=name, container_id=cid * 64, status=status, labels=labels
+            )
+            wrapper_like_api.add_container(container, info)
+        monkeypatch.setattr(
+            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
+            lambda *a, **k: FakeUptimeKumaClient(monitors=[{"friendly_name": "Trawl"}]),
+        )
+
+        result = await enable_uptime_kuma_integration(get_docker_client(), dict(ENABLE_BODY))
+
+        assert result["auto_mappings"] == []
+
+    async def test_listing_asks_for_stopped_containers_and_errors(self, monkeypatch, kuma_monitors):
+        docker_client = MagicMock()
+        docker_client.list_containers.return_value = []
+        monkeypatch.setattr("app.api.state.docker_client", docker_client)
+        monkeypatch.setattr("app.api.state.monitoring_engine", None)
+
+        await enable_uptime_kuma_integration(get_docker_client(), dict(ENABLE_BODY))
+
+        docker_client.list_containers.assert_called_once_with(
+            all_containers=True, raise_errors=True
+        )
+
+    async def test_real_wrapper_listing_failure_fails_the_request(self, monkeypatch, kuma_monitors):
+        """The real wrapper turns a failed listing into ``[]`` unless errors are requested."""
+        sdk_client = MagicMock()
+        sdk_client.containers.list.side_effect = docker.errors.APIError("daemon gone")
+        monkeypatch.delenv("DOCKER_HOST", raising=False)
+        with patch(
+            "app.docker_client.docker_client_wrapper.docker.DockerClient", return_value=sdk_client
+        ):
+            wrapper = DockerClientWrapper(base_url="unix://var/run/docker.sock")
+            sdk_client.ping.side_effect = docker.errors.APIError("daemon gone")
+            monkeypatch.setattr("app.api.state.docker_client", wrapper)
+            monkeypatch.setattr("app.api.state.monitoring_engine", None)
+            before = _seed_mappings()
+
+            with pytest.raises(HTTPException) as caught:
+                await enable_uptime_kuma_integration(get_docker_client(), dict(ENABLE_BODY))
+
+        assert caught.value.status_code == 503
+        assert config_manager.get_config().uptime_kuma_mappings == before
