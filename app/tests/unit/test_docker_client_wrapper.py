@@ -10,7 +10,7 @@ import logging
 import socket
 import threading
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 import docker
 import docker.errors
@@ -700,6 +700,43 @@ class TestContainerInfo:
         container.image.tags = []
 
         assert wrapper.get_container_info(container)["image"] == "sha256:" + "b" * 64
+
+    @staticmethod
+    def _image_lookup_raises(container, error):
+        # ``Container.image`` looks the image up through the daemon on every access.
+        type(container).image = PropertyMock(side_effect=error)
+
+    def test_removed_image_does_not_fail_the_inspection(self, wrapper):
+        container = make_sdk_container(
+            name="stack-web-1",
+            labels={
+                "com.docker.compose.project": "stack",
+                "com.docker.compose.service": "web",
+            },
+        )
+        container.attrs["Config"]["Image"] = "example:1.0"
+        self._image_lookup_raises(container, docker.errors.ImageNotFound("pruned"))
+
+        info = wrapper.get_container_info(container)
+
+        assert info["image"] == "example:1.0"
+        assert info["image_id"] == "sha256:" + "b" * 64
+        assert info["stable_id"] == "stack_web"
+        assert info["name"] == "stack-web-1"
+        assert info["compose_service"] == "web"
+
+    def test_removed_image_without_a_configured_name_is_reported_by_its_id(self, wrapper):
+        container = make_sdk_container()
+        del container.attrs["Config"]
+        self._image_lookup_raises(container, docker.errors.ImageNotFound("pruned"))
+
+        assert wrapper.get_container_info(container)["image"] == "sha256:" + "b" * 64
+
+    def test_other_image_lookup_failures_still_yield_an_empty_info_dict(self, wrapper):
+        container = make_sdk_container()
+        self._image_lookup_raises(container, docker.errors.APIError("daemon gone"))
+
+        assert wrapper.get_container_info(container) == {}
 
     def test_container_without_an_image_yields_an_empty_info_dict(self, wrapper):
         container = make_sdk_container()

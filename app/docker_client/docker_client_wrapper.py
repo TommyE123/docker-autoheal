@@ -401,11 +401,17 @@ class DockerClientWrapper:
                     stable_id = container.name
 
             # Get image info for tracking
-            image = container.image
-            if image is None:
-                raise ValueError("container has no image")
-            image_name = image.tags[0] if image.tags else image.id
             image_id = attrs.get("Image", "")
+            try:
+                image = container.image
+            except docker.errors.ImageNotFound:
+                # The container is inspected but its image was removed or pruned; the
+                # inspect data still names it.
+                image_name = attrs.get("Config", {}).get("Image") or image_id
+            else:
+                if image is None:
+                    raise ValueError("container has no image")
+                image_name = image.tags[0] if image.tags else image.id
 
             container_id = _require_container_id(container)
 
