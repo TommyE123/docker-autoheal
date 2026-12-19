@@ -171,6 +171,14 @@ integration, or manually via **Configuration → Uptime Kuma → Mappings**. A c
 one mapping: creating a mapping for a container that already has one (via the UI or
 `POST /api/uptime-kuma/mappings`) replaces it rather than adding a second.
 
+Enabling the integration matches stopped containers as well as running ones, so a stopped
+container keeps its automatic mapping. If Docker cannot be listed, or a container cannot be
+inspected, enabling fails with a 503 error and changes nothing, so no existing mapping is
+lost; try again once Docker responds. Because stopped containers count, a stopped replica of
+a Compose service that shares a monitor with a running one makes that monitor ambiguous, so
+neither is mapped: remove the stopped container or map it manually. A Docker host with no
+containers still enables normally, and manual mappings are always kept.
+
 Auto-mapping compares a monitor's name against the container name and, for Docker Compose
 containers, the Compose service name — so `vpn-apps-trawl-1` matches a monitor named
 `Trawl`. The comparison ignores case and treats hyphens, underscores and spaces as
