@@ -8,7 +8,7 @@ rather than through an HTTP client - ``config_manager`` is isolated per test
 Uptime-Kuma client so no outbound HTTP request is ever attempted.
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import docker.errors
 import pytest
@@ -1033,6 +1033,36 @@ class TestUptimeKumaEnableDockerFailures:
         result = await enable_uptime_kuma_integration(get_docker_client(), dict(ENABLE_BODY))
 
         assert result["auto_mappings"] == []
+
+    async def test_stopped_container_with_a_removed_image_is_still_mapped(
+        self, monkeypatch, kuma_monitors
+    ):
+        """A pruned image fails ``Container.image``, not the inspection that enable needs."""
+        sdk_client = MagicMock()
+        container = MagicMock()
+        container.name = "web"
+        container.id = "a" * 64
+        container.status = "exited"
+        container.attrs = {
+            "Config": {"Labels": {}, "Image": "web:1.0"},
+            "State": {"Status": "exited", "ExitCode": 0},
+            "Image": "sha256:" + "b" * 64,
+            "NetworkSettings": {"Networks": {}},
+        }
+        type(container).image = PropertyMock(side_effect=docker.errors.ImageNotFound("pruned"))
+        sdk_client.containers.list.return_value = [container]
+        monkeypatch.delenv("DOCKER_HOST", raising=False)
+        with patch(
+            "app.docker_client.docker_client_wrapper.docker.DockerClient", return_value=sdk_client
+        ):
+            wrapper = DockerClientWrapper(base_url="unix://var/run/docker.sock")
+        monkeypatch.setattr("app.api.state.docker_client", wrapper)
+        monkeypatch.setattr("app.api.state.monitoring_engine", None)
+
+        result = await enable_uptime_kuma_integration(get_docker_client(), dict(ENABLE_BODY))
+
+        assert [m["container_id"] for m in result["auto_mappings"]] == ["web"]
+        sdk_client.containers.list.assert_called_once_with(all=True)
 
     async def test_listing_asks_for_stopped_containers_and_errors(self, monkeypatch, kuma_monitors):
         docker_client = MagicMock()
