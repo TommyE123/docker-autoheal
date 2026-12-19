@@ -91,6 +91,34 @@ async def test_uptime_kuma_connection(config_data: Annotated[Any, Body()]):
         }
 
 
+async def _inspect_containers_for_mapping(docker_client: Any) -> list[Any]:
+    """Inspect every container for auto-mapping, or fail with 503 before anything is saved."""
+    # Stopped containers are included so their automatic mappings survive a re-enable, and a
+    # Docker failure must not read as "no containers": it would delete those mappings.
+    try:
+        containers = await asyncio.to_thread(
+            docker_client.list_containers, all_containers=True, raise_errors=True
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to list Docker containers to map them; try again once Docker responds",
+        ) from exc
+    container_infos = []
+    for container in containers:
+        info = await asyncio.to_thread(docker_client.get_container_info, container)
+        if not info or not info.get("stable_id"):
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"Unable to inspect container '{container.name}' to map it; "
+                    "try again once Docker responds"
+                ),
+            )
+        container_infos.append(info)
+    return container_infos
+
+
 @router.post(
     "/api/uptime-kuma/enable",
     response_model=UptimeKumaEnableResult,
@@ -99,6 +127,7 @@ async def test_uptime_kuma_connection(config_data: Annotated[Any, Body()]):
         400: {"description": "server_url and api_token are required"},
         409: {"description": "The stored Uptime-Kuma credentials changed during the request"},
         502: {"description": "Uptime-Kuma monitors could not be fetched"},
+        503: {"description": "Docker could not be listed or a container could not be inspected"},
     },
 )
 async def enable_uptime_kuma_integration(
@@ -153,14 +182,7 @@ async def enable_uptime_kuma_integration(
         # integration and delete every existing auto-mapping.
         raise HTTPException(status_code=502, detail="Unable to fetch monitors from Uptime-Kuma")
 
-    # Perform auto-mapping
-    containers = await asyncio.to_thread(docker_client.list_containers, all_containers=False)
-    container_infos = []
-    for container in containers:
-        info = await asyncio.to_thread(docker_client.get_container_info, container)
-        if not info or not info.get("stable_id"):
-            continue
-        container_infos.append(info)
+    container_infos = await _inspect_containers_for_mapping(docker_client)
 
     # The matcher only needs each monitor's friendly name.
     monitor_infos: list[MonitorInfo] = [{"friendly_name": m["friendly_name"]} for m in monitors]
