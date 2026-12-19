@@ -93,16 +93,13 @@ async def test_uptime_kuma_connection(config_data: Annotated[Any, Body()]):
 
 async def _inspect_containers_for_mapping(docker_client: Any) -> list[Any]:
     """Inspect every container for auto-mapping, or fail with 503 before anything is saved."""
-    # Stopped containers are included (as on the Containers page) so their
-    # automatic mappings survive a re-enable. A Docker failure must not look like "no
-    # containers" or "container without an identity": either would delete existing automatic
-    # mappings, so both fail the request before anything is saved.
+    # Stopped containers are included so their automatic mappings survive a re-enable, and a
+    # Docker failure must not read as "no containers": it would delete those mappings.
     try:
         containers = await asyncio.to_thread(
             docker_client.list_containers, all_containers=True, raise_errors=True
         )
     except Exception as exc:
-        logger.error("Could not list Docker containers to auto-map Uptime-Kuma monitors: %s", exc)
         raise HTTPException(
             status_code=503,
             detail="Unable to list Docker containers to map them; try again once Docker responds",
