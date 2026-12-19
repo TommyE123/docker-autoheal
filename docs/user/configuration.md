@@ -39,10 +39,11 @@ notification service credentials listed in
 [Notifications](notifications.md#masked-credentials). Sending `********` back with
 `PUT /api/config` keeps the stored value, as long as the destination is unchanged (the same
 `uptime_kuma.server_url` for the token, the same service name and destination for a
-notification service). Otherwise the request is rejected with HTTP 422. A real credential that
-is literally `********` can't be saved. A `PUT /api/config` body that is valid JSON but fails
-validation returns a 422 whose `detail` is a single string, not a list of field errors, so the
-response never repeats the submitted values.
+notification service, whose `server_url` password is masked as well). Otherwise the request is
+rejected with HTTP 422. A real credential that is literally `********` can't be saved. A
+`PUT /api/config` body that is valid JSON but fails validation returns a 422 whose `detail` is
+a single string, not a list of field errors, so the response never repeats the submitted
+values.
 
 **Export/import:** the Configuration tab has Export (downloads the current config as
 JSON) and Import (uploads a JSON file to replace it) — useful for backups or moving

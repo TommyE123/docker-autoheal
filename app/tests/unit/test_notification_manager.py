@@ -1837,6 +1837,7 @@ async def test_send_telegram_redirect_status_is_failure(manager: NotificationMan
     manager._session = _FakeSession(status=302)
 
     assert await _send_via(manager, "Telegram") is False
+    assert fake_session(manager).calls[0]["allow_redirects"] is False
 
 
 @pytest.mark.asyncio
@@ -1987,6 +1988,7 @@ async def test_send_pushover_redirect_status_is_failure_despite_accepted_body(
 
     assert delivered is False
     assert any(f"failed with status {status}" in r.getMessage() for r in caplog.records)
+    assert fake_session(manager).calls[0]["allow_redirects"] is False
 
 
 # --- Safe failure reasons for test notifications (issue #20) -------------------------------

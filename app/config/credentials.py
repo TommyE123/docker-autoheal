@@ -8,12 +8,15 @@ never saved. An empty value still clears a credential, and a new value replaces 
 ``/api/config/export`` is the one route that returns the stored values.
 """
 
+import re
+
 lazy from app.config.config_models import AutoHealConfig, NotificationService, UptimeKumaConfig
 
 PLACEHOLDER = "********"
 
 # Service fields that hold a credential. Every header value is masked as well; header
-# keys, ``server_url`` and ``topic`` stay visible.
+# keys and ``topic`` stay visible, and ``server_url`` has only a password in its userinfo
+# masked (see ``_mask_server_url``).
 MASKED_SERVICE_FIELDS = (
     "url",
     "password",
@@ -43,6 +46,49 @@ def _mask(value: str | None) -> str | None:
     return PLACEHOLDER if value else value
 
 
+# ``scheme://userinfo@rest``: the userinfo ends at the last ``@`` before the first ``/``, ``?``
+# or ``#``. Working on the text keeps the rest of the URL exactly as stored. The scheme and
+# leading spaces or control characters are optional, and tabs or line breaks may sit around the
+# slashes, because the URL parser used for sending accepts all of those. The possessive
+# quantifiers keep a long run of spaces from taking quadratic time.
+_USERINFO_URL = re.compile(
+    r"^(?P<scheme>[\x00-\x20]*+(?:[^:/?#]++:)?[\t\r\n]*/[\t\r\n]*/)"
+    r"(?P<userinfo>[^/?#]*)@(?P<rest>.*)$",
+    re.DOTALL,
+)
+
+
+def _userinfo_password(value: str | None) -> str | None:
+    """The password in a URL's userinfo, or ``None`` if there is none (or it is empty)."""
+    match = _USERINFO_URL.match(value or "")
+    if match is None:
+        return None
+    return match["userinfo"].partition(":")[2] or None
+
+
+def _mask_server_url(value: str | None) -> str | None:
+    """Replace a password in the URL's userinfo with the placeholder; keep the rest as is.
+
+    ``None``, ``""`` and a URL without a password (a bare username is not a secret, like the
+    ``username`` field) are returned unchanged.
+    """
+    match = _USERINFO_URL.match(value or "")
+    if match is None:
+        return value
+    user, _, password = match["userinfo"].partition(":")
+    if not password:
+        return value
+    return f"{match['scheme']}{user}:{PLACEHOLDER}@{match['rest']}"
+
+
+def _without_userinfo(value: str | None) -> str | None:
+    """The URL without its userinfo: the credential is not part of the destination."""
+    match = _USERINFO_URL.match(value or "")
+    if match is None:
+        return value or None
+    return f"{match['scheme']}{match['rest']}"
+
+
 def mask_service(service: NotificationService) -> NotificationService:
     """Return a copy of ``service`` with every credential replaced by the placeholder."""
     updates: dict[str, object] = {
@@ -50,6 +96,7 @@ def mask_service(service: NotificationService) -> NotificationService:
     }
     if service.headers is not None:
         updates["headers"] = {key: _mask(value) for key, value in service.headers.items()}
+    updates["server_url"] = _mask_server_url(service.server_url)
     return service.model_copy(update=updates)
 
 
@@ -102,7 +149,7 @@ def _destination(
     return (
         service.type,
         service.url or None,
-        service.server_url or None,
+        _without_userinfo(service.server_url),
         _host_headers(service.headers),
     )
 
@@ -153,7 +200,21 @@ def restore_service(
         and host == stored_host,
     )
     updates: dict[str, object] = {"url": url}
-    effective = (incoming.type, url or None, incoming.server_url or None, host)
+    server_url = incoming.server_url
+    if _userinfo_password(server_url) == PLACEHOLDER:
+        # A masked password in the URL stands for the stored one, but only when the type, the
+        # Host header and the rest of the URL (scheme, user, host, port, path, query and
+        # fragment) are unchanged.
+        if not (
+            stored is not None
+            and incoming.type == stored.type
+            and host == stored_host
+            and _mask_server_url(stored.server_url) == server_url
+        ):
+            raise MaskedCredentialError("server_url")
+        server_url = stored.server_url
+    updates["server_url"] = server_url
+    effective = (incoming.type, url or None, _without_userinfo(server_url), host)
     same_destination = stored is not None and effective == _destination(stored)
     for field in MASKED_SERVICE_FIELDS:
         if field != "url":
