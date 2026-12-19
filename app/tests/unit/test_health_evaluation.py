@@ -906,3 +906,97 @@ class TestFindCustomHealthCheck:
 
         client.list_containers.assert_called_once_with(all_containers=True, raise_errors=True)
         assert lookup == CustomCheckLookup(check=_tcp_check("stack-web-1"), key="stack-web-1")
+
+
+@pytest.mark.asyncio
+async def test_restarting_container_is_still_evaluated(engine, update_config):
+    """Only paused and created containers are skipped; ``restarting`` behaves as before."""
+    update_config(lambda c: setattr(c.restart, "mode", "both"))
+    container, info = make_container(
+        status="restarting", health={"status": "unhealthy", "failing_streak": 3}
+    )
+
+    needs_restart, reason = await engine._evaluate_container_health(container, info)
+
+    assert needs_restart is True
+    assert reason == "Docker health check reports unhealthy"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["paused", "created"])
+class TestPausedAndCreatedEvaluation:
+    """Paused and never-started containers are left alone by every check and mode."""
+
+    async def test_unhealthy_native_status_does_not_restart(self, engine, update_config, status):
+        # Docker marks a paused container unhealthy the moment it is paused
+        update_config(lambda c: setattr(c.restart, "mode", "both"))
+        container, info = make_container(
+            status=status, health={"status": "unhealthy", "failing_streak": 0}
+        )
+
+        needs_restart, reason = await engine._evaluate_container_health(container, info)
+
+        assert needs_restart is False
+        assert reason == f"Container is {status}"
+
+    @pytest.mark.parametrize("mode", ["health", "both"])
+    @pytest.mark.parametrize("check_type", ["http", "tcp", "exec"])
+    async def test_failing_custom_check_does_not_restart(
+        self, engine, update_config, status, mode, check_type
+    ):
+        update_config(lambda c: setattr(c.restart, "mode", mode))
+        config_manager.add_custom_health_check(
+            HealthCheckConfig(
+                container_id="web",
+                check_type=check_type,
+                http_endpoint="http://localhost/health" if check_type == "http" else None,
+                tcp_port=80 if check_type == "tcp" else None,
+                exec_command=["true"] if check_type == "exec" else None,
+            )
+        )
+        engine._health_evaluator.perform_custom_health_check = AsyncMock(return_value=False)
+        container, info = make_container(name="web", status=status)
+
+        needs_restart, reason = await engine._evaluate_container_health(container, info)
+
+        assert needs_restart is False
+        assert reason == f"Container is {status}"
+        engine._health_evaluator.perform_custom_health_check.assert_not_called()
+
+    async def test_skip_is_logged_with_container_name_and_status(self, engine, caplog, status):
+        container, info = make_container(name="web", status=status)
+
+        with caplog.at_level(logging.DEBUG, logger="app.monitor.health"):
+            await engine._evaluate_container_health(container, info)
+
+        assert f"Container web is {status}, skipping health evaluation" in caplog.messages
+
+    @pytest.mark.parametrize("mode", ["on-failure", "health", "both"])
+    async def test_down_uptime_kuma_monitor_does_not_restart(
+        self, engine, update_config, status, mode
+    ):
+        update_config(lambda c: setattr(c.restart, "mode", mode))
+        engine.uptime_kuma_monitor = MagicMock()
+        engine.uptime_kuma_monitor.should_restart_from_uptime_kuma = AsyncMock(return_value=True)
+        container, info = make_container(name="web", status=status)
+
+        needs_restart, reason = await engine._evaluate_container_health(container, info)
+
+        assert needs_restart is False
+        assert reason == f"Container is {status}"
+        engine.uptime_kuma_monitor.should_restart_from_uptime_kuma.assert_not_called()
+
+    async def test_engine_cycle_does_not_restart(
+        self, engine, docker_client, update_config, status
+    ):
+        update_config(lambda c: setattr(c.restart, "mode", "both"))
+        # Backoff would hold the first restart back even without the guard
+        update_config(lambda c: setattr(c.restart.backoff, "enabled", False))
+        container, info = make_container(
+            name="web", status=status, health={"status": "unhealthy", "failing_streak": 0}
+        )
+        docker_client.add_container(container, info)
+
+        await engine._check_single_container(container)
+
+        assert docker_client.restart_calls == []
