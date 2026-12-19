@@ -905,11 +905,12 @@ class TestUptimeKumaEnableDockerFailures:
     """Enabling never drops an automatic mapping because of a Docker problem (#490)."""
 
     async def test_failed_listing_is_a_503_and_changes_nothing(
-        self, wrapper_like_api, kuma_monitors
+        self, wrapper_like_api, kuma_monitors, caplog
     ):
         container, info = make_container(name="web", container_id="a" * 64)
         wrapper_like_api.add_container(container, info)
-        wrapper_like_api.list_containers_error = ConnectionError("daemon gone")
+        error = ConnectionError("daemon gone")
+        wrapper_like_api.list_containers_error = error
         before = _seed_mappings()
         before_config = config_manager.get_config().model_dump()
 
@@ -917,6 +918,14 @@ class TestUptimeKumaEnableDockerFailures:
             await enable_uptime_kuma_integration(get_docker_client(), dict(ENABLE_BODY))
 
         assert caught.value.status_code == 503
+        assert caught.value.detail == (
+            "Unable to list Docker containers to map them; try again once Docker responds"
+        )
+        assert caught.value.__cause__ is error
+        assert (
+            "Could not list Docker containers to auto-map Uptime-Kuma monitors: daemon gone"
+            in caplog.messages
+        )
         assert config_manager.get_config().uptime_kuma_mappings == before
         assert config_manager.get_config().model_dump() == before_config
         assert config_manager.get_config().uptime_kuma.enabled is False
@@ -933,9 +942,27 @@ class TestUptimeKumaEnableDockerFailures:
             await enable_uptime_kuma_integration(get_docker_client(), dict(ENABLE_BODY))
 
         assert caught.value.status_code == 503
-        assert "web" in caught.value.detail
+        assert caught.value.detail == (
+            "Unable to inspect container 'web' to map it; try again once Docker responds"
+        )
         assert config_manager.get_config().uptime_kuma_mappings == before
         assert config_manager.get_config().uptime_kuma.enabled is False
+
+    async def test_inspection_without_a_stable_id_is_a_503_and_keeps_the_mapping(
+        self, wrapper_like_api, kuma_monitors, monkeypatch
+    ):
+        container, info = make_container(name="web", container_id="a" * 64)
+        wrapper_like_api.add_container(container, info)
+        monkeypatch.setattr(
+            wrapper_like_api, "get_container_info", lambda _container: {**info, "stable_id": ""}
+        )
+        before = _seed_mappings()
+
+        with pytest.raises(HTTPException) as caught:
+            await enable_uptime_kuma_integration(get_docker_client(), dict(ENABLE_BODY))
+
+        assert caught.value.status_code == 503
+        assert config_manager.get_config().uptime_kuma_mappings == before
 
     async def test_stopped_container_keeps_its_automatic_mapping(
         self, wrapper_like_api, kuma_monitors
