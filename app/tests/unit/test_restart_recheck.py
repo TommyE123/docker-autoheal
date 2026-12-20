@@ -22,6 +22,14 @@ def pause_during_check(docker_client, container, status: str) -> None:
     docker_client._info[container.id]["state"]["Status"] = status
 
 
+def assert_restart_recorded(engine) -> None:
+    """The restart ran to completion: it was counted and a success event was logged."""
+    assert "web" in engine._recovery.last_restart_times  # the cooldown has started
+    assert config_manager.get_total_restart_count("web") == 1
+    events = config_manager.get_events()
+    assert [(e.event_type, e.status) for e in events] == [("restart", "success")]
+
+
 @pytest.mark.asyncio
 class TestRestartRecheck:
     @pytest.mark.parametrize("status", ["paused", "created"])
@@ -69,6 +77,7 @@ class TestRestartRecheck:
         await engine._handle_container_restart(container, info, "unhealthy")
 
         assert docker_client.restart_calls == ["web"]
+        assert_restart_recorded(engine)
 
     async def test_container_still_running_is_restarted(self, engine, docker_client, no_backoff):
         container, info = make_container(status="running")
@@ -77,11 +86,13 @@ class TestRestartRecheck:
         await engine._handle_container_restart(container, info, "unhealthy")
 
         assert docker_client.restart_calls == ["web"]
+        assert_restart_recorded(engine)
 
     async def test_manual_restart_of_a_paused_container_still_works(self, docker_client):
         container, info = make_container(status="paused")
         docker_client.add_container(container, info)
 
-        await restart_container_manual(docker_client, ID)
+        result = await restart_container_manual(docker_client, ID)
 
         assert docker_client.restart_calls == ["web"]
+        assert result["status"] == "success"
