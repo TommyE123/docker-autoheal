@@ -1234,6 +1234,27 @@ describe("ContainersPage", () => {
       expect(rowNames()).toEqual(["Alpha", "alpha", "zeta", "mid"]);
     });
 
+    it("orders containers with a missing value by Name A-Z, last in both directions", async () => {
+      const user = userEvent.setup();
+      getContainers.mockResolvedValue({
+        data: [
+          { ...containers[0], id: "a", name: "zulu", restart_count: null },
+          { ...containers[0], id: "b", name: "five", restart_count: 5 },
+          { ...containers[0], id: "c", name: "bravo", restart_count: null },
+        ],
+      });
+
+      renderWithQueryClient(<ContainersPage />);
+      await screen.findByText("zulu");
+
+      const restarts = screen.getByRole("button", { name: "Restarts" });
+      await user.click(restarts);
+      expect(rowNames()).toEqual(["five", "bravo", "zulu"]);
+
+      await user.click(restarts);
+      expect(rowNames()).toEqual(["five", "bravo", "zulu"]);
+    });
+
     it("keeps only the selection and Actions columns non-sortable", async () => {
       getContainers.mockResolvedValue({ data: containers });
 
