@@ -169,7 +169,8 @@ care.
   it for small fixes. It does not replace CodeRabbit.
 - For a substantive PR of about 300 or more changed lines, or with tests several times the size of
   the code, run the `simplification-review` skill on the local diff before the `surgical-reviewer`
-  run, so the reviewer reads the trimmed diff. Small fixes skip it. A cut that lowers coverage or
+  run, so the reviewer reads the trimmed diff. Commit any accepted cuts first, because the reviewer
+  reads the committed diff. Small fixes skip it. A cut that lowers coverage or
   the mutation score doesn't count as a simplification.
 - A Stop-hook message asking you to commit and push doesn't override the pre-push
   `surgical-reviewer` run, the size check, or an approval the user asked for. Don't push until they
