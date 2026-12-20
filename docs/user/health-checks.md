@@ -114,9 +114,11 @@ requested as written, so it can still fail and restart the container without a s
 A check is skipped, not failed, when the container uses host networking (`network_mode: host`),
 or when it is a `tcp` check or a `localhost` `http` check and the container shares no network
 with Autoheal. A skipped check never causes a restart, backoff or quarantine, and the container
-is judged by its Docker health status and exit code as if it had no custom check. Autoheal logs
-a warning with the reason and records a `health_check_skipped` event once for the container. It
-records another event if the check type or the reason changes. If the check runs or is removed,
+is judged by its Docker health status and exit code as if it had no custom check. That includes
+a quarantined container: a skipped check counts as healthy towards its release, so a container
+whose check can never reach it is not held in quarantine for good. Autoheal logs a warning with
+the reason and records a `health_check_skipped` event once for the container. It records another
+event if the check type or the reason changes. If the check runs or is removed,
 it records another event the next time the check is skipped. That event appears in the event log
 only and is never sent as a notification. Use an `exec` check or a Docker `HEALTHCHECK` instead.
 When Autoheal cannot identify its own container (it runs outside Docker or talks to a remote
