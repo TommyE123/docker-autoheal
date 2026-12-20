@@ -65,6 +65,16 @@ network a `tcp` or `localhost` `http` check is skipped, and a `health_check_skip
 why. An `http` check with another host is not skipped and can keep failing, and so can a `tcp` or
 `localhost` `http` check when Autoheal cannot identify its own container.
 
+## Dashboard counts a quarantined container that no longer exists
+
+Quarantine is stored by the container's identity rather than its Docker ID, so it survives
+recreation: a container removed while quarantined keeps its entry, and the Dashboard keeps
+counting it. If you recreate the container, it is still quarantined and is released
+automatically once it stays healthy. If it is gone for good, release the entry from the
+**Quarantine entries with no container** card on the **Containers** tab, or with
+`POST /api/quarantine/release` and the key from `GET /api/quarantine` (entries with
+`"container_name": null`). Autoheal never removes these entries on its own.
+
 ## Restart count looks wrong / doesn't match Docker
 
 Docker Autoheal tracks its own restart count per container (stored in `restart_state.json`) —

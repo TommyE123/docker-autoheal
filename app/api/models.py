@@ -40,6 +40,17 @@ class ContainerInfo(BaseModel):
     uptime_kuma_monitor_name: str | None = None
 
 
+class QuarantineEntry(BaseModel):
+    """One stored quarantine key and the container it matches, if any."""
+
+    key: str
+    container_name: str | None  # None when no container, running or stopped, matches the key
+
+
+class QuarantineReleaseRequest(BaseModel):
+    key: str
+
+
 class HealthCheck(BaseModel):
     status: str
     timestamp: str

@@ -136,9 +136,10 @@ database — all state is JSON files under `/data`.
    is monitored unless the name or label filters reject it. If the selection is saved but the
    event cannot be written, the event stays in memory and the notification is still sent.
 
-   The manual unquarantine route clears the restart history best-effort, like the engine: if
-   that save fails after the release was saved, it logs the failure and still records the
-   event and sends the notification. The history stays cleared in memory, and
+   The manual unquarantine route, and the release route for a quarantine key no container
+   matches, clear the restart history best-effort, like the engine: if that save fails after
+   the release was saved, they log the failure and still record the event and send the
+   notification. The history stays cleared in memory, and
    `restart_state.json` keeps the old entries until the next save.
 
 5. **Shutdown** (`app/main.py`): on `SIGTERM`, uvicorn's signal handler runs first. It waits up
