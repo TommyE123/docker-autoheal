@@ -34,6 +34,8 @@ installed, so unsaved form input can be lost.
 ## Containers tab
 
 - Lists every container Docker knows about, with its status, health, and monitoring state
+- Click a column heading to sort, and click it again to reverse the order; the list opens
+  sorted by name A–Z, with missing values last
 - Check/uncheck containers to enable or disable auto-healing for them, independent of
   labels
 - Manually restart a container

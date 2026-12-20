@@ -20,6 +20,117 @@ import {
   getContainerDetails,
 } from "../services/api";
 
+// Effective Uptime Kuma status shared by the badge and the column sort: a
+// missing status means not mapped (4), or unknown (6) when a monitor is mapped.
+const getUptimeKumaStatus = (container) =>
+  container.uptime_kuma_status ?? (container.uptime_kuma_monitor_name ? 6 : 4);
+
+const isMissingSortValue = (value) =>
+  value === null || value === undefined || value === "";
+
+// Sortable columns and how to read and compare their values. "number" columns
+// compare numerically; the rest compare as case-insensitive text.
+const SORT_COLUMNS = {
+  name: { label: "Name", value: (container) => container.name, type: "text" },
+  id: { label: "ID", value: (container) => container.id, type: "text" },
+  image: {
+    label: "Image",
+    value: (container) => container.image,
+    type: "text",
+  },
+  status: {
+    label: "Status",
+    value: (container) => container.status,
+    type: "text",
+  },
+  health: {
+    label: "Health",
+    value: (container) => container.health?.status,
+    type: "text",
+  },
+  kuma: { label: "Kuma Status", value: getUptimeKumaStatus, type: "number" },
+  monitored: {
+    label: "Monitored",
+    value: (container) => (container.monitored ? 1 : 0),
+    type: "number",
+  },
+  restarts: {
+    label: "Restarts",
+    value: (container) => {
+      const count = isMissingSortValue(container.restart_count)
+        ? null
+        : Number(container.restart_count);
+      return Number.isFinite(count) ? count : null;
+    },
+    type: "number",
+  },
+};
+
+// Case-insensitive and locale-independent, so ordering is the same in every
+// browser and in tests.
+const compareText = (left, right) => {
+  const a = String(left).toLowerCase();
+  const b = String(right).toLowerCase();
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+};
+
+const compareContainers = (a, b, column, direction) => {
+  const aValue = column.value(a);
+  const bValue = column.value(b);
+  const aMissing = isMissingSortValue(aValue);
+  const bMissing = isMissingSortValue(bValue);
+
+  // Missing values stay at the bottom in both directions.
+  if (aMissing || bMissing) {
+    return Number(aMissing) - Number(bMissing) || compareText(a.name, b.name);
+  }
+
+  const result =
+    column.type === "number"
+      ? Number(aValue) - Number(bValue)
+      : compareText(aValue, bValue);
+
+  if (result !== 0) {
+    return direction === "desc" ? -result : result;
+  }
+  // Equal values tie-break on name A-Z, keeping the order stable across polls.
+  return compareText(a.name, b.name);
+};
+
+const sortContainers = (containers, sort) => {
+  const column = SORT_COLUMNS[sort.key];
+  return [...containers].sort((a, b) =>
+    compareContainers(a, b, column, sort.direction),
+  );
+};
+
+// A sortable column heading. The button keeps the heading keyboard-operable;
+// the arrow shows only on the active column.
+function SortableHeader({ column, label, sort, onSort }) {
+  const active = sort.key === column;
+  const asc = sort.direction === "asc";
+  const ariaSort = active ? (asc ? "ascending" : "descending") : "none";
+  return (
+    <th aria-sort={ariaSort}>
+      <button
+        type="button"
+        className="btn btn-link p-0 text-reset fw-semibold text-decoration-none"
+        onClick={() => onSort(column)}
+      >
+        {label}
+        {active && (
+          <i
+            className={`bi ${asc ? "bi-caret-up-fill" : "bi-caret-down-fill"} ms-1 small`}
+            aria-hidden="true"
+          ></i>
+        )}
+      </button>
+    </th>
+  );
+}
+
 // A row's action button with its own pending state. onClick receives
 // startTransition, so the pending state starts when the action is confirmed
 // rather than when the confirmation opens.
@@ -47,6 +158,7 @@ function ContainersPage() {
   const confirmationTitleId = `${id}-confirmation-title`;
   const queryClient = useQueryClient();
   const [selectedContainers, setSelectedContainers] = useState(new Set());
+  const [sort, setSort] = useState({ key: "name", direction: "asc" });
   const [showModal, setShowModal] = useState(false);
   const [modalContainer, setModalContainer] = useState(null);
   const { alert, showAlert, clearAlert } = useAlert();
@@ -68,6 +180,8 @@ function ContainersPage() {
     refetchInterval: POLL_INTERVAL_MS,
   });
   const containers = containersResult.data ?? [];
+  // Derived on each render so the chosen sort follows polled and refreshed data.
+  const sortedContainers = sortContainers(containers, sort);
   const errorUpdatedAt = containersResult.errorUpdatedAt;
   // With no data ever loaded, TanStack Query reports the retry after a failure
   // as pending again and clears the error, though errorUpdatedAt is kept. Treat
@@ -104,6 +218,14 @@ function ContainersPage() {
 
   const handleCancelConfirm = () => {
     setConfirmModal({ show: false, title: "", message: "", onConfirm: null });
+  };
+
+  const handleSort = (key) => {
+    setSort((current) =>
+      current.key === key
+        ? { key, direction: current.direction === "asc" ? "desc" : "asc" }
+        : { key, direction: "asc" },
+    );
   };
 
   const toggleSelection = (containerId) => {
@@ -238,15 +360,7 @@ function ContainersPage() {
       6: { variant: "secondary", icon: "bi-question-circle", text: "Unknown" },
     };
 
-    // If the status is missing, the monitor is either not mapped (4) or
-    // mapped but its status is unavailable (6).
-    const status =
-      container.uptime_kuma_status === null ||
-      container.uptime_kuma_status === undefined
-        ? container.uptime_kuma_monitor_name
-          ? 6
-          : 4
-        : container.uptime_kuma_status;
+    const status = getUptimeKumaStatus(container);
 
     const config = statusConfig[status] || {
       variant: "secondary",
@@ -350,14 +464,15 @@ function ContainersPage() {
                     onChange={toggleSelectAll}
                   />
                 </th>
-                <th>Name</th>
-                <th>ID</th>
-                <th>Image</th>
-                <th>Status</th>
-                <th>Health</th>
-                <th>Kuma Status</th>
-                <th>Monitored</th>
-                <th>Restarts</th>
+                {Object.entries(SORT_COLUMNS).map(([key, { label }]) => (
+                  <SortableHeader
+                    key={key}
+                    column={key}
+                    label={label}
+                    sort={sort}
+                    onSort={handleSort}
+                  />
+                ))}
                 <th>Actions</th>
               </tr>
             </thead>
@@ -369,7 +484,7 @@ function ContainersPage() {
                   </td>
                 </tr>
               ) : (
-                containers.map((container) => (
+                sortedContainers.map((container) => (
                   <tr
                     key={container.id}
                     style={{ cursor: "pointer" }}
