@@ -3,12 +3,16 @@ Docker client wrapper for container operations
 Provides interface to Docker API for monitoring and management
 """
 
+import functools
 import logging
 import os
+import re
 import socket
 import threading
 from dataclasses import dataclass
-from typing import Any
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
 import docker
@@ -21,6 +25,13 @@ logger = logging.getLogger(__name__)
 
 
 DEFAULT_DOCKER_URL = "unix://var/run/docker.sock"
+
+
+class SkipReason(StrEnum):
+    """Why a custom http or tcp check could not run, so it says nothing about health"""
+
+    HOST_NETWORK = "host_network"
+    NO_SHARED_NETWORK = "no_shared_network"
 
 
 def _daemon_url_from_env() -> str:
@@ -62,35 +73,96 @@ def _require_container_id(container: Container) -> str:
     return container_id
 
 
+_LOOPBACK_HOSTS = ("localhost", "127.0.0.1")
+
+# The source of the /etc/hostname bind mount ends in the container's ID: Docker's
+# .../containers/<id>/hostname and Podman's .../overlay-containers/<id>/userdata/hostname
+_HOSTNAME_SOURCE_ID = re.compile(r"/([0-9a-f]{64})/(?:userdata/)?hostname$")
+
+
+def _is_loopback_endpoint(endpoint: str) -> bool:
+    """Whether the URL host is exactly localhost or 127.0.0.1, which the check replaces"""
+    return urlsplit(endpoint).hostname in _LOOPBACK_HOSTS
+
+
 def _rewrite_loopback_host(endpoint: str, ip_address: str) -> str:
-    """Replace the URL host with ip_address if it is exactly localhost or 127.0.0.1.
+    """Replace the URL host, which must be a loopback host, with ip_address.
 
     Credentials, port, path, query and fragment are kept as configured.
     """
     parts = urlsplit(endpoint)
-    if parts.hostname not in ("localhost", "127.0.0.1"):
-        return endpoint
     userinfo, at, _ = parts.netloc.rpartition("@")
     port = f":{parts.port}" if parts.port is not None else ""
     return urlunsplit(parts._replace(netloc=f"{userinfo}{at}{ip_address}{port}"))
 
 
+def _networks(attrs: dict) -> dict[str, dict]:
+    """The network name to endpoint settings map in a container's inspect data"""
+    return attrs.get("NetworkSettings", {}).get("Networks", {})
+
+
 def _uses_host_networking(container: Container) -> bool:
     """Whether the container shares the host's network namespace and so has no IP of its own."""
     attrs = container.attrs
-    networks = attrs.get("NetworkSettings", {}).get("Networks", {})
-    return attrs.get("HostConfig", {}).get("NetworkMode") == "host" or "host" in networks
+    return attrs.get("HostConfig", {}).get("NetworkMode") == "host" or "host" in _networks(attrs)
+
+
+def _first_ip(name: str | None, network_infos: list[dict]) -> str | None:
+    """The first IP address in these network entries, or None (after logging why) if none has one."""
+    for network_info in network_infos:
+        ip_address = network_info.get("IPAddress")
+        if ip_address:
+            return ip_address
+    logger.warning("Cannot get IP address for container %s", name)
+    return None
 
 
 def _container_ip(container: Container) -> str | None:
     """Return the container's IP on a Docker network, or None (after logging why) if it has none."""
-    networks = container.attrs.get("NetworkSettings", {}).get("Networks", {})
-    for network_info in networks.values():
-        ip_address = network_info.get("IPAddress")
-        if ip_address:
-            return ip_address
-    logger.warning("Cannot get IP address for container %s", container.name)
+    return _first_ip(container.name, list(_networks(container.attrs).values()))
+
+
+def _container_id_from_mountinfo(lines: list[str]) -> str | None:
+    """The container ID in the source of the /etc/hostname mount in /proc/self/mountinfo lines.
+
+    The fourth field of a line is the mounted path within its filesystem and the fifth is
+    where it is mounted. A container on another's network (``network_mode: container:X``)
+    gets X's hostname file, so this gives X, whose networks are the ones it can reach.
+    """
+    for line in lines:
+        fields = line.split()
+        if fields[4:5] == ["/etc/hostname"]:
+            match = _HOSTNAME_SOURCE_ID.search(fields[3])
+            if match:
+                return match.group(1)
     return None
+
+
+@functools.cache
+def _own_container_id() -> str | None:
+    """The ID of the container Autoheal runs in, or None when it cannot be identified.
+
+    Read once per process: a container's ID never changes. Its networks can, so they are not
+    cached. Neither the cgroup path (``0::/`` under cgroup v2) nor HOSTNAME (overridden by a
+    Compose ``hostname:``) identifies the container reliably.
+    """
+    try:
+        lines = Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    container_id = _container_id_from_mountinfo(lines)
+    if container_id is None:
+        logger.info(
+            "Autoheal could not identify its own container; "
+            "http and tcp checks use the container's first network address"
+        )
+    else:
+        logger.info(
+            "Autoheal runs in container %s; http and tcp checks prefer a network it shares "
+            "with the container when Docker reports Autoheal's own networks",
+            container_id[:12],
+        )
+    return container_id
 
 
 def recovery_identifier[S](stable_id: S, labels: dict) -> S | str:
@@ -416,7 +488,7 @@ class DockerClientWrapper:
             container_id = _require_container_id(container)
 
             # Get network info for uniqueness
-            networks = list(attrs.get("NetworkSettings", {}).get("Networks", {}).keys())
+            networks = list(_networks(attrs).keys())
 
             return {
                 "id": container_id[:12],  # Short ID
@@ -545,13 +617,83 @@ class DockerClientWrapper:
             logger.error("Failed to execute command in container %s: %s", container.name, e)
             return -1, str(e)
 
+    def _own_network_ids(self) -> set[str] | None:
+        """IDs of the networks Autoheal's own container is on, read on each call.
+
+        None when Autoheal cannot identify or inspect its own container (it runs on the host,
+        or the daemon is remote or a proxy refuses the request), uses host networking, or
+        reports no network ID: the checks then use the container's first network address.
+        """
+        own_id = _own_container_id()
+        if own_id is None:
+            return None
+        try:
+            own = self._require_client().containers.get(own_id)
+        except Exception as e:
+            logger.debug("Cannot inspect Autoheal's own container %s: %s", own_id[:12], e)
+            return None
+        if _uses_host_networking(own):
+            return None
+        networks = _networks(own.attrs).values()
+        network_ids = {info["NetworkID"] for info in networks if info.get("NetworkID")}
+        return network_ids or None
+
+    def _network_owner(self, container: Container) -> Container | SkipReason | None:
+        """The container whose networks ``container`` uses, or a SkipReason when it has none.
+
+        Docker reports no networks for a container on another's network
+        (``network_mode: container:<id>``), so that owner is read instead. None when the owner
+        cannot be read.
+        """
+        mode = container.attrs.get("HostConfig", {}).get("NetworkMode", "")
+        if mode == "none":
+            return SkipReason.NO_SHARED_NETWORK
+        if not mode.startswith("container:"):
+            return container
+        owner = self.get_container(mode.removeprefix("container:"))
+        if owner is not None and _uses_host_networking(owner):
+            return SkipReason.HOST_NETWORK
+        return owner
+
+    def _reachable_ip(self, container: Container) -> str | SkipReason | None:
+        """The container's IPv4 address on a network Autoheal shares with it.
+
+        Networks are tried in Docker's order and matched by ID, not name. Returns
+        SkipReason.NO_SHARED_NETWORK when they share none, and None (after logging why) when
+        no shared network gives the container an address. When Autoheal's own networks or the
+        owner of the container's network are unknown, the container's first network address
+        is used, as before.
+        """
+        own_networks = self._own_network_ids()
+        if own_networks is None:
+            return _container_ip(container)
+        target = self._network_owner(container)
+        if target is None:
+            return _container_ip(container)
+        if isinstance(target, SkipReason):
+            return target
+        networks = _networks(target.attrs).values()
+        shared = [info for info in networks if info.get("NetworkID") in own_networks]
+        if not shared:
+            return SkipReason.NO_SHARED_NETWORK
+        return _first_ip(container.name, shared)
+
+    def _probe_ip(self, container: Container) -> str | SkipReason | Literal[False]:
+        """The address an http or tcp check connects to, or the check's result if it cannot run.
+
+        The address is on a network Autoheal shares with the container (see
+        ``_reachable_ip``). False when the container has no usable address. Callers skip a
+        container on host networking first.
+        """
+        return self._reachable_ip(container) or False
+
     def check_http_health(
         self,
         container: Container,
         endpoint: str,
         expected_status: int = 200,
         timeout: int = 5,
-    ) -> bool | None:
+    ) -> bool | SkipReason:
         """
         Perform HTTP health check on container
         Args:
@@ -560,19 +702,21 @@ class DockerClientWrapper:
             expected_status: Expected HTTP status code
             timeout: Request timeout
         Returns:
-            True if health check passes, False if it fails, None if it cannot run because the
-            container uses host networking and Autoheal cannot reach it
+            True if health check passes, False if it fails, or a SkipReason when Autoheal cannot
+            reach the container, so the check cannot run
         """
         try:
             container.reload()
+            # Before the endpoint is parsed, so a host-network container is always skipped
             if _uses_host_networking(container):
-                return None
-            ip_address = _container_ip(container)
-            if not ip_address:
-                return False
-
-            # Replace localhost/127.0.0.1 with container IP
-            endpoint = _rewrite_loopback_host(endpoint, ip_address)
+                return SkipReason.HOST_NETWORK
+            # Only a localhost endpoint is sent to the container's address. An explicit host
+            # is requested as written: it needs neither that address nor a shared network.
+            if _is_loopback_endpoint(endpoint):
+                ip_address = self._probe_ip(container)
+                if ip_address is False or isinstance(ip_address, SkipReason):
+                    return ip_address
+                endpoint = _rewrite_loopback_host(endpoint, ip_address)
 
             # Do not follow redirects: compare the configured endpoint's own status, and never
             # let a redirect send the request to a host the user did not configure.
@@ -604,7 +748,9 @@ class DockerClientWrapper:
             logger.error("Failed to get events stream: %s", e)
             return None
 
-    def check_tcp_health(self, container: Container, port: int, timeout: int = 5) -> bool | None:
+    def check_tcp_health(
+        self, container: Container, port: int, timeout: int = 5
+    ) -> bool | SkipReason:
         """
         Perform TCP health check on container
         Args:
@@ -612,16 +758,16 @@ class DockerClientWrapper:
             port: TCP port to check
             timeout: Connection timeout
         Returns:
-            True if the TCP connection succeeds, False if it fails, None if the check cannot run
-            because the container uses host networking and Autoheal cannot reach it
+            True if the TCP connection succeeds, False if it fails, or a SkipReason when Autoheal
+            cannot reach the container, so the check cannot run
         """
         try:
             container.reload()
             if _uses_host_networking(container):
-                return None
-            ip_address = _container_ip(container)
-            if not ip_address:
-                return False
+                return SkipReason.HOST_NETWORK
+            ip_address = self._probe_ip(container)
+            if ip_address is False or isinstance(ip_address, SkipReason):
+                return ip_address
 
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
                 sock.settimeout(timeout)

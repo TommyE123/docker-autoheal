@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 lazy from docker.models.containers import Container
 
 from app.config.config_manager import AutoHealEvent, PersistenceError, config_manager
+from app.docker_client.docker_client_wrapper import SkipReason
 from app.monitor.metrics import record_health_check
 lazy from app.config.config_manager import AutoHealConfig, HealthCheckConfig
 lazy from app.monitor.monitoring_engine import DockerClient
@@ -20,6 +21,18 @@ logger = logging.getLogger(__name__)
 
 # Docker native health statuses that are the result of a check
 _NATIVE_HEALTH_RESULTS = ("healthy", "unhealthy")
+
+# Why a skipped custom http or tcp check could not run, and what to do instead
+_SKIP_MESSAGES = {
+    SkipReason.HOST_NETWORK: (
+        "the container uses host networking, so Autoheal cannot reach it. "
+        "Use an exec or Docker health check instead"
+    ),
+    SkipReason.NO_SHARED_NETWORK: (
+        "Autoheal and the container share no Docker network, so Autoheal cannot reach it. "
+        "Add the container's network to Autoheal, or use an exec or Docker health check instead"
+    ),
+}
 
 
 def _metric_label(info: dict) -> str:
@@ -144,9 +157,9 @@ class HealthEvaluator:
         """
         self.docker_client = docker_client
         self.uptime_kuma_monitor = uptime_kuma_monitor
-        # Container ID to the check type last reported as skipped, so the log and event log
-        # get one entry per container instead of one per cycle
-        self._skipped_checks: dict[str, str] = {}
+        # Container ID to the check type and reason last reported as skipped, so the log and
+        # event log get one entry per container instead of one per cycle
+        self._skipped_checks: dict[str, tuple[str, SkipReason]] = {}
 
     async def evaluate(
         self,
@@ -294,10 +307,11 @@ class HealthEvaluator:
         custom_hc = lookup.check
         if custom_hc:
             result = await self.perform_custom_health_check(container, custom_hc)
-            self._note_custom_check_result(info, custom_hc.check_type, skipped=result is None)
+            skip = result if isinstance(result, SkipReason) else None
+            self._note_custom_check_result(info, custom_hc.check_type, skip)
             # A check that could not run says nothing about health, so it is not counted. A
             # passing "docker" check reads the Docker status that is counted below instead.
-            if result is not None and (custom_hc.check_type != "docker" or result is False):
+            if skip is None and (custom_hc.check_type != "docker" or result is False):
                 record_health_check(_metric_label(info), failed=not result)
             if result is False:
                 return f"Custom health check failed ({custom_hc.check_type})"
@@ -336,26 +350,25 @@ class HealthEvaluator:
         for container_id in [cid for cid in self._skipped_checks if cid not in listed_ids]:
             del self._skipped_checks[container_id]
 
-    def _note_custom_check_result(self, info: dict, check_type: str, *, skipped: bool) -> None:
+    def _note_custom_check_result(
+        self, info: dict, check_type: str, skip: SkipReason | None
+    ) -> None:
         """
         Report a custom check that could not run once per container, and forget it once it can
         Args:
             info: Container information dict
             check_type: The custom check's type
-            skipped: True when the check could not run
+            skip: Why the check could not run, or None when it ran
         """
         container_id = info["full_id"]
-        if not skipped:
+        if skip is None:
             self._skipped_checks.pop(container_id, None)
             return
-        if self._skipped_checks.get(container_id) == check_type:
+        if self._skipped_checks.get(container_id) == (check_type, skip):
             return
-        self._skipped_checks[container_id] = check_type
+        self._skipped_checks[container_id] = (check_type, skip)
         name = info["name"]
-        message = (
-            f"Custom {check_type} health check skipped: the container uses host networking, "
-            "so Autoheal cannot reach it. Use an exec or Docker health check instead"
-        )
+        message = f"Custom {check_type} health check skipped: {_SKIP_MESSAGES[skip]}"
         logger.warning("Container %s: %s", name, message)
         event = AutoHealEvent(
             timestamp=datetime.now(UTC),
@@ -378,15 +391,16 @@ class HealthEvaluator:
 
     async def perform_custom_health_check(
         self, container: Container, health_check: HealthCheckConfig
-    ) -> bool | None:
+    ) -> bool | SkipReason:
         """
         Perform custom health check on container
         Args:
             container: Container object
             health_check: Health check configuration
         Returns:
-            True if healthy, False if not, None if the check could not run (an HTTP or TCP
-            check on a host-network container) and so says nothing about its health
+            True if healthy, False if not, or a SkipReason when the check could not run (an HTTP
+            or TCP check on a container Autoheal cannot reach) and so says nothing about its
+            health
         """
         check_type = health_check.check_type
 
