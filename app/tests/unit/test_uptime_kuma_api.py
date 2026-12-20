@@ -1053,7 +1053,7 @@ class TestUptimeKumaEnableDockerFailures:
         result = await enable_uptime_kuma_integration(get_docker_client(), dict(ENABLE_BODY))
 
         assert [m["container_id"] for m in result["auto_mappings"]] == ["web"]
-        real_wrapper_api.containers.list.assert_called_once_with(all=True)
+        real_wrapper_api.containers.list.assert_called_once_with(all=True, ignore_removed=True)
 
     async def test_real_wrapper_listing_failure_fails_the_request(
         self, real_wrapper_api, kuma_monitors
