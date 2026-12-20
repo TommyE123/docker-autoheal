@@ -26,8 +26,9 @@ def pause_during_check(docker_client, container, status: str) -> None:
 class TestRestartRecheck:
     @pytest.mark.parametrize("status", ["paused", "created"])
     async def test_container_that_stopped_running_is_not_restarted(
-        self, engine, docker_client, no_backoff, status
+        self, engine, docker_client, no_backoff, status, caplog
     ):
+        caplog.set_level("INFO", logger="app.monitor.monitoring_engine")
         container, info = make_container(status="running")
         docker_client.add_container(container, info)
         stale_info = {**info, "state": dict(info["state"])}
@@ -38,6 +39,9 @@ class TestRestartRecheck:
         assert docker_client.restart_calls == []
         assert "web" not in engine._recovery.last_restart_times
         assert config_manager.get_events() == []
+        assert f"Not restarting container web (recovery_id: web): it is now {status}" in (
+            caplog.text
+        )
 
     async def test_skipped_restart_gives_the_pending_wait_back(self, engine, docker_client):
         container, info = make_container(status="running")
@@ -53,6 +57,18 @@ class TestRestartRecheck:
         assert docker_client.restart_calls == []
         assert engine._recovery.backoff_delays["web"] == 20
         assert "web" in engine._recovery.next_allowed_restart
+        assert engine._recovery.restart_wait_owner["web"] == ID
+
+    async def test_container_that_cannot_be_inspected_is_still_restarted(
+        self, engine, docker_client, no_backoff
+    ):
+        container, info = make_container(status="running")
+        docker_client.add_container(container, info)
+        docker_client._info.pop(container.id)  # inspection now returns {}
+
+        await engine._handle_container_restart(container, info, "unhealthy")
+
+        assert docker_client.restart_calls == ["web"]
 
     async def test_container_still_running_is_restarted(self, engine, docker_client, no_backoff):
         container, info = make_container(status="running")
