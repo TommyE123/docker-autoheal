@@ -43,6 +43,7 @@ from app.config.config_manager import (
 from app.docker_client.docker_client_wrapper import (
     DockerClientWrapper,
     RestartTracker,
+    SkipReason,
     recovery_identifier,
 )
 from app.monitor.monitoring_engine import MonitoringEngine
@@ -199,7 +200,7 @@ class FakeDockerClient:
         # Autoheal's own restarts; tests seed it with ``restarts.begin``/``finish``
         self.restarts = RestartTracker()
         self.restart_error: Exception | None = None
-        self.health_results: dict[str, bool | None] = {}
+        self.health_results: dict[str, bool | SkipReason] = {}
         self.native_health: dict[str, str | None] = {}
         self.health_check_error: Exception | None = None
         self.info_errors: dict[str, Exception] = {}
@@ -275,12 +276,12 @@ class FakeDockerClient:
 
     def check_http_health(
         self, container: Any, endpoint: str, expected_status: int = 200, timeout: int = 5
-    ) -> bool | None:
+    ) -> bool | SkipReason:
         if self.health_check_error is not None:
             raise self.health_check_error
         return self.health_results.get(container.name, True)
 
-    def check_tcp_health(self, container: Any, port: int, timeout: int = 5) -> bool | None:
+    def check_tcp_health(self, container: Any, port: int, timeout: int = 5) -> bool | SkipReason:
         if self.health_check_error is not None:
             raise self.health_check_error
         return self.health_results.get(container.name, True)

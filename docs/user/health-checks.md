@@ -82,6 +82,9 @@ curl -X POST http://localhost:3131/api/healthchecks \
   }'
 ```
 
+`localhost` in the endpoint is replaced with the container's address. See the networking note
+below.
+
 Supported `check_type` values:
 
 | Type     | Checks                                                                                              |
@@ -94,14 +97,20 @@ Supported `check_type` values:
 HTTP checks do not follow redirects, so `http_expected_status` is compared with the status of
 the configured endpoint itself (for example `302`). Only a host of exactly `localhost` or
 `127.0.0.1` is replaced with the container's IP address; the rest of the URL is sent as written.
-`http` and `tcp` checks need the container's IP address on a Docker network, so they cannot check
-a container that uses host networking (`network_mode: host`). For such a container the check is
-skipped, not failed: it never causes a restart, backoff or quarantine, and the container is judged
-by its Docker health status and exit code as if it had no custom check. Autoheal logs a warning
-and records a `health_check_skipped` event once for the container. It records another event if
-a different check type is skipped. If the check runs or is removed, it records another event
-the next time the check is skipped. That event appears in the event log only and is never sent
-as a notification. Use an `exec` check or a Docker `HEALTHCHECK` instead.
+`http` and `tcp` checks connect to the container's IP address, so Autoheal must share a Docker
+network with the container. A `localhost` endpoint only works when they share one: with Compose,
+add the container's network to Autoheal's `networks:`. Autoheal uses an address on a shared
+network, whichever network Docker lists first. An `http` endpoint with any other host is
+requested as written. If the container shares no network with Autoheal, or uses host networking
+(`network_mode: host`), the check is skipped, not failed: it never causes a restart, backoff or
+quarantine, and the container is judged by its Docker health status and exit code as if it had
+no custom check. Autoheal logs a warning with the reason and records a `health_check_skipped`
+event once for the container. It records another event if the check type or the reason changes.
+If the check runs or is removed, it records another event the next time the check is skipped.
+That event appears in the event log only and is never sent as a notification. Use an `exec`
+check or a Docker `HEALTHCHECK` instead. When Autoheal cannot identify its own container (it
+runs outside Docker or talks to a remote daemon) or itself uses host networking, it uses the
+container's first network address, as earlier versions did.
 An `exec` check that has not finished after `timeout_seconds` is reported as failed, although
 Docker cannot stop the command, so it may keep running inside the container. Until it
 finishes, later checks of the same container and command fail without starting another one.
