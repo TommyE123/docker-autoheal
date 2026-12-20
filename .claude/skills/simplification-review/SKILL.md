@@ -1,9 +1,13 @@
 ---
 name: simplification-review
-description: Review proposed Autoheal dependencies, workflows, automation, tooling, or infrastructure for simpler maintainable alternatives before implementation.
+description: Review proposed Autoheal dependencies, workflows, automation, tooling, or infrastructure for simpler maintainable alternatives before implementation, or review a finished local diff for bloated tests and code that can be cut.
 ---
 
 # Simplification Review
+
+Two modes: a proposal review (below) and a finished-diff review (last section).
+
+## Proposal review
 
 Use when a proposal adds or significantly changes dependencies, CI/CD, release/version automation,
 build/development tooling, configuration machinery, generic utilities, or repository infrastructure.
@@ -35,3 +39,17 @@ rationale and any material trade-offs. Don't change files as part of this review
 
 A best-effort guard, such as a hook or a deny pattern, stays best effort: list its known gaps
 rather than growing it to cover every case.
+
+## Finished-diff review
+
+Use on the local diff against `origin/main` (run `git fetch origin main` first), after the work
+passes validation. Ask:
+
+- Are the tests proportionate to the change?
+- Does an existing helper, fixture or dependency already do this?
+- Is there a speculative branch or abstraction nothing exercises?
+- Can part of the diff be dropped without changing behaviour?
+
+List the proposed cuts and don't change files; the session decides which to apply, and the PR
+description says what was dropped and why. A cut that lowers coverage or the mutation score is not
+a simplification.
