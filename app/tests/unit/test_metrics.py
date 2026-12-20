@@ -15,6 +15,7 @@ from prometheus_client import REGISTRY
 from app.api.errors import get_docker_client
 from app.api.routes.containers import restart_container_manual
 from app.config.config_manager import HealthCheckConfig, config_manager
+from app.docker_client.docker_client_wrapper import SkipReason
 from app.monitor.metrics import containers_monitored
 from app.tests.unit.conftest import after_backoff, make_container
 
@@ -344,12 +345,13 @@ class TestHealthCheckCounters:
         assert delta.check_failures() == 0
         assert "host networking" not in caplog.text
 
+    @pytest.mark.parametrize("reason", list(SkipReason))
     async def test_custom_check_that_could_not_run_is_not_counted(
-        self, engine, docker_client, update_config
+        self, engine, docker_client, update_config, reason
     ):
         use_mode(update_config, "health")
         add_check("metrics-hc-skipped")
-        docker_client.health_results["metrics-hc-skipped"] = None  # host networking
+        docker_client.health_results["metrics-hc-skipped"] = reason
         container, info = make_container(name="metrics-hc-skipped")
         delta = Delta("metrics-hc-skipped")
 
@@ -364,7 +366,7 @@ class TestHealthCheckCounters:
     ):
         use_mode(update_config, "health")
         add_check("metrics-hc-skipped-native")
-        docker_client.health_results["metrics-hc-skipped-native"] = None
+        docker_client.health_results["metrics-hc-skipped-native"] = SkipReason.HOST_NETWORK
         container, info = make_container(
             name="metrics-hc-skipped-native", health={"status": "healthy"}
         )

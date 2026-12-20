@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.config_manager import HealthCheckConfig, PersistenceError, config_manager
+from app.docker_client.docker_client_wrapper import SkipReason
 from app.monitor.health import CustomCheckLookup, find_custom_health_check
 from app.tests.unit.conftest import make_container
 
@@ -384,7 +385,7 @@ class TestCustomHealthChecks:
 
 @pytest.mark.asyncio
 class TestSkippedCustomHealthChecks:
-    """A check that cannot run (host networking) is skipped, never counted as a failure."""
+    """A check that cannot reach the container is skipped, never counted as a failure."""
 
     @pytest.fixture(autouse=True)
     def _health_mode(self, update_config):
@@ -400,13 +401,14 @@ class TestSkippedCustomHealthChecks:
             check = HealthCheckConfig(container_id="web", check_type="tcp", tcp_port=8080)
         config_manager.add_custom_health_check(check)
 
+    @pytest.mark.parametrize("reason", list(SkipReason))
     @pytest.mark.parametrize("check_type", ["http", "tcp"])
     async def test_unrunnable_check_does_not_trigger_restart(
-        self, engine, docker_client, check_type
+        self, engine, docker_client, check_type, reason
     ):
         container, info = make_container(name="web")
         docker_client.add_container(container, info)
-        docker_client.health_results["web"] = None
+        docker_client.health_results["web"] = reason
         self._add_check(check_type)
 
         assert await engine._evaluate_container_health(container, info) == (False, "")
@@ -416,7 +418,7 @@ class TestSkippedCustomHealthChecks:
     ):
         container, info = make_container(name="web", health={"status": "unhealthy"})
         docker_client.add_container(container, info)
-        docker_client.health_results["web"] = None
+        docker_client.health_results["web"] = SkipReason.HOST_NETWORK
         self._add_check("http")
 
         needs_restart, reason = await engine._evaluate_container_health(container, info)
@@ -429,7 +431,7 @@ class TestSkippedCustomHealthChecks:
     ):
         container, info = make_container(name="web", health={"status": "unhealthy"})
         docker_client.add_container(container, info)
-        docker_client.health_results["web"] = None
+        docker_client.health_results["web"] = SkipReason.HOST_NETWORK
         self._add_check("http")
 
         with patch.object(
@@ -443,21 +445,33 @@ class TestSkippedCustomHealthChecks:
         assert len(events) == 1
         assert "Could not save the health_check_skipped event for container web" in caplog.text
 
+    @pytest.mark.parametrize(
+        ("reason", "message"),
+        [
+            (
+                SkipReason.HOST_NETWORK,
+                "Custom http health check skipped: the container uses host networking, so "
+                "Autoheal cannot reach it. Use an exec or Docker health check instead",
+            ),
+            (
+                SkipReason.NO_SHARED_NETWORK,
+                "Custom http health check skipped: Autoheal and the container share no Docker "
+                "network, so Autoheal cannot reach it. Add the container's network to "
+                "Autoheal, or use an exec or Docker health check instead",
+            ),
+        ],
+    )
     async def test_skip_is_logged_and_recorded_once_per_container(
-        self, engine, docker_client, caplog
+        self, engine, docker_client, caplog, reason, message
     ):
         container, info = make_container(name="web", container_id="c" * 64)
         docker_client.add_container(container, info)
-        docker_client.health_results["web"] = None
+        docker_client.health_results["web"] = reason
         self._add_check("http")
 
         for _ in range(3):
             await engine._evaluate_container_health(container, info)
 
-        message = (
-            "Custom http health check skipped: the container uses host networking, so Autoheal "
-            "cannot reach it. Use an exec or Docker health check instead"
-        )
         events = [e for e in config_manager.get_events() if e.event_type == "health_check_skipped"]
         assert len(events) == 1
         event = events[0]
@@ -474,7 +488,7 @@ class TestSkippedCustomHealthChecks:
     async def test_skip_is_reported_again_when_the_check_type_changes(self, engine, docker_client):
         container, info = make_container(name="web")
         docker_client.add_container(container, info)
-        docker_client.health_results["web"] = None
+        docker_client.health_results["web"] = SkipReason.HOST_NETWORK
 
         for check_type in ("http", "tcp"):
             self._add_check(check_type)
@@ -483,11 +497,33 @@ class TestSkippedCustomHealthChecks:
         events = [e for e in config_manager.get_events() if e.event_type == "health_check_skipped"]
         assert [e.message.split()[1] for e in events] == ["http", "tcp"]
 
+    async def test_skip_is_reported_again_when_the_reason_changes(self, engine, docker_client):
+        container, info = make_container(name="web", container_id="c" * 64)
+        docker_client.add_container(container, info)
+        self._add_check("tcp")
+
+        for reason in (
+            SkipReason.NO_SHARED_NETWORK,
+            SkipReason.NO_SHARED_NETWORK,
+            SkipReason.HOST_NETWORK,
+            SkipReason.HOST_NETWORK,
+        ):
+            docker_client.health_results["web"] = reason
+            await engine._evaluate_container_health(container, info)
+
+        assert [e.message.split(": ", 1)[1].split(",")[0] for e in self._skip_events()] == [
+            "Autoheal and the container share no Docker network",
+            "the container uses host networking",
+        ]
+        assert engine._health_evaluator._skipped_checks == {
+            "c" * 64: ("tcp", SkipReason.HOST_NETWORK)
+        }
+
     async def test_skips_of_different_containers_are_reported_separately(
         self, engine, docker_client
     ):
-        docker_client.health_results["web"] = None
-        docker_client.health_results["db"] = None
+        docker_client.health_results["web"] = SkipReason.HOST_NETWORK
+        docker_client.health_results["db"] = SkipReason.HOST_NETWORK
         for name, container_id in (("web", "a" * 64), ("db", "b" * 64)):
             container, info = make_container(name=name, container_id=container_id)
             docker_client.add_container(container, info)
@@ -506,7 +542,7 @@ class TestSkippedCustomHealthChecks:
         docker_client.add_container(container, info)
         self._add_check("tcp")
 
-        for result in (None, ran, None):
+        for result in (SkipReason.HOST_NETWORK, ran, SkipReason.HOST_NETWORK):
             docker_client.health_results["web"] = result
             await engine._evaluate_container_health(container, info)
 
@@ -523,7 +559,7 @@ class TestSkippedCustomHealthChecks:
         """A skip of http, then a run of exec, then a skip of http again is a new skip."""
         container, info = make_container(name="web")
         docker_client.add_container(container, info)
-        docker_client.health_results["web"] = None
+        docker_client.health_results["web"] = SkipReason.HOST_NETWORK
         self._add_check("http")
         await engine._evaluate_container_health(container, info)
 
@@ -533,7 +569,7 @@ class TestSkippedCustomHealthChecks:
         )
         await engine._evaluate_container_health(container, info)
 
-        docker_client.health_results["web"] = None
+        docker_client.health_results["web"] = SkipReason.HOST_NETWORK
         self._add_check("http")
         await engine._evaluate_container_health(container, info)
 
@@ -542,7 +578,7 @@ class TestSkippedCustomHealthChecks:
     async def test_skip_is_reported_again_after_the_check_is_deleted(self, engine, docker_client):
         container, info = make_container(name="web")
         docker_client.add_container(container, info)
-        docker_client.health_results["web"] = None
+        docker_client.health_results["web"] = SkipReason.HOST_NETWORK
         self._add_check("http")
         await engine._evaluate_container_health(container, info)
 
@@ -557,8 +593,8 @@ class TestSkippedCustomHealthChecks:
         self, engine, docker_client
     ):
         evaluator = engine._health_evaluator
-        docker_client.health_results["web"] = None
-        docker_client.health_results["db"] = None
+        docker_client.health_results["web"] = SkipReason.HOST_NETWORK
+        docker_client.health_results["db"] = SkipReason.HOST_NETWORK
         pairs = []
         for name, container_id in (("web", "a" * 64), ("db", "b" * 64)):
             container, info = make_container(name=name, container_id=container_id)
@@ -572,7 +608,7 @@ class TestSkippedCustomHealthChecks:
 
         evaluator.forget_absent({"a" * 64, None})
 
-        assert evaluator._skipped_checks == {"a" * 64: "tcp"}
+        assert evaluator._skipped_checks == {"a" * 64: ("tcp", SkipReason.HOST_NETWORK)}
         # The kept container stays quiet; the forgotten one is reported when it returns.
         for container, info in pairs:
             await engine._evaluate_container_health(container, info)
@@ -585,7 +621,7 @@ class TestSkippedCustomHealthChecks:
         other, other_info = make_container(name="api", container_id="c" * 64)
         docker_client.add_container(web, web_info)
         docker_client.add_container(other, other_info)
-        docker_client.health_results["web"] = None
+        docker_client.health_results["web"] = SkipReason.HOST_NETWORK
         self._add_check("tcp")
         await engine._check_containers()
         assert list(engine._health_evaluator._skipped_checks) == ["a" * 64]
@@ -612,12 +648,13 @@ class TestSkippedCustomHealthChecks:
             "Custom health check failed (tcp)",
         )
 
+    @pytest.mark.parametrize("reason", list(SkipReason))
     async def test_skipped_check_never_restarts_backs_off_or_quarantines(
-        self, engine, docker_client
+        self, engine, docker_client, reason
     ):
         container, info = make_container(name="web")
         docker_client.add_container(container, info)
-        docker_client.health_results["web"] = None
+        docker_client.health_results["web"] = reason
         self._add_check("http")
 
         for _ in range(10):
