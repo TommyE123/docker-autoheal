@@ -23,45 +23,48 @@ import {
 // Effective Uptime Kuma status shared by the badge and the column sort: a
 // missing status means not mapped (4), or unknown (6) when a monitor is mapped.
 const getUptimeKumaStatus = (container) =>
-  container.uptime_kuma_status === null ||
-  container.uptime_kuma_status === undefined
-    ? container.uptime_kuma_monitor_name
-      ? 6
-      : 4
-    : container.uptime_kuma_status;
+  container.uptime_kuma_status ?? (container.uptime_kuma_monitor_name ? 6 : 4);
+
+const isMissingSortValue = (value) =>
+  value === null || value === undefined || value === "";
 
 // Sortable columns and how to read and compare their values. "number" columns
 // compare numerically; the rest compare as case-insensitive text.
 const SORT_COLUMNS = {
-  name: { value: (container) => container.name, type: "text" },
-  id: { value: (container) => container.id, type: "text" },
-  image: { value: (container) => container.image, type: "text" },
-  status: { value: (container) => container.status, type: "text" },
-  health: { value: (container) => container.health?.status, type: "text" },
-  kuma: { value: getUptimeKumaStatus, type: "number" },
+  name: { label: "Name", value: (container) => container.name, type: "text" },
+  id: { label: "ID", value: (container) => container.id, type: "text" },
+  image: {
+    label: "Image",
+    value: (container) => container.image,
+    type: "text",
+  },
+  status: {
+    label: "Status",
+    value: (container) => container.status,
+    type: "text",
+  },
+  health: {
+    label: "Health",
+    value: (container) => container.health?.status,
+    type: "text",
+  },
+  kuma: { label: "Kuma Status", value: getUptimeKumaStatus, type: "number" },
   monitored: {
+    label: "Monitored",
     value: (container) => (container.monitored ? 1 : 0),
     type: "number",
   },
   restarts: {
+    label: "Restarts",
     value: (container) => {
-      const count = Number(container.restart_count);
-      if (
-        container.restart_count === null ||
-        container.restart_count === undefined ||
-        container.restart_count === "" ||
-        !Number.isFinite(count)
-      ) {
-        return null;
-      }
-      return count;
+      const count = isMissingSortValue(container.restart_count)
+        ? null
+        : Number(container.restart_count);
+      return Number.isFinite(count) ? count : null;
     },
     type: "number",
   },
 };
-
-const isMissingSortValue = (value) =>
-  value === null || value === undefined || value === "";
 
 // Case-insensitive and locale-independent, so ordering is the same in every
 // browser and in tests.
@@ -81,8 +84,7 @@ const compareContainers = (a, b, column, direction) => {
 
   // Missing values stay at the bottom in both directions.
   if (aMissing || bMissing) {
-    if (aMissing && bMissing) return compareText(a.name, b.name);
-    return aMissing ? 1 : -1;
+    return Number(aMissing) - Number(bMissing) || compareText(a.name, b.name);
   }
 
   const result =
@@ -98,7 +100,7 @@ const compareContainers = (a, b, column, direction) => {
 };
 
 const sortContainers = (containers, sort) => {
-  const column = SORT_COLUMNS[sort.key] ?? SORT_COLUMNS.name;
+  const column = SORT_COLUMNS[sort.key];
   return [...containers].sort((a, b) =>
     compareContainers(a, b, column, sort.direction),
   );
@@ -108,11 +110,8 @@ const sortContainers = (containers, sort) => {
 // the arrow shows only on the active column.
 function SortableHeader({ column, label, sort, onSort }) {
   const active = sort.key === column;
-  const ariaSort = active
-    ? sort.direction === "asc"
-      ? "ascending"
-      : "descending"
-    : "none";
+  const asc = sort.direction === "asc";
+  const ariaSort = active ? (asc ? "ascending" : "descending") : "none";
   return (
     <th aria-sort={ariaSort}>
       <button
@@ -123,11 +122,7 @@ function SortableHeader({ column, label, sort, onSort }) {
         {label}
         {active && (
           <i
-            className={`bi ${
-              sort.direction === "asc"
-                ? "bi-caret-up-fill"
-                : "bi-caret-down-fill"
-            } ms-1 small`}
+            className={`bi ${asc ? "bi-caret-up-fill" : "bi-caret-down-fill"} ms-1 small`}
             aria-hidden="true"
           ></i>
         )}
@@ -469,54 +464,15 @@ function ContainersPage() {
                     onChange={toggleSelectAll}
                   />
                 </th>
-                <SortableHeader
-                  column="name"
-                  label="Name"
-                  sort={sort}
-                  onSort={handleSort}
-                />
-                <SortableHeader
-                  column="id"
-                  label="ID"
-                  sort={sort}
-                  onSort={handleSort}
-                />
-                <SortableHeader
-                  column="image"
-                  label="Image"
-                  sort={sort}
-                  onSort={handleSort}
-                />
-                <SortableHeader
-                  column="status"
-                  label="Status"
-                  sort={sort}
-                  onSort={handleSort}
-                />
-                <SortableHeader
-                  column="health"
-                  label="Health"
-                  sort={sort}
-                  onSort={handleSort}
-                />
-                <SortableHeader
-                  column="kuma"
-                  label="Kuma Status"
-                  sort={sort}
-                  onSort={handleSort}
-                />
-                <SortableHeader
-                  column="monitored"
-                  label="Monitored"
-                  sort={sort}
-                  onSort={handleSort}
-                />
-                <SortableHeader
-                  column="restarts"
-                  label="Restarts"
-                  sort={sort}
-                  onSort={handleSort}
-                />
+                {Object.entries(SORT_COLUMNS).map(([key, { label }]) => (
+                  <SortableHeader
+                    key={key}
+                    column={key}
+                    label={label}
+                    sort={sort}
+                    onSort={handleSort}
+                  />
+                ))}
                 <th>Actions</th>
               </tr>
             </thead>

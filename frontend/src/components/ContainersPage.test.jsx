@@ -1212,6 +1212,28 @@ describe("ContainersPage", () => {
       expect(header("Restarts")).toHaveAttribute("aria-sort", "descending");
     });
 
+    it("breaks ties on Name A-Z in both directions, including identical names", async () => {
+      const user = userEvent.setup();
+      getContainers.mockResolvedValue({
+        data: [
+          { ...containers[0], id: "a", name: "zeta", status: "running" },
+          { ...containers[0], id: "b", name: "Alpha", status: "running" },
+          { ...containers[0], id: "c", name: "alpha", status: "running" },
+          { ...containers[0], id: "d", name: "mid", status: "exited" },
+        ],
+      });
+
+      renderWithQueryClient(<ContainersPage />);
+      await screen.findByText("zeta");
+
+      const status = screen.getByRole("button", { name: "Status" });
+      await user.click(status);
+      expect(rowNames()).toEqual(["mid", "Alpha", "alpha", "zeta"]);
+
+      await user.click(status);
+      expect(rowNames()).toEqual(["Alpha", "alpha", "zeta", "mid"]);
+    });
+
     it("keeps only the selection and Actions columns non-sortable", async () => {
       getContainers.mockResolvedValue({ data: containers });
 
