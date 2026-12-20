@@ -61,7 +61,9 @@ If containers are being quarantined too aggressively, increase `cooldown_seconds
 
 If the container has a custom `http` or `tcp` check, make sure it shares a Docker network with
 Autoheal: see [Custom health checks](health-checks.md#custom-health-checks). Without a shared
-network the check is skipped, and a `health_check_skipped` event says why.
+network a `tcp` or `localhost` `http` check is skipped, and a `health_check_skipped` event says
+why. An `http` check with another host is not skipped and can keep failing, and so can a `tcp` or
+`localhost` `http` check when Autoheal cannot identify its own container.
 
 ## Restart count looks wrong / doesn't match Docker
 

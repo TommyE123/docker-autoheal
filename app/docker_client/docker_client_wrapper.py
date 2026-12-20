@@ -678,19 +678,14 @@ class DockerClientWrapper:
             return SkipReason.NO_SHARED_NETWORK
         return _first_ip(container.name, shared)
 
-    def _probe_ip(
-        self, container: Container, *, shared_only: bool
-    ) -> str | SkipReason | Literal[False]:
+    def _probe_ip(self, container: Container) -> str | SkipReason | Literal[False]:
         """The address an http or tcp check connects to, or the check's result if it cannot run.
 
-        A container on host networking is skipped first. With ``shared_only`` the address is on
-        a network Autoheal shares with the container (see ``_reachable_ip``); otherwise it is the
-        container's first network address. False when the container has no usable address.
+        The address is on a network Autoheal shares with the container (see
+        ``_reachable_ip``). False when the container has no usable address. Callers skip a
+        container on host networking first.
         """
-        if _uses_host_networking(container):
-            return SkipReason.HOST_NETWORK
-        ip_address = self._reachable_ip(container) if shared_only else _container_ip(container)
-        return ip_address or False
+        return self._reachable_ip(container) or False
 
     def check_http_health(
         self,
@@ -712,13 +707,15 @@ class DockerClientWrapper:
         """
         try:
             container.reload()
+            # Before the endpoint is parsed, so a host-network container is always skipped
+            if _uses_host_networking(container):
+                return SkipReason.HOST_NETWORK
             # Only a localhost endpoint is sent to the container's address. An explicit host
-            # is requested as written, so whether Autoheal shares a network does not matter.
-            loopback = _is_loopback_endpoint(endpoint)
-            ip_address = self._probe_ip(container, shared_only=loopback)
-            if ip_address is False or isinstance(ip_address, SkipReason):
-                return ip_address
-            if loopback:
+            # is requested as written: it needs neither that address nor a shared network.
+            if _is_loopback_endpoint(endpoint):
+                ip_address = self._probe_ip(container)
+                if ip_address is False or isinstance(ip_address, SkipReason):
+                    return ip_address
                 endpoint = _rewrite_loopback_host(endpoint, ip_address)
 
             # Do not follow redirects: compare the configured endpoint's own status, and never
@@ -766,7 +763,9 @@ class DockerClientWrapper:
         """
         try:
             container.reload()
-            ip_address = self._probe_ip(container, shared_only=True)
+            if _uses_host_networking(container):
+                return SkipReason.HOST_NETWORK
+            ip_address = self._probe_ip(container)
             if ip_address is False or isinstance(ip_address, SkipReason):
                 return ip_address
 

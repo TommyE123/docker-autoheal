@@ -1429,6 +1429,22 @@ class TestSharedNetworkSelection:
         )
         sdk_client.containers.get.assert_not_called()
 
+    def test_explicit_http_host_needs_no_address_of_the_container(self, wrapper, sdk_client):
+        # A container on another's network reports no networks of its own.
+        target = networked("web", {}, mode=f"container:{OWNER_ID}")
+
+        assert http_probe(wrapper, target, "http://web.example:8080/health") == (
+            True,
+            ["http://web.example:8080/health"],
+        )
+        sdk_client.containers.get.assert_not_called()
+
+    def test_host_networked_target_is_skipped_before_the_endpoint_is_parsed(self, wrapper):
+        # urlsplit raises ValueError for this endpoint, which would otherwise fail the check.
+        target = networked("web", {"host": net("id-host")}, mode="host")
+
+        assert http_probe(wrapper, target, "http://[::1/health") == (SkipReason.HOST_NETWORK, [])
+
     @pytest.mark.parametrize("status", [200, 503])
     def test_http_status_on_a_shared_network_decides_the_result(self, wrapper, sdk_client, status):
         serve_containers(sdk_client, own({"neta": net("id-a")}))

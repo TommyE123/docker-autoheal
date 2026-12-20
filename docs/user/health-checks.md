@@ -101,16 +101,19 @@ the configured endpoint itself (for example `302`). Only a host of exactly `loca
 network with the container. A `localhost` endpoint only works when they share one: with Compose,
 add the container's network to Autoheal's `networks:`. Autoheal uses an address on a shared
 network, whichever network Docker lists first. An `http` endpoint with any other host is
-requested as written. If the container shares no network with Autoheal, or uses host networking
-(`network_mode: host`), the check is skipped, not failed: it never causes a restart, backoff or
-quarantine, and the container is judged by its Docker health status and exit code as if it had
-no custom check. Autoheal logs a warning with the reason and records a `health_check_skipped`
-event once for the container. It records another event if the check type or the reason changes.
-If the check runs or is removed, it records another event the next time the check is skipped.
-That event appears in the event log only and is never sent as a notification. Use an `exec`
-check or a Docker `HEALTHCHECK` instead. When Autoheal cannot identify its own container (it
-runs outside Docker or talks to a remote daemon) or itself uses host networking, it uses the
-container's first network address, as earlier versions did.
+requested as written, so it can still fail and restart the container without a shared network.
+A check is skipped, not failed, when the container uses host networking (`network_mode: host`),
+or when it is a `tcp` check or a `localhost` `http` check and the container shares no network
+with Autoheal. A skipped check never causes a restart, backoff or quarantine, and the container
+is judged by its Docker health status and exit code as if it had no custom check. Autoheal logs
+a warning with the reason and records a `health_check_skipped` event once for the container. It
+records another event if the check type or the reason changes. If the check runs or is removed,
+it records another event the next time the check is skipped. That event appears in the event log
+only and is never sent as a notification. Use an `exec` check or a Docker `HEALTHCHECK` instead.
+When Autoheal cannot identify its own container (it runs outside Docker or talks to a remote
+daemon) or itself uses host networking, it cannot tell which networks it shares, so a check uses
+the container's first network address, as earlier versions did, and fails rather than being
+skipped if that network is unreachable.
 An `exec` check that has not finished after `timeout_seconds` is reported as failed, although
 Docker cannot stop the command, so it may keep running inside the container. Until it
 finishes, later checks of the same container and command fail without starting another one.
