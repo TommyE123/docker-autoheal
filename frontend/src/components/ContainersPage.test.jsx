@@ -73,7 +73,7 @@ describe("ContainersPage", () => {
 
     await screen.findByText("web-app");
 
-    await user.click(screen.getByRole("button", { name: /restart/i }));
+    await user.click(screen.getByRole("button", { name: "Restart web-app" }));
     await user.click(screen.getByRole("button", { name: /^confirm$/i }));
 
     await waitFor(() =>
@@ -554,7 +554,9 @@ describe("ContainersPage", () => {
       renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
 
-      await user.click(screen.getAllByRole("checkbox")[1]);
+      await user.click(
+        screen.getByRole("checkbox", { name: "Select web-app" }),
+      );
       await user.click(
         screen.getByRole("button", { name: /disable auto-heal/i }),
       );
@@ -933,6 +935,406 @@ describe("ContainersPage", () => {
 
       await act(async () => resolve({}));
       expect(button).toBeEnabled();
+    });
+  });
+
+  describe("sorting", () => {
+    const header = (name) => screen.getByRole("columnheader", { name });
+    const rowNames = () =>
+      screen
+        .getAllByRole("row")
+        .slice(1)
+        .map((row) => within(row).getAllByRole("cell")[1].textContent);
+
+    it("sorts containers by name A-Z by default", async () => {
+      getContainers.mockResolvedValue({
+        data: [
+          { ...containers[0], id: "c", name: "web-app" },
+          { ...containers[0], id: "a", name: "api" },
+          { ...containers[0], id: "b", name: "db" },
+        ],
+      });
+
+      renderWithQueryClient(<ContainersPage />);
+
+      await screen.findByText("web-app");
+      expect(rowNames()).toEqual(["api", "db", "web-app"]);
+      expect(header("Name")).toHaveAttribute("aria-sort", "ascending");
+      expect(header("Name").querySelector("i")).toHaveClass("bi-caret-up-fill");
+    });
+
+    it("toggles sort direction when the active heading is clicked", async () => {
+      const user = userEvent.setup();
+      getContainers.mockResolvedValue({
+        data: [
+          { ...containers[0], id: "a", name: "api" },
+          { ...containers[0], id: "b", name: "db" },
+          { ...containers[0], id: "c", name: "web-app" },
+        ],
+      });
+
+      renderWithQueryClient(<ContainersPage />);
+      await screen.findByText("api");
+
+      const name = screen.getByRole("button", { name: "Name" });
+      await user.click(name);
+      expect(rowNames()).toEqual(["web-app", "db", "api"]);
+      expect(header("Name")).toHaveAttribute("aria-sort", "descending");
+      expect(header("Name").querySelector("i")).toHaveClass(
+        "bi-caret-down-fill",
+      );
+
+      await user.click(name);
+      expect(rowNames()).toEqual(["api", "db", "web-app"]);
+      expect(header("Name")).toHaveAttribute("aria-sort", "ascending");
+      expect(header("Name").querySelector("i")).toHaveClass("bi-caret-up-fill");
+    });
+
+    it("sorts by a new column ascending and replaces the previous sort", async () => {
+      const user = userEvent.setup();
+      getContainers.mockResolvedValue({
+        data: [
+          { ...containers[0], id: "c3", name: "alpha" },
+          { ...containers[0], id: "A1", name: "beta" },
+          { ...containers[0], id: "b2", name: "gamma" },
+        ],
+      });
+
+      renderWithQueryClient(<ContainersPage />);
+      await screen.findByText("alpha");
+
+      await user.click(screen.getByRole("button", { name: "Name" }));
+      expect(rowNames()).toEqual(["gamma", "beta", "alpha"]);
+
+      await user.click(screen.getByRole("button", { name: "ID" }));
+      expect(rowNames()).toEqual(["beta", "gamma", "alpha"]);
+      expect(header("ID")).toHaveAttribute("aria-sort", "ascending");
+      expect(header("Name")).toHaveAttribute("aria-sort", "none");
+      expect(header("Name").querySelector("i")).toBeNull();
+    });
+
+    it("sorts text columns case-insensitively", async () => {
+      const user = userEvent.setup();
+      getContainers.mockResolvedValue({
+        data: [
+          { ...containers[0], id: "a", name: "one", image: "redis:7" },
+          { ...containers[0], id: "b", name: "two", image: "Alpine:3" },
+          { ...containers[0], id: "c", name: "three", image: "nginx:latest" },
+        ],
+      });
+
+      renderWithQueryClient(<ContainersPage />);
+      await screen.findByText("one");
+
+      await user.click(screen.getByRole("button", { name: "Image" }));
+
+      expect(rowNames()).toEqual(["two", "three", "one"]);
+      expect(header("Image")).toHaveAttribute("aria-sort", "ascending");
+    });
+
+    it("sorts the Status column alphabetically", async () => {
+      const user = userEvent.setup();
+      getContainers.mockResolvedValue({
+        data: [
+          { ...containers[0], id: "a", name: "running-one", status: "running" },
+          { ...containers[0], id: "b", name: "exited-one", status: "exited" },
+          { ...containers[0], id: "c", name: "created-one", status: "created" },
+        ],
+      });
+
+      renderWithQueryClient(<ContainersPage />);
+      await screen.findByText("running-one");
+
+      await user.click(screen.getByRole("button", { name: "Status" }));
+
+      expect(rowNames()).toEqual(["created-one", "exited-one", "running-one"]);
+      expect(header("Status")).toHaveAttribute("aria-sort", "ascending");
+    });
+
+    it("sorts Health alphabetically and keeps missing health last", async () => {
+      const user = userEvent.setup();
+      getContainers.mockResolvedValue({
+        data: [
+          { ...containers[0], id: "a", name: "no-health", health: null },
+          {
+            ...containers[0],
+            id: "b",
+            name: "unhealthy-one",
+            health: { status: "unhealthy" },
+          },
+          {
+            ...containers[0],
+            id: "c",
+            name: "healthy-one",
+            health: { status: "healthy" },
+          },
+          {
+            ...containers[0],
+            id: "d",
+            name: "starting-one",
+            health: { status: "starting" },
+          },
+        ],
+      });
+
+      renderWithQueryClient(<ContainersPage />);
+      await screen.findByText("no-health");
+
+      const health = screen.getByRole("button", { name: "Health" });
+      await user.click(health);
+      expect(rowNames()).toEqual([
+        "healthy-one",
+        "starting-one",
+        "unhealthy-one",
+        "no-health",
+      ]);
+      expect(header("Health")).toHaveAttribute("aria-sort", "ascending");
+
+      await user.click(health);
+      expect(rowNames()).toEqual([
+        "unhealthy-one",
+        "starting-one",
+        "healthy-one",
+        "no-health",
+      ]);
+      expect(header("Health")).toHaveAttribute("aria-sort", "descending");
+    });
+
+    it("sorts Kuma Status by its effective status code", async () => {
+      const user = userEvent.setup();
+      getContainers.mockResolvedValue({
+        data: [
+          {
+            ...containers[0],
+            id: "a",
+            name: "container-unknown",
+            uptime_kuma_status: null,
+            uptime_kuma_monitor_name: "mon",
+          },
+          {
+            ...containers[0],
+            id: "b",
+            name: "container-up",
+            uptime_kuma_status: 1,
+            uptime_kuma_monitor_name: "mon",
+          },
+          {
+            ...containers[0],
+            id: "c",
+            name: "container-not-mapped",
+            uptime_kuma_status: null,
+            uptime_kuma_monitor_name: null,
+          },
+          {
+            ...containers[0],
+            id: "d",
+            name: "container-down",
+            uptime_kuma_status: 0,
+            uptime_kuma_monitor_name: "mon",
+          },
+          {
+            ...containers[0],
+            id: "e",
+            name: "container-disabled",
+            uptime_kuma_status: 5,
+            uptime_kuma_monitor_name: "mon",
+          },
+        ],
+      });
+
+      renderWithQueryClient(<ContainersPage />);
+      await screen.findByText("container-unknown");
+
+      await user.click(screen.getByRole("button", { name: "Kuma Status" }));
+
+      expect(rowNames()).toEqual([
+        "container-down",
+        "container-up",
+        "container-not-mapped",
+        "container-disabled",
+        "container-unknown",
+      ]);
+      expect(header("Kuma Status")).toHaveAttribute("aria-sort", "ascending");
+    });
+
+    it("sorts Monitored with unmonitored containers first when ascending", async () => {
+      const user = userEvent.setup();
+      getContainers.mockResolvedValue({
+        data: [
+          {
+            ...containers[0],
+            id: "a",
+            name: "monitored-one",
+            monitored: true,
+          },
+          {
+            ...containers[0],
+            id: "b",
+            name: "unmonitored-one",
+            monitored: false,
+          },
+        ],
+      });
+
+      renderWithQueryClient(<ContainersPage />);
+      await screen.findByText("monitored-one");
+
+      const monitored = screen.getByRole("button", { name: "Monitored" });
+      await user.click(monitored);
+      expect(rowNames()).toEqual(["unmonitored-one", "monitored-one"]);
+      expect(header("Monitored")).toHaveAttribute("aria-sort", "ascending");
+
+      await user.click(monitored);
+      expect(rowNames()).toEqual(["monitored-one", "unmonitored-one"]);
+    });
+
+    it("sorts Restarts numerically and keeps missing counts last", async () => {
+      const user = userEvent.setup();
+      getContainers.mockResolvedValue({
+        data: [
+          { ...containers[0], id: "a", name: "ten", restart_count: 10 },
+          { ...containers[0], id: "b", name: "missing", restart_count: null },
+          { ...containers[0], id: "c", name: "two", restart_count: 2 },
+          { ...containers[0], id: "d", name: "one", restart_count: 1 },
+        ],
+      });
+
+      renderWithQueryClient(<ContainersPage />);
+      await screen.findByText("ten");
+
+      const restarts = screen.getByRole("button", { name: "Restarts" });
+      await user.click(restarts);
+      expect(rowNames()).toEqual(["one", "two", "ten", "missing"]);
+      expect(header("Restarts")).toHaveAttribute("aria-sort", "ascending");
+
+      await user.click(restarts);
+      expect(rowNames()).toEqual(["ten", "two", "one", "missing"]);
+      expect(header("Restarts")).toHaveAttribute("aria-sort", "descending");
+    });
+
+    it("keeps only the selection and Actions columns non-sortable", async () => {
+      getContainers.mockResolvedValue({ data: containers });
+
+      renderWithQueryClient(<ContainersPage />);
+      await screen.findByText("web-app");
+
+      const headers = screen.getAllByRole("columnheader");
+      const [selection] = headers;
+      expect(selection).not.toHaveAttribute("aria-sort");
+      expect(within(selection).queryByRole("button")).not.toBeInTheDocument();
+
+      const actions = header("Actions");
+      expect(actions).not.toHaveAttribute("aria-sort");
+      expect(within(actions).queryByRole("button")).not.toBeInTheDocument();
+
+      const sortableHeaders = headers.filter((th) =>
+        within(th).queryByRole("button"),
+      );
+      expect(sortableHeaders).toHaveLength(8);
+    });
+
+    it("keeps the sort when the list updates through polling", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        getContainers
+          .mockResolvedValueOnce({
+            data: [
+              { ...containers[0], id: "a", name: "alpha" },
+              { ...containers[0], id: "b", name: "beta" },
+            ],
+          })
+          .mockResolvedValue({
+            data: [
+              { ...containers[0], id: "a", name: "alpha" },
+              { ...containers[0], id: "c", name: "gamma" },
+              { ...containers[0], id: "b", name: "beta" },
+            ],
+          });
+
+        renderWithQueryClient(<ContainersPage />);
+        await screen.findByText("alpha");
+
+        await user.click(screen.getByRole("button", { name: "Name" }));
+        expect(rowNames()).toEqual(["beta", "alpha"]);
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5000);
+        });
+
+        expect(rowNames()).toEqual(["gamma", "beta", "alpha"]);
+        expect(header("Name")).toHaveAttribute("aria-sort", "descending");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps the sort when the list is refreshed manually", async () => {
+      const user = userEvent.setup();
+      getContainers
+        .mockResolvedValueOnce({
+          data: [
+            { ...containers[0], id: "a", name: "alpha" },
+            { ...containers[0], id: "b", name: "beta" },
+          ],
+        })
+        .mockResolvedValue({
+          data: [
+            { ...containers[0], id: "a", name: "alpha" },
+            { ...containers[0], id: "c", name: "gamma" },
+            { ...containers[0], id: "b", name: "beta" },
+          ],
+        });
+
+      renderWithQueryClient(<ContainersPage />);
+      await screen.findByText("alpha");
+
+      await user.click(screen.getByRole("button", { name: "Name" }));
+      await user.click(screen.getByRole("button", { name: /refresh/i }));
+
+      await screen.findByText("gamma");
+      expect(rowNames()).toEqual(["gamma", "beta", "alpha"]);
+      expect(header("Name")).toHaveAttribute("aria-sort", "descending");
+    });
+
+    it("keeps selection and row actions on the right container after sorting", async () => {
+      const user = userEvent.setup();
+      getContainers.mockResolvedValue({
+        data: [
+          { ...containers[0], id: "abc123", name: "web-app" },
+          { ...containers[0], id: "def456", name: "db" },
+        ],
+      });
+      updateContainerSelection.mockResolvedValue({});
+      restartContainer.mockResolvedValue({});
+
+      renderWithQueryClient(<ContainersPage />);
+      await screen.findByText("web-app");
+
+      // Sorting desc puts web-app first; selection still targets its id.
+      await user.click(screen.getByRole("button", { name: "Name" }));
+      expect(rowNames()).toEqual(["web-app", "db"]);
+
+      await user.click(
+        screen.getByRole("checkbox", { name: "Select web-app" }),
+      );
+      await user.click(
+        screen.getByRole("button", { name: /enable auto-heal/i }),
+      );
+      await waitFor(() =>
+        expect(updateContainerSelection).toHaveBeenCalledWith(["abc123"], true),
+      );
+
+      // Row actions stay with their row after sorting.
+      await user.click(
+        within(screen.getAllByRole("row")[2]).getByRole("button", {
+          name: "Restart db",
+        }),
+      );
+      await user.click(screen.getByRole("button", { name: /^confirm$/i }));
+      await waitFor(() =>
+        expect(restartContainer).toHaveBeenCalledWith("def456"),
+      );
     });
   });
 });
