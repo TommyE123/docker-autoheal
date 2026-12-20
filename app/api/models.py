@@ -67,7 +67,7 @@ class SystemStatus(BaseModel):
 
 
 class ActionResult(BaseModel):
-    """Outcome of a request that changes state: a ``status`` and a ``message``."""
+    """Outcome of an action: a ``status`` and a ``message``."""
 
     status: str
     message: str
