@@ -606,6 +606,25 @@ class MonitoringEngine:
         except Exception as e:
             logger.error("Error auto-unquarantining container %s: %s", container_name, e)
 
+    async def _current_status(self, container: Container) -> str:
+        """Re-read the container's Docker status. It is empty when inspection fails."""
+        info = await asyncio.to_thread(self.docker_client.get_container_info, container)
+        return str(info.get("state", {}).get("Status", "")).lower()
+
+    def _restore_skipped_restart(
+        self, recovery_id: str, backoff_before: int | None, wait_before: tuple
+    ) -> None:
+        """Put back the delay and the restart wait of a restart that was skipped."""
+        if backoff_before is None:
+            self._recovery.backoff_delays.pop(recovery_id, None)
+        else:
+            self._recovery.backoff_delays[recovery_id] = backoff_before
+        next_allowed, owner, seen = wait_before
+        if next_allowed is not None and seen is not None:
+            self._recovery.next_allowed_restart[recovery_id] = next_allowed
+            self._recovery.restart_wait_owner[recovery_id] = owner
+            self._recovery.restart_wait_seen[recovery_id] = seen
+
     async def _handle_container_restart(
         self, container: Container, info: dict, reason: str
     ) -> None:
@@ -710,6 +729,20 @@ class MonitoringEngine:
         )
         self._recovery.clear_restart_wait(recovery_id)
 
+        # The status read at evaluation is stale after a health check or Uptime Kuma query, so
+        # read it again. The manual restart route does not check, so a user can still restart a
+        # paused container. A failed inspection reports no status and the restart goes ahead.
+        current_status = await self._current_status(container)
+        if current_status in ("paused", "created"):
+            logger.info(
+                "Not restarting container %s (recovery_id: %s): it is now %s",
+                container_name,
+                recovery_id,
+                current_status,
+            )
+            self._restore_skipped_restart(recovery_id, backoff_before, wait_before)
+            return
+
         # Perform restart
         logger.info(
             "Restarting container %s (recovery_id: %s, reason: %s)",
@@ -725,15 +758,7 @@ class MonitoringEngine:
                 container_name,
                 recovery_id,
             )
-            if backoff_before is None:
-                self._recovery.backoff_delays.pop(recovery_id, None)
-            else:
-                self._recovery.backoff_delays[recovery_id] = backoff_before
-            next_allowed, owner, seen = wait_before
-            if next_allowed is not None and seen is not None:
-                self._recovery.next_allowed_restart[recovery_id] = next_allowed
-                self._recovery.restart_wait_owner[recovery_id] = owner
-                self._recovery.restart_wait_seen[recovery_id] = seen
+            self._restore_skipped_restart(recovery_id, backoff_before, wait_before)
             return
         # Counted before the bookkeeping below, so a failure there cannot hide a real restart
         if success:
