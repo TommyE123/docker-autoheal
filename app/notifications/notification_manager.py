@@ -625,7 +625,7 @@ class NotificationManager:
             return self._fail(service, "no_session")
 
         try:
-            async with session.post(url, json=payload) as response:
+            async with session.post(url, json=payload, allow_redirects=False) as response:
                 if response.status not in _HTTP_SUCCESS:
                     logger.error("Telegram API failed with status %s", response.status)
                     return self._fail(service, "status", status=response.status, url=url)
@@ -807,7 +807,7 @@ class NotificationManager:
             return self._fail(service, "no_session")
 
         try:
-            async with session.post(url, data=payload) as response:
+            async with session.post(url, data=payload, allow_redirects=False) as response:
                 if response.status not in _HTTP_SUCCESS:
                     logger.error("Pushover failed with status %s", response.status)
                     return self._fail(service, "status", status=response.status, url=url)

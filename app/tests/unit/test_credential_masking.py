@@ -332,6 +332,172 @@ def test_restored_service_keeps_the_sent_name():
 
 
 # ---------------------------------------------------------------------------
+# Passwords in a server_url
+# ---------------------------------------------------------------------------
+
+URL_PASSWORD = "url-password-secret"
+SERVER_URL = f"https://proxy-user:{URL_PASSWORD}@gotify.invalid:8443/base?x=1#frag"
+MASKED_SERVER_URL = f"https://proxy-user:{PLACEHOLDER}@gotify.invalid:8443/base?x=1#frag"
+
+
+def _gotify(server_url: str | None = SERVER_URL, **fields: Any) -> NotificationService:
+    return NotificationService(
+        name="g", type="gotify", server_url=server_url, app_token="app-token-secret", **fields
+    )
+
+
+@pytest.mark.parametrize(
+    ("server_url", "masked"),
+    [
+        (SERVER_URL, MASKED_SERVER_URL),
+        ("http://:pw@host", f"http://:{PLACEHOLDER}@host"),
+        ("http://user:p:w@host/a@b", f"http://user:{PLACEHOLDER}@host/a@b"),
+        ("https:\t//u:p@gotify.invalid", f"https:\t//u:{PLACEHOLDER}@gotify.invalid"),
+        ("https:/\n/u:p@gotify.invalid", f"https:/\n/u:{PLACEHOLDER}@gotify.invalid"),
+        ("//u:p@gotify.invalid:8080", f"//u:{PLACEHOLDER}@gotify.invalid:8080"),
+        ("/\t/u:p@gotify.invalid", f"/\t/u:{PLACEHOLDER}@gotify.invalid"),
+        (" //u:p@gotify.invalid", f" //u:{PLACEHOLDER}@gotify.invalid"),
+        (" http://u:p@gotify.invalid", f" http://u:{PLACEHOLDER}@gotify.invalid"),
+        ("\x01//u:p@gotify.invalid", f"\x01//u:{PLACEHOLDER}@gotify.invalid"),
+        (" \x01 /\t/u:p@gotify.invalid", f" \x01 /\t/u:{PLACEHOLDER}@gotify.invalid"),
+        ("http://user@host", "http://user@host"),
+        ("http://user:@host", "http://user:@host"),
+        ("https://host:8080/a@b?c=d@e", "https://host:8080/a@b?c=d@e"),
+        ("not a url", "not a url"),
+        ("", ""),
+        (None, None),
+    ],
+)
+def test_mask_service_masks_only_a_password_in_the_server_url(server_url, masked):
+    service = _gotify(server_url)
+
+    assert mask_service(service).server_url == masked
+    assert service.server_url == server_url
+
+
+def test_mask_config_masks_a_server_url_password():
+    config = AutoHealConfig()
+    config.notifications.services = [_gotify()]
+
+    assert mask_config(config).notifications.services[0].server_url == MASKED_SERVER_URL
+
+
+@pytest.mark.parametrize("prefix", ["//", " //"])
+def test_a_masked_scheme_relative_server_url_is_restored_like_any_other(prefix):
+    stored = _gotify(f"{prefix}u:secret@gotify.invalid:8080/base")
+    incoming = _gotify(f"{prefix}u:********@gotify.invalid:8080/base")
+
+    assert restore_service(incoming, stored).server_url == stored.server_url
+    with pytest.raises(MaskedCredentialError):
+        restore_service(_gotify(f"{prefix}u:********@attacker.invalid:8080/base"), stored)
+
+
+def test_a_long_run_of_spaces_is_not_a_url_with_a_password():
+    # Linear-time guard: with backtracking quantifiers this input took tens of seconds.
+    value = " " * 100_000
+
+    assert mask_service(_gotify(value)).server_url == value
+
+
+def test_masked_server_url_keeps_the_stored_password_and_the_other_credentials():
+    stored = _gotify()
+    incoming = _gotify(MASKED_SERVER_URL)
+    incoming.app_token = PLACEHOLDER
+
+    restored = restore_service(incoming, stored)
+
+    assert restored.server_url == SERVER_URL
+    assert restored.app_token == "app-token-secret"
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        "http://proxy-user:********@gotify.invalid:8443/base?x=1#frag",
+        "https://other-user:********@gotify.invalid:8443/base?x=1#frag",
+        "https://proxy-user:********@attacker.invalid:8443/base?x=1#frag",
+        "https://proxy-user:********@gotify.invalid:9443/base?x=1#frag",
+        "https://proxy-user:********@gotify.invalid:8443/other?x=1#frag",
+        "https://proxy-user:********@gotify.invalid:8443/base?x=2#frag",
+        "https://proxy-user:********@gotify.invalid:8443/base?x=1#other",
+        "https://proxy-user:********@gotify.invalid:8443/base",
+        "https://proxy-user:********@gotify.invalid:8443/base?x=1#frag/",
+    ],
+    ids=[
+        "scheme",
+        "username",
+        "host",
+        "port",
+        "path",
+        "query",
+        "fragment",
+        "no-query-or-fragment",
+        "fragment-suffix",
+    ],
+)
+def test_masked_server_url_is_rejected_when_any_part_of_the_url_changes(changed):
+    with pytest.raises(MaskedCredentialError) as exc_info:
+        restore_service(_gotify(changed), _gotify())
+
+    assert str(exc_info.value) == _message("server_url")
+
+
+@pytest.mark.parametrize(
+    ("stored", "incoming_type", "headers"),
+    [
+        (None, "gotify", None),
+        (_gotify(), "ntfy", None),
+        (_gotify(), "gotify", {"Host": "evil.invalid"}),
+        (_gotify("https://gotify.invalid:8443/base?x=1#frag"), "gotify", None),
+    ],
+    ids=["new-service", "type-changed", "host-header-added", "stored-without-password"],
+)
+def test_masked_server_url_is_rejected_without_a_matching_stored_service(
+    stored, incoming_type, headers
+):
+    incoming = NotificationService(
+        name="g", type=incoming_type, server_url=MASKED_SERVER_URL, headers=headers
+    )
+
+    with pytest.raises(MaskedCredentialError) as exc_info:
+        restore_service(incoming, stored)
+
+    assert str(exc_info.value) == _message("server_url")
+
+
+def test_a_new_server_url_password_is_kept_and_other_credentials_still_restore():
+    new_url = "https://proxy-user:new-password@gotify.invalid:8443/base?x=1#frag"
+    incoming = _gotify(new_url)
+    incoming.app_token = PLACEHOLDER
+
+    restored = restore_service(incoming, _gotify())
+
+    assert restored.server_url == new_url
+    assert restored.app_token == "app-token-secret"
+
+
+def test_a_new_server_url_host_still_rejects_other_masked_credentials():
+    incoming = _gotify("https://proxy-user:new-password@attacker.invalid:8443/base")
+    incoming.app_token = PLACEHOLDER
+
+    with pytest.raises(MaskedCredentialError) as exc_info:
+        restore_service(incoming, _gotify())
+
+    assert str(exc_info.value) == _message("app_token")
+
+
+def test_removing_the_server_url_password_clears_it():
+    incoming = _gotify("https://proxy-user@gotify.invalid:8443/base?x=1#frag")
+
+    assert restore_service(incoming, _gotify()).server_url == incoming.server_url
+
+
+def test_userinfo_is_not_part_of_the_destination():
+    assert _destination(_gotify()) == _destination(_gotify(MASKED_SERVER_URL))
+    assert _destination(_gotify()) != _destination(_gotify("https://gotify.invalid:8443/base"))
+
+
+# ---------------------------------------------------------------------------
 # Headers
 # ---------------------------------------------------------------------------
 
@@ -661,6 +827,38 @@ async def test_no_route_returns_a_stored_credential(stored_credentials, sent_tes
     )
     assert saved.notifications.services[0] == _full_service()
     assert sent_tests.await_args.args[0] == _full_service()
+
+
+@pytest.mark.asyncio
+async def test_a_server_url_password_is_masked_in_responses_and_restored_on_write(
+    stored_credentials, sent_tests
+):
+    config = config_manager.get_config()
+    config.notifications.services = [_gotify()]
+    config_manager.update_config(config)
+
+    for path in ("/api/config", "/api/status", "/api/notifications/config"):
+        status, text = await _call("GET", path)
+        assert status == 200
+        assert URL_PASSWORD not in text
+        assert MASKED_SERVER_URL in text
+    status, text = await _call("GET", "/api/config/export")
+    assert status == 200
+    assert SERVER_URL in text
+
+    masked = mask_service(_gotify()).model_dump()
+    status, text = await _call("PUT", "/api/notifications/services/g", masked)
+    assert (status, URL_PASSWORD in text) == (200, False)
+    status, _text = await _call("POST", "/api/notifications/test", masked)
+    assert status == 200
+    assert sent_tests.await_args.args[0].server_url == SERVER_URL
+    assert config_manager.get_config().notifications.services == [_gotify()]
+
+    attack = {**masked, "server_url": "https://x:********@attacker.invalid"}
+    status, text = await _call("PUT", "/api/notifications/services/g", attack)
+    assert status == 422
+    assert URL_PASSWORD not in text
+    assert config_manager.get_config().notifications.services == [_gotify()]
 
 
 @pytest.mark.asyncio

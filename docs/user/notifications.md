@@ -76,8 +76,10 @@ unencrypted.
 
 The notification endpoints return each set credential as `********`: `url`, `password`,
 `bot_token`, `access_token`, `app_token`, `user_key`, `api_token`, and every `headers` value
-(header names stay visible). `server_url`, `topic`, `username`, and `chat_id` are returned as
-stored. Only the configuration export returns the stored values.
+(header names stay visible). A password inside a `server_url`, as in
+`https://user:password@host/path`, is returned as `https://user:********@host/path`, with the
+rest of the URL as stored. `topic`, `username`, and `chat_id` are returned as stored. Only the
+configuration export returns the stored values.
 
 When you save or test a service, `********` keeps the stored value, so the UI can send a form
 back without the real credential:
@@ -85,9 +87,10 @@ back without the real credential:
 - It only does so for the saved service with the same name (for `PUT
   /api/notifications/services/{name}`, the service in the path, so a rename keeps its
   credentials), and only while the destination is unchanged: the same `type`, `url`,
-  `server_url`, and `Host` header (a `Host` header can route the request to another site behind
-  a shared proxy). For webhook, Discord, and Slack, `url` is the destination, so a masked `url`
-  is kept when the `type` and `Host` header are unchanged.
+  `server_url` (ignoring any user and password in it), and `Host` header (a `Host` header can
+  route the request to another site behind a shared proxy). For webhook, Discord, and Slack,
+  `url` is the destination, so a masked `url` is kept when the `type` and `Host` header are
+  unchanged.
 - Anywhere else, such as a new service, a changed destination, or a header name the stored
   service doesn't have, the request is rejected with HTTP 422 naming the field. Enter the
   credential again.
@@ -96,6 +99,16 @@ back without the real credential:
   clears it.
 
 A real credential that is literally `********` can't be saved.
+
+A masked password in a `server_url` is kept only if the rest of the URL is exactly as stored:
+the scheme, user, host, port, path, query, and fragment. Change any of them and you must type
+the password again. Typing a new password in the URL replaces it, and the service's other
+masked credentials are still kept as long as the destination is unchanged.
+
+On a public ntfy server the `topic` works like a shared secret, because anyone who knows it can
+read and publish to it. It is shown as stored so you can subscribe to it. Use a reserved topic
+with an access token, or your own server. A password in an ntfy `server_url` can't be combined
+with an `access_token` or a username and password, so use those fields instead.
 
 In the web UI, each stored webhook header appears as a password field showing the mask. Leave
 it to keep the header, or type a new value. If you change the webhook URL or a `Host` header,
