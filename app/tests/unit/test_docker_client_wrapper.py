@@ -43,15 +43,6 @@ def _clean_docker_environment(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-@pytest.fixture(autouse=True)
-def _autoheal_container_unknown(monkeypatch):
-    """Keep the host's own container ID, read from /proc/self/mountinfo, out of these tests.
-
-    Tests of shared-network selection identify Autoheal with the ``identified`` fixture.
-    """
-    monkeypatch.setattr(f"{WRAPPER}._own_container_id", lambda: None)
-
-
 @pytest.fixture
 def sdk_client() -> MagicMock:
     """A mock Docker SDK client."""
@@ -1321,6 +1312,11 @@ def networked(name: str, networks: dict, container_id: str = "a" * 64, mode: str
     return container
 
 
+def own(networks: dict, mode: str | None = None) -> MagicMock:
+    """Autoheal's own container, OWN_ID, on these networks."""
+    return networked("autoheal", networks, OWN_ID, mode=mode)
+
+
 # The target sorts a private network first; Autoheal shares only the second one.
 TARGET_NETWORKS = {
     "aaa_priv": net("id-priv", "172.20.0.2"),
@@ -1341,10 +1337,8 @@ def tcp_probe(wrapper, container, connect_result=0):
     mock_sock = MagicMock()
     mock_sock.__enter__.return_value = mock_sock
     mock_sock.connect_ex.return_value = connect_result
-    with patch(f"{WRAPPER}.socket.socket", return_value=mock_sock) as mock_socket_cls:
+    with patch(f"{WRAPPER}.socket.socket", return_value=mock_sock):
         result = wrapper.check_tcp_health(container, port=8080)
-    if not mock_socket_cls.called:
-        return result, []
     return result, [c.args[0] for c in mock_sock.connect_ex.call_args_list]
 
 
@@ -1353,21 +1347,21 @@ class TestSharedNetworkSelection:
     """http and tcp checks probe a network Autoheal shares with the container (#489)."""
 
     def test_http_probes_the_shared_network_when_it_sorts_second(self, wrapper, sdk_client):
-        serve_containers(sdk_client, networked("autoheal", {"neta": net("id-a")}, OWN_ID))
+        serve_containers(sdk_client, own({"neta": net("id-a")}))
         target = networked("web", TARGET_NETWORKS)
 
         assert http_probe(wrapper, target) == (True, ["http://172.18.0.5:8080/health"])
         sdk_client.containers.get.assert_called_once_with(OWN_ID)
 
     def test_tcp_probes_the_shared_network_when_it_sorts_second(self, wrapper, sdk_client):
-        serve_containers(sdk_client, networked("autoheal", {"neta": net("id-a")}, OWN_ID))
+        serve_containers(sdk_client, own({"neta": net("id-a")}))
         target = networked("web", TARGET_NETWORKS)
 
         assert tcp_probe(wrapper, target) == (True, [("172.18.0.5", 8080)])
 
     def test_networks_are_matched_by_id_not_name(self, wrapper, sdk_client):
-        own = networked("autoheal", {"neta": net("id-b"), "zzz": net("id-x")}, OWN_ID)
-        serve_containers(sdk_client, own)
+        autoheal = own({"neta": net("id-b"), "zzz": net("id-x")})
+        serve_containers(sdk_client, autoheal)
         target = networked("web", {"neta": net("id-a", "10.0.0.2"), "y": net("id-x", "10.0.0.3")})
 
         assert tcp_probe(wrapper, target) == (True, [("10.0.0.3", 8080)])
@@ -1375,8 +1369,8 @@ class TestSharedNetworkSelection:
     def test_first_shared_network_with_an_address_is_used_in_dockers_order(
         self, wrapper, sdk_client
     ):
-        own = networked("autoheal", {"a": net("id-1"), "b": net("id-2"), "c": net("id-3")}, OWN_ID)
-        serve_containers(sdk_client, own)
+        autoheal = own({"a": net("id-1"), "b": net("id-2"), "c": net("id-3")})
+        serve_containers(sdk_client, autoheal)
         target = networked(
             "web",
             {
@@ -1389,13 +1383,13 @@ class TestSharedNetworkSelection:
         assert tcp_probe(wrapper, target) == (True, [("10.0.0.2", 8080)])
 
     def test_default_bridge_counts_as_a_shared_network(self, wrapper, sdk_client):
-        serve_containers(sdk_client, networked("autoheal", {"bridge": net("id-br")}, OWN_ID))
+        serve_containers(sdk_client, own({"bridge": net("id-br")}))
         target = networked("web", {"bridge": net("id-br", "172.17.0.4")})
 
         assert http_probe(wrapper, target) == (True, ["http://172.17.0.4:8080/health"])
 
     def test_no_shared_network_skips_both_checks_without_connecting(self, wrapper, sdk_client):
-        serve_containers(sdk_client, networked("autoheal", {"netc": net("id-c")}, OWN_ID))
+        serve_containers(sdk_client, own({"netc": net("id-c")}))
         target = networked("web", TARGET_NETWORKS)
 
         assert http_probe(wrapper, target) == (SkipReason.NO_SHARED_NETWORK, [])
@@ -1403,13 +1397,13 @@ class TestSharedNetworkSelection:
 
     def test_network_mode_none_is_skipped(self, wrapper, sdk_client):
         # Even a network ID Autoheal reports for itself does not make "none" reachable.
-        serve_containers(sdk_client, networked("autoheal", {"none": net("id-none")}, OWN_ID))
+        serve_containers(sdk_client, own({"none": net("id-none")}))
         target = networked("web", {"none": net("id-none", "")}, mode="none")
 
         assert tcp_probe(wrapper, target) == (SkipReason.NO_SHARED_NETWORK, [])
 
     def test_shared_network_without_an_address_fails_as_before(self, wrapper, sdk_client, caplog):
-        serve_containers(sdk_client, networked("autoheal", {"neta": net("id-a")}, OWN_ID))
+        serve_containers(sdk_client, own({"neta": net("id-a")}))
         target = networked("web", {"aaa_priv": net("id-priv", "172.20.0.2"), "neta": net("id-a")})
 
         with caplog.at_level(logging.WARNING, logger=WRAPPER):
@@ -1419,7 +1413,7 @@ class TestSharedNetworkSelection:
         ]
 
     def test_explicit_http_host_is_requested_without_a_shared_network(self, wrapper, sdk_client):
-        serve_containers(sdk_client, networked("autoheal", {"netc": net("id-c")}, OWN_ID))
+        serve_containers(sdk_client, own({"netc": net("id-c")}))
         target = networked("web", TARGET_NETWORKS)
 
         assert http_probe(wrapper, target, "http://web.example:8080/health") == (
@@ -1430,7 +1424,7 @@ class TestSharedNetworkSelection:
 
     @pytest.mark.parametrize("status", [200, 503])
     def test_http_status_on_a_shared_network_decides_the_result(self, wrapper, sdk_client, status):
-        serve_containers(sdk_client, networked("autoheal", {"neta": net("id-a")}, OWN_ID))
+        serve_containers(sdk_client, own({"neta": net("id-a")}))
         target = networked("web", TARGET_NETWORKS)
 
         assert http_probe(wrapper, target, status=status) == (
@@ -1439,37 +1433,37 @@ class TestSharedNetworkSelection:
         )
 
     def test_failing_request_on_a_shared_network_fails(self, wrapper, sdk_client):
-        serve_containers(sdk_client, networked("autoheal", {"neta": net("id-a")}, OWN_ID))
+        serve_containers(sdk_client, own({"neta": net("id-a")}))
         target = networked("web", TARGET_NETWORKS)
 
         with patch(f"{WRAPPER}.requests.get", side_effect=ConnectionError("refused")):
             assert wrapper.check_http_health(target, "http://localhost:8080/") is False
 
     def test_refused_connection_on_a_shared_network_fails(self, wrapper, sdk_client):
-        serve_containers(sdk_client, networked("autoheal", {"neta": net("id-a")}, OWN_ID))
+        serve_containers(sdk_client, own({"neta": net("id-a")}))
         target = networked("web", TARGET_NETWORKS)
 
         assert tcp_probe(wrapper, target, connect_result=111) == (False, [("172.18.0.5", 8080)])
 
     def test_container_network_mode_uses_the_owners_networks(self, wrapper, sdk_client):
-        own = networked("autoheal", {"neta": net("id-a")}, OWN_ID)
+        autoheal = own({"neta": net("id-a")})
         owner = networked("vpn", TARGET_NETWORKS, OWNER_ID)
-        serve_containers(sdk_client, own, owner)
+        serve_containers(sdk_client, autoheal, owner)
         target = networked("web", {}, mode=f"container:{OWNER_ID}")
 
         assert tcp_probe(wrapper, target) == (True, [("172.18.0.5", 8080)])
         assert sdk_client.containers.get.call_args_list[-1].args == (OWNER_ID,)
 
     def test_container_network_mode_without_a_shared_network_is_skipped(self, wrapper, sdk_client):
-        own = networked("autoheal", {"netc": net("id-c")}, OWN_ID)
-        serve_containers(sdk_client, own, networked("vpn", TARGET_NETWORKS, OWNER_ID))
+        autoheal = own({"netc": net("id-c")})
+        serve_containers(sdk_client, autoheal, networked("vpn", TARGET_NETWORKS, OWNER_ID))
         target = networked("web", {}, mode=f"container:{OWNER_ID}")
 
         assert tcp_probe(wrapper, target) == (SkipReason.NO_SHARED_NETWORK, [])
 
     def test_container_network_mode_on_a_host_networked_owner_is_skipped(self, wrapper, sdk_client):
         owner = networked("vpn", {"host": net("id-host")}, OWNER_ID, mode="host")
-        serve_containers(sdk_client, networked("autoheal", {"neta": net("id-a")}, OWN_ID), owner)
+        serve_containers(sdk_client, own({"neta": net("id-a")}), owner)
         target = networked("web", {}, mode=f"container:{OWNER_ID}")
 
         assert tcp_probe(wrapper, target) == (SkipReason.HOST_NETWORK, [])
@@ -1477,7 +1471,7 @@ class TestSharedNetworkSelection:
     def test_container_network_mode_with_a_missing_owner_fails_as_before(
         self, wrapper, sdk_client, caplog
     ):
-        serve_containers(sdk_client, networked("autoheal", {"neta": net("id-a")}, OWN_ID))
+        serve_containers(sdk_client, own({"neta": net("id-a")}))
         target = networked("web", {}, mode=f"container:{OWNER_ID}")
 
         with caplog.at_level(logging.WARNING, logger=WRAPPER):
@@ -1497,10 +1491,6 @@ class TestSharedNetworkSelection:
 class TestFirstAddressFallback:
     """Without Autoheal's own networks, the first network address is probed, as before #489."""
 
-    @staticmethod
-    def _own(networks: dict, mode: str | None = None) -> MagicMock:
-        return networked("autoheal", networks, OWN_ID, mode=mode)
-
     def test_unidentified_autoheal_uses_the_first_address(self, wrapper, sdk_client):
         target = networked("web", TARGET_NETWORKS)
 
@@ -1516,10 +1506,10 @@ class TestFirstAddressFallback:
             RuntimeError("Docker client not initialized"),
         ],
     )
+    @pytest.mark.usefixtures("identified")
     def test_own_container_that_cannot_be_inspected_uses_the_first_address(
-        self, wrapper, sdk_client, monkeypatch, caplog, error
+        self, wrapper, sdk_client, caplog, error
     ):
-        monkeypatch.setattr(f"{WRAPPER}._own_container_id", lambda: OWN_ID)
         sdk_client.containers.get.side_effect = error
         target = networked("web", TARGET_NETWORKS)
 
@@ -1540,24 +1530,24 @@ class TestFirstAddressFallback:
         ],
         ids=["host-mode", "host-network", "no-network-id", "empty-network-id", "no-networks"],
     )
+    @pytest.mark.usefixtures("identified")
     def test_own_networks_that_are_unknown_use_the_first_address(
-        self, wrapper, sdk_client, monkeypatch, networks, mode
+        self, wrapper, sdk_client, networks, mode
     ):
-        monkeypatch.setattr(f"{WRAPPER}._own_container_id", lambda: OWN_ID)
-        serve_containers(sdk_client, self._own(networks, mode))
+        serve_containers(sdk_client, own(networks, mode))
         target = networked("web", TARGET_NETWORKS)
 
         assert http_probe(wrapper, target) == (True, ["http://172.20.0.2:8080/health"])
 
-    def test_own_networks_are_read_on_every_check(self, wrapper, sdk_client, monkeypatch):
-        monkeypatch.setattr(f"{WRAPPER}._own_container_id", lambda: OWN_ID)
-        own = self._own({"netc": net("id-c")})
-        serve_containers(sdk_client, own)
+    @pytest.mark.usefixtures("identified")
+    def test_own_networks_are_read_on_every_check(self, wrapper, sdk_client):
+        autoheal = own({"netc": net("id-c")})
+        serve_containers(sdk_client, autoheal)
         target = networked("web", TARGET_NETWORKS)
         assert tcp_probe(wrapper, target) == (SkipReason.NO_SHARED_NETWORK, [])
 
         # ``docker network connect`` adds a network while Autoheal runs.
-        own.attrs["NetworkSettings"]["Networks"]["neta"] = net("id-a")
+        autoheal.attrs["NetworkSettings"]["Networks"]["neta"] = net("id-a")
 
         assert tcp_probe(wrapper, target) == (True, [("172.18.0.5", 8080)])
 
@@ -1653,10 +1643,7 @@ class TestOwnContainerId:
             patch(f"{WRAPPER}.Path") as mock_path,
             caplog.at_level(logging.INFO, logger=WRAPPER),
         ):
-            if isinstance(content, OSError):
-                mock_path.return_value.read_text.side_effect = content
-            else:
-                mock_path.return_value.read_text.return_value = content
+            mock_path.return_value.read_text.side_effect = [content]
             assert _own_container_id() is None
 
         assert [r.getMessage() for r in caplog.records] == [

@@ -410,6 +410,16 @@ class FakeUptimeKumaClient:
 
 
 @pytest.fixture(autouse=True)
+def _autoheal_container_unknown(monkeypatch):
+    """Keep the host's own container ID, read from /proc/self/mountinfo, out of unit tests.
+
+    Otherwise a real http or tcp check would compare networks with whatever container the tests
+    run in. Tests of shared-network selection patch an ID of their own.
+    """
+    monkeypatch.setattr("app.docker_client.docker_client_wrapper._own_container_id", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def isolated_config_manager():
     """
     Isolate the global ``config_manager`` singleton for each test.

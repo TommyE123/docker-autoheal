@@ -38,12 +38,6 @@ def debug_logging(caplog):
     caplog.set_level(logging.DEBUG)
 
 
-@pytest.fixture(autouse=True)
-def _autoheal_container_unknown(monkeypatch):
-    """Keep the host's own container ID, read from /proc/self/mountinfo, out of these tests"""
-    monkeypatch.setattr("app.docker_client.docker_client_wrapper._own_container_id", lambda: None)
-
-
 def record_for(caplog, message: str, level: int | None = None) -> logging.LogRecord:
     """Return the single record whose rendered message equals ``message``."""
     matches = [r for r in caplog.records if r.getMessage() == message]

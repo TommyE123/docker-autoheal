@@ -12,7 +12,7 @@ import threading
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
 import docker
@@ -86,34 +86,40 @@ def _is_loopback_endpoint(endpoint: str) -> bool:
 
 
 def _rewrite_loopback_host(endpoint: str, ip_address: str) -> str:
-    """Replace the URL host with ip_address if it is exactly localhost or 127.0.0.1.
+    """Replace the URL host, which must be a loopback host, with ip_address.
 
     Credentials, port, path, query and fragment are kept as configured.
     """
-    if not _is_loopback_endpoint(endpoint):
-        return endpoint
     parts = urlsplit(endpoint)
     userinfo, at, _ = parts.netloc.rpartition("@")
     port = f":{parts.port}" if parts.port is not None else ""
     return urlunsplit(parts._replace(netloc=f"{userinfo}{at}{ip_address}{port}"))
 
 
+def _networks(attrs: dict) -> dict[str, dict]:
+    """The network name to endpoint settings map in a container's inspect data"""
+    return attrs.get("NetworkSettings", {}).get("Networks", {})
+
+
 def _uses_host_networking(container: Container) -> bool:
     """Whether the container shares the host's network namespace and so has no IP of its own."""
     attrs = container.attrs
-    networks = attrs.get("NetworkSettings", {}).get("Networks", {})
-    return attrs.get("HostConfig", {}).get("NetworkMode") == "host" or "host" in networks
+    return attrs.get("HostConfig", {}).get("NetworkMode") == "host" or "host" in _networks(attrs)
+
+
+def _first_ip(name: str | None, network_infos: list[dict]) -> str | None:
+    """The first IP address in these network entries, or None (after logging why) if none has one."""
+    for network_info in network_infos:
+        ip_address = network_info.get("IPAddress")
+        if ip_address:
+            return ip_address
+    logger.warning("Cannot get IP address for container %s", name)
+    return None
 
 
 def _container_ip(container: Container) -> str | None:
     """Return the container's IP on a Docker network, or None (after logging why) if it has none."""
-    networks = container.attrs.get("NetworkSettings", {}).get("Networks", {})
-    for network_info in networks.values():
-        ip_address = network_info.get("IPAddress")
-        if ip_address:
-            return ip_address
-    logger.warning("Cannot get IP address for container %s", container.name)
-    return None
+    return _first_ip(container.name, list(_networks(container.attrs).values()))
 
 
 def _container_id_from_mountinfo(lines: list[str]) -> str | None:
@@ -482,7 +488,7 @@ class DockerClientWrapper:
             container_id = _require_container_id(container)
 
             # Get network info for uniqueness
-            networks = list(attrs.get("NetworkSettings", {}).get("Networks", {}).keys())
+            networks = list(_networks(attrs).keys())
 
             return {
                 "id": container_id[:12],  # Short ID
@@ -628,8 +634,8 @@ class DockerClientWrapper:
             return None
         if _uses_host_networking(own):
             return None
-        networks = own.attrs.get("NetworkSettings", {}).get("Networks", {})
-        network_ids = {info.get("NetworkID") for info in networks.values()} - {None, ""}
+        networks = _networks(own.attrs).values()
+        network_ids = {info["NetworkID"] for info in networks if info.get("NetworkID")}
         return network_ids or None
 
     def _network_owner(self, container: Container) -> Container | SkipReason | None:
@@ -666,15 +672,25 @@ class DockerClientWrapper:
             return _container_ip(container)
         if isinstance(target, SkipReason):
             return target
-        networks = target.attrs.get("NetworkSettings", {}).get("Networks", {})
-        shared = [info for info in networks.values() if info.get("NetworkID") in own_networks]
+        networks = _networks(target.attrs).values()
+        shared = [info for info in networks if info.get("NetworkID") in own_networks]
         if not shared:
             return SkipReason.NO_SHARED_NETWORK
-        for info in shared:
-            if info.get("IPAddress"):
-                return info["IPAddress"]
-        logger.warning("Cannot get IP address for container %s", container.name)
-        return None
+        return _first_ip(container.name, shared)
+
+    def _probe_ip(
+        self, container: Container, *, shared_only: bool
+    ) -> str | SkipReason | Literal[False]:
+        """The address an http or tcp check connects to, or the check's result if it cannot run.
+
+        A container on host networking is skipped first. With ``shared_only`` the address is on
+        a network Autoheal shares with the container (see ``_reachable_ip``); otherwise it is the
+        container's first network address. False when the container has no usable address.
+        """
+        if _uses_host_networking(container):
+            return SkipReason.HOST_NETWORK
+        ip_address = self._reachable_ip(container) if shared_only else _container_ip(container)
+        return ip_address or False
 
     def check_http_health(
         self,
@@ -696,21 +712,14 @@ class DockerClientWrapper:
         """
         try:
             container.reload()
-            if _uses_host_networking(container):
-                return SkipReason.HOST_NETWORK
             # Only a localhost endpoint is sent to the container's address. An explicit host
             # is requested as written, so whether Autoheal shares a network does not matter.
-            if _is_loopback_endpoint(endpoint):
-                ip_address = self._reachable_ip(container)
-            else:
-                ip_address = _container_ip(container)
-            if isinstance(ip_address, SkipReason):
+            loopback = _is_loopback_endpoint(endpoint)
+            ip_address = self._probe_ip(container, shared_only=loopback)
+            if ip_address is False or isinstance(ip_address, SkipReason):
                 return ip_address
-            if not ip_address:
-                return False
-
-            # Replace localhost/127.0.0.1 with container IP
-            endpoint = _rewrite_loopback_host(endpoint, ip_address)
+            if loopback:
+                endpoint = _rewrite_loopback_host(endpoint, ip_address)
 
             # Do not follow redirects: compare the configured endpoint's own status, and never
             # let a redirect send the request to a host the user did not configure.
@@ -757,13 +766,9 @@ class DockerClientWrapper:
         """
         try:
             container.reload()
-            if _uses_host_networking(container):
-                return SkipReason.HOST_NETWORK
-            ip_address = self._reachable_ip(container)
-            if isinstance(ip_address, SkipReason):
+            ip_address = self._probe_ip(container, shared_only=True)
+            if ip_address is False or isinstance(ip_address, SkipReason):
                 return ip_address
-            if not ip_address:
-                return False
 
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
                 sock.settimeout(timeout)
