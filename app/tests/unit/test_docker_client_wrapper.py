@@ -1395,6 +1395,13 @@ class TestSharedNetworkSelection:
         assert http_probe(wrapper, target) == (SkipReason.NO_SHARED_NETWORK, [])
         assert tcp_probe(wrapper, target) == (SkipReason.NO_SHARED_NETWORK, [])
 
+    def test_target_without_host_config_uses_its_own_networks(self, wrapper, sdk_client):
+        serve_containers(sdk_client, own({"neta": net("id-a")}))
+        target = networked("web", TARGET_NETWORKS)
+        del target.attrs["HostConfig"]
+
+        assert tcp_probe(wrapper, target) == (True, [("172.18.0.5", 8080)])
+
     def test_network_mode_none_is_skipped(self, wrapper, sdk_client):
         # Even a network ID Autoheal reports for itself does not make "none" reachable.
         serve_containers(sdk_client, own({"none": net("id-none")}))
