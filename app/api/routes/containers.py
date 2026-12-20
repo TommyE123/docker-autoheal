@@ -38,7 +38,8 @@ def _inspect_containers(docker_client: DockerClientWrapper, include_stopped: boo
     per-container ``reload()`` in ``get_container_info`` would be a redundant
     second round trip.
     """
-    containers = docker_client.list_containers(all_containers=include_stopped)
+    # A failed listing is an error here, not an empty list: the UI would show no containers.
+    containers = docker_client.list_containers(all_containers=include_stopped, raise_errors=True)
     return [(c, docker_client.get_container_info(c, refresh=False)) for c in containers]
 
 
