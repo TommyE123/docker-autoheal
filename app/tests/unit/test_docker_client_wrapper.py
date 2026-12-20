@@ -1643,7 +1643,7 @@ class TestOwnContainerId:
         mock_path.return_value.read_text.assert_called_once_with(encoding="utf-8")
         assert [r.getMessage() for r in caplog.records] == [
             "Autoheal runs in container ffffffffffff; http and tcp checks prefer a network it "
-            "shares with the container"
+            "shares with the container when Docker reports Autoheal's own networks"
         ]
 
     @pytest.mark.parametrize("content", [OSError("no such file"), "500 400 0:40 / / rw - x x rw"])

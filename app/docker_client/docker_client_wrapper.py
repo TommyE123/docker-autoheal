@@ -153,7 +153,7 @@ def _own_container_id() -> str | None:
     else:
         logger.info(
             "Autoheal runs in container %s; http and tcp checks prefer a network it shares "
-            "with the container",
+            "with the container when Docker reports Autoheal's own networks",
             container_id[:12],
         )
     return container_id
