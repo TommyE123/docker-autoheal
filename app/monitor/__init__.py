@@ -1,2 +1,1 @@
-# Empty file to mark monitor as a package
-
+"""Container monitoring: health checks, recovery and discovery."""

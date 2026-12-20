@@ -1,2 +1,1 @@
-# Empty file to mark app as a package
-
+"""Docker Autoheal: monitors Docker containers and restarts or quarantines unhealthy ones."""

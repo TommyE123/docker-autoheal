@@ -90,7 +90,9 @@ def test_lint_applies_path_based_ignores_from_a_subdirectory(lint_root):
     routes = lint_root / "app" / "api" / "routes"
     routes.mkdir(parents=True)
     target = routes / "handlers.py"
-    target.write_text('"""Routes."""\n\n\ndef handler():\n    return 1\n')
+    target.write_text(
+        '"""Routes."""\n\n\ndef handler():\n    """Handle the request."""\n    return 1\n'
+    )
     result = _lint(lint_root, target, cwd=lint_root / "app")
     assert (result.returncode, result.stderr) == (0, "")
 
