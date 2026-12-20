@@ -18,7 +18,11 @@ from app.config.config_manager import (
     PersistenceError,
     config_manager,
 )
-from app.docker_client.docker_client_wrapper import RestartInProgressError, recovery_identifier
+from app.docker_client.docker_client_wrapper import (
+    RestartInProgressError,
+    SkipReason,
+    recovery_identifier,
+)
 from app.docker_client.identity import recovery_keys
 from app.monitor.auto_discovery import AutoDiscovery
 from app.monitor.health import HealthEvaluator
@@ -70,11 +74,11 @@ class DockerClient(Protocol):
         endpoint: str,
         expected_status: int = ...,
         timeout: int = ...,
-    ) -> bool | None: ...
+    ) -> bool | SkipReason: ...
 
     def check_tcp_health(
         self, container: Container, port: int, timeout: int = ...
-    ) -> bool | None: ...
+    ) -> bool | SkipReason: ...
 
     def check_exec_health(
         self, container: Container, command: list[str], timeout: int = ...
