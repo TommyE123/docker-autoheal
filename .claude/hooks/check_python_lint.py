@@ -70,6 +70,7 @@ def checkout_root(file_path: Path, fallback: Path) -> Path:
 
 
 def main() -> int:
+    """Run the hook: read the tool payload from stdin and return the exit code."""
     try:
         payload = json.load(sys.stdin)
         file_path = payload.get("tool_input", {}).get("file_path")
