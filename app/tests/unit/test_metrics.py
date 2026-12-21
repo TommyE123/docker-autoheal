@@ -623,7 +623,6 @@ class TestMonitoredGauge:
         assert engine._cycle_inspected == 1
         assert sample(MONITORED) == 7
         assert "Error checking containers" not in caplog.text
-        config_manager.disable_maintenance_mode()
 
     async def test_empty_listing_keeps_the_last_count(self, engine, docker_client):
         await engine._check_containers()

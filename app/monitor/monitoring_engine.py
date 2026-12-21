@@ -351,7 +351,12 @@ class MonitoringEngine:
             logger.exception("Error checking containers: %s", e)
 
     def _start_cycle(self) -> None:
-        """Reset this cycle's container count before the containers are checked"""
+        """
+        Reset this cycle's container count before the containers are checked
+
+        Kept as a method so pyright doesn't narrow the counter to 0 across the awaited checks,
+        which can set it to None when maintenance mode starts mid-cycle.
+        """
         self._cycle_monitored = 0
         self._cycle_monitored_ids = set()
         self._cycle_inspected = 0
