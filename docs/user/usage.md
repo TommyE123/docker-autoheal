@@ -122,8 +122,12 @@ A few endpoints you're likely to use directly:
 `POST /api/quarantine/release` returns `404` for a key that isn't stored and `409` while any
 container, running or stopped, still matches the key; release that container with
 `POST /api/containers/{id}/unquarantine` instead. It returns `503`, and releases nothing, when
-a container cannot be inspected. A release clears the key's restart history,
-records an `unquarantine` event and sends its notification, as un-quarantining a container does.
+a container cannot be inspected. A release clears the key's restart history and records an
+`unquarantine` event, as un-quarantining a container does. It also sends a notification when
+notifications are enabled and the event passes the configured filters (the default filters
+exclude `unquarantine`); delivery is asynchronous. If saving the cleared history fails, the
+release still succeeds and the error is logged, but the history is only cleared in memory and
+returns after a restart of Autoheal until a later save succeeds.
 
 Restart counts and history are not part of the configuration, so `GET /api/config` doesn't
 return them and `PUT /api/config` can't change them. Un-quarantining a container resets them (see
