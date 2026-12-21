@@ -37,7 +37,7 @@ class _DockerEventReader:
         self,
         docker_client: DockerClient,
         loop: asyncio.AbstractEventLoop,
-        event_queue: asyncio.Queue[dict],
+        event_queue: asyncio.Queue[dict[str, Any]],
         since: int,
         events: tuple[str, ...] = ("start",),
     ) -> None:
@@ -50,7 +50,7 @@ class _DockerEventReader:
         # The open stream, so a stop can close it and unblock the thread
         self.stream: Any = None
 
-    def _publish(self, item: dict) -> None:
+    def _publish(self, item: dict[str, Any]) -> None:
         try:
             self._loop.call_soon_threadsafe(self._queue.put_nowait, item)
         except RuntimeError:
@@ -120,7 +120,7 @@ class AutoDiscovery:
     def __init__(
         self,
         docker_client: DockerClient,
-        container_identifiers: Callable[[dict], tuple[str, str, str] | None],
+        container_identifiers: Callable[[dict[str, Any]], tuple[str, str, str] | None],
     ) -> None:
         """
         Initialize auto-discovery
@@ -133,7 +133,7 @@ class AutoDiscovery:
         self._container_identifiers = container_identifiers
 
     @staticmethod
-    def _auto_monitor_stable_id(labels: dict, container_name: str) -> str:
+    def _auto_monitor_stable_id(labels: dict[str, str], container_name: str) -> str:
         """
         Stable ID stored in the selected list when a container is auto-monitored.
 
@@ -268,7 +268,7 @@ class AutoDiscovery:
         since: int | None,
         *,
         is_running: Callable[[], bool],
-        handle_event: Callable[[dict], Awaitable[None]],
+        handle_event: Callable[[dict[str, Any]], Awaitable[None]],
         events: tuple[str, ...] = ("start",),
     ) -> None:
         """
@@ -288,7 +288,7 @@ class AutoDiscovery:
             handle_event: Coroutine function that processes one event
             events: Container event names to subscribe to; defaults to ``("start",)``
         """
-        event_queue: asyncio.Queue[dict] = asyncio.Queue()
+        event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         reader = _DockerEventReader(
             self._docker_client,
             asyncio.get_running_loop(),
@@ -409,7 +409,7 @@ class AutoDiscovery:
         except Exception as e:
             logger.exception("Error during initial container scan: %s", e)
 
-    async def process_start_event(self, event: dict) -> None:
+    async def process_start_event(self, event: dict[str, Any]) -> None:
         """
         Process a container start event and add to monitoring if it has the configured monitoring
         label (autoheal=true by default)

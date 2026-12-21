@@ -537,7 +537,9 @@ class TestMonitoredGauge:
         containers_monitored.set(7)
 
     @staticmethod
-    def add(docker_client, name: str, container_id: str, labels: dict | None = None) -> None:
+    def add(
+        docker_client, name: str, container_id: str, labels: dict[str, str] | None = None
+    ) -> None:
         container, info = make_container(name=name, container_id=container_id, labels=labels)
         docker_client.add_container(container, info)
 
@@ -599,6 +601,28 @@ class TestMonitoredGauge:
         await engine._check_containers()
 
         assert sample(MONITORED) == 1
+
+    async def test_maintenance_mode_turned_on_mid_cycle_keeps_the_last_count(
+        self, engine, docker_client, monkeypatch, caplog
+    ):
+        self.add(docker_client, "metrics-mon-mid-a", "1" * 64)
+        self.add(docker_client, "metrics-mon-mid-b", "2" * 64)
+        select = engine.should_monitor_container
+
+        def select_then_enable_maintenance(container, info):
+            selected = select(container, info)
+            config_manager.enable_maintenance_mode()
+            return selected
+
+        monkeypatch.setattr(engine, "should_monitor_container", select_then_enable_maintenance)
+
+        await engine._check_containers()
+
+        # The first container was inspected and counted before maintenance mode skipped the
+        # second, so the cycle's count is partial and must not be published
+        assert engine._cycle_inspected == 1
+        assert sample(MONITORED) == 7
+        assert "Error checking containers" not in caplog.text
 
     async def test_empty_listing_keeps_the_last_count(self, engine, docker_client):
         await engine._check_containers()

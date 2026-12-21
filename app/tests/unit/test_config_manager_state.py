@@ -300,6 +300,16 @@ def test_fresh_manager_reports_empty_state_for_every_tracked_area(
     assert fresh.get_all_custom_health_checks() == {}
 
 
+def test_load_quarantine_skips_non_string_entries(isolated_config_manager, monkeypatch):
+    quarantine_file = isolated_config_manager.DATA_DIR / "quarantine.json"
+    quarantine_file.write_text(json.dumps([42, "web", None, ["db"], "api"]))
+
+    _redirect_manager_paths(monkeypatch, isolated_config_manager.DATA_DIR)
+    reloaded = ConfigManager()
+
+    assert reloaded.get_quarantined_containers() == {"web", "api"}
+
+
 def test_quarantine_state_persists_and_can_be_removed(isolated_config_manager, monkeypatch):
     isolated_config_manager.quarantine_container("web")
 

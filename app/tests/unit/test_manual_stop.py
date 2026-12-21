@@ -35,11 +35,11 @@ ID = "a" * 64
 OTHER_ID = "b" * 64
 
 
-def stop_event(container_id: str = ID) -> dict:
+def stop_event(container_id: str = ID) -> dict[str, Any]:
     return {"Type": "container", "Action": "stop", "Actor": {"ID": container_id}}
 
 
-def start_event(container_id: str = ID) -> dict:
+def start_event(container_id: str = ID) -> dict[str, Any]:
     return {"Type": "container", "Action": "start", "Actor": {"ID": container_id}}
 
 

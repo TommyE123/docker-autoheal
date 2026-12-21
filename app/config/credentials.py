@@ -244,7 +244,7 @@ def restore_services(
     return [restore_service(service, by_name.get(service.name)) for service in incoming]
 
 
-def restore_uptime_kuma_token(server_url: str, api_token: str, stored: UptimeKumaConfig) -> str:
+def restore_uptime_kuma_token(server_url: object, api_token: str, stored: UptimeKumaConfig) -> str:
     """Return the token to use, resolving the placeholder to the stored token.
 
     The placeholder is only kept for the stored server URL (surrounding whitespace aside).

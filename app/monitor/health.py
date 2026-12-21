@@ -7,6 +7,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 lazy from docker.models.containers import Container
 
@@ -35,7 +36,7 @@ _SKIP_MESSAGES = {
 }
 
 
-def _metric_label(info: dict) -> str:
+def _metric_label(info: dict[str, Any]) -> str:
     """The container name for metric labels, or its Docker ID when the name is unknown"""
     return info.get("name") or info["full_id"]
 
@@ -93,7 +94,7 @@ def _stable_id_owners(
 
 
 def find_custom_health_check(
-    docker_client: DockerClient, info: dict, stable_id: str | None
+    docker_client: DockerClient, info: dict[str, Any], stable_id: str | None
 ) -> CustomCheckLookup:
     """
     Find the custom health check for a container: by stable_id, then name, then full Docker ID
@@ -164,7 +165,7 @@ class HealthEvaluator:
     async def evaluate(
         self,
         container: Container,
-        info: dict,
+        info: dict[str, Any],
         stable_id: str | None,
         *,
         stop_requested: bool = False,
@@ -224,7 +225,11 @@ class HealthEvaluator:
 
     @staticmethod
     def _stopped_container_result(
-        config: AutoHealConfig, info: dict, state: dict, *, stop_requested: bool = False
+        config: AutoHealConfig,
+        info: dict[str, Any],
+        state: dict[str, Any],
+        *,
+        stop_requested: bool = False,
     ) -> tuple[bool, str] | None:
         """
         Restart decision for an exited container, or None when exit codes alone decide nothing
@@ -269,7 +274,7 @@ class HealthEvaluator:
         return True, "Container stopped (exit 0)"
 
     @staticmethod
-    def _warn_skipped_name_check(info: dict, lookup: CustomCheckLookup) -> None:
+    def _warn_skipped_name_check(info: dict[str, Any], lookup: CustomCheckLookup) -> None:
         """Log why a custom health check stored under the container's name was not applied"""
         if lookup.unverifiable:
             logger.warning(
@@ -294,7 +299,7 @@ class HealthEvaluator:
         )
 
     async def _health_check_failure(
-        self, container: Container, info: dict, stable_id: str | None
+        self, container: Container, info: dict[str, Any], stable_id: str | None
     ) -> str | None:
         """
         The reason a custom or Docker native health check fails, or None when both pass
@@ -334,7 +339,7 @@ class HealthEvaluator:
         return None
 
     @staticmethod
-    def _record_native_health(info: dict) -> bool:
+    def _record_native_health(info: dict[str, Any]) -> bool:
         """
         Count the Docker native health status as one check, when it is a check result
         Args:
@@ -361,7 +366,7 @@ class HealthEvaluator:
             del self._skipped_checks[container_id]
 
     def _note_custom_check_result(
-        self, info: dict, check_type: str, skip: SkipReason | None
+        self, info: dict[str, Any], check_type: str, skip: SkipReason | None
     ) -> None:
         """
         Report a custom check that could not run once per container, and forget it once it can

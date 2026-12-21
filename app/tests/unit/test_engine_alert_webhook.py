@@ -8,6 +8,7 @@ status must be reported rather than logged as a success.
 import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -40,7 +41,7 @@ def engine(update_config) -> MonitoringEngine:
 
 @pytest.mark.asyncio
 async def test_alert_posts_the_documented_payload_with_a_timeout(engine, monkeypatch):
-    calls: list[tuple[tuple, dict]] = []
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
     def fake_post(*args, **kwargs):
         calls.append((args, kwargs))

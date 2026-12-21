@@ -12,7 +12,7 @@ import threading
 import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import NoReturn
+from typing import NoReturn, override
 lazy from types import FrameType
 lazy from wsgiref.simple_server import WSGIServer
 
@@ -101,7 +101,8 @@ class BoundedExecutorShutdownLoop(asyncio.SelectorEventLoop):
     """
 
     # The signature must match the stdlib method that `asyncio.Runner` calls.
-    async def shutdown_default_executor(self, timeout: float | None = None) -> None:  # noqa: ASYNC109
+    @override
+    async def shutdown_default_executor(self, timeout: float | None = None) -> None:
         bound = EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS
         await super().shutdown_default_executor(bound if timeout is None else min(timeout, bound))
 
@@ -146,6 +147,7 @@ def _exit_bounded(exit_code: int) -> NoReturn:
 class CancelledErrorFilter(logging.Filter):
     """Filter to suppress CancelledError from uvicorn.error logs during shutdown"""
 
+    @override
     def filter(self, record: logging.LogRecord) -> bool:
         # Suppress CancelledError tracebacks from uvicorn (these are expected during shutdown)
         return not (record.name == "uvicorn.error" and "CancelledError" in record.getMessage())
@@ -424,7 +426,7 @@ class AutoHealService:
 service: AutoHealService | None = None
 
 # Strong references to in-flight shutdown tasks, so the event loop can't garbage collect them
-_shutdown_tasks: set[asyncio.Task] = set()
+_shutdown_tasks: set[asyncio.Task[None]] = set()
 
 
 def get_public_port() -> str | None:

@@ -9,7 +9,11 @@ findings that are deliberately not remediated.
 Measured with `ruff check . --select ANN` (Ruff 0.16.8, target `py314`, preview off,
 Dockerfile `python:3.14-slim`; `ANN` was not previously enabled). The type checker is
 pyright in `standard` mode (`pyrightconfig.json`, scope `app/`); it reported no errors
-before or after this phase.
+before or after this phase. Since
+[#524](https://github.com/TommyE123/docker-autoheal/issues/524) it also reports these as
+errors, tests included: `reportMissingTypeArgument` (bare generics such as `dict`),
+`reportDeprecated`, `reportUnnecessaryIsInstance`, `reportUnnecessaryComparison` and
+`reportImplicitOverride` (overriding methods are marked with `typing.override`).
 
 | Scope                         | Findings |
 |-------------------------------|----------|

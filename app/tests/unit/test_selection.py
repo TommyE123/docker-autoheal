@@ -5,6 +5,8 @@ The function is pure: it takes the configuration, the container information and 
 identifier, so these tests need no engine, Docker client or configuration manager.
 """
 
+from typing import Any
+
 import pytest
 
 from app.config.config_manager import AutoHealConfig
@@ -29,7 +31,9 @@ def config_with(**sections) -> AutoHealConfig:
     return AutoHealConfig.model_validate(sections)
 
 
-def monitored(config: AutoHealConfig, info: dict = INFO, stable_id: str | None = STABLE_ID):
+def monitored(
+    config: AutoHealConfig, info: dict[str, Any] = INFO, stable_id: str | None = STABLE_ID
+):
     return should_monitor(config, info, stable_id)
 
 

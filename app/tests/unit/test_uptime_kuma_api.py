@@ -8,6 +8,7 @@ rather than through an HTTP client - ``config_manager`` is isolated per test
 Uptime-Kuma client so no outbound HTTP request is ever attempted.
 """
 
+from typing import Any, override
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import docker.errors
@@ -42,6 +43,7 @@ def wired_api(monkeypatch, docker_client, engine):
 class WrapperLikeDockerClient(FakeDockerClient):
     """Fails a listing like the real wrapper: ``[]`` unless ``raise_errors=True`` (#490)."""
 
+    @override
     def list_containers(self, all_containers=False, *, raise_errors=False):
         if self.list_containers_error is not None and not raise_errors:
             return []
@@ -151,7 +153,7 @@ def _store_kuma_credentials(server_url: str = "http://kuma.example") -> None:
     config_manager.update_config(config)
 
 
-def _record_clients(monkeypatch) -> list:
+def _record_clients(monkeypatch) -> list[tuple[Any, ...]]:
     captured = []
 
     def build_client(*args):
@@ -243,6 +245,7 @@ class TestUptimeKumaMaskedToken:
         _store_kuma_credentials()
 
         class RotatingClient(FakeUptimeKumaClient):
+            @override
             async def get_all_monitors(self):
                 update_config(lambda c: setattr(c.uptime_kuma, "api_token", "rotated-token"))
                 return await super().get_all_monitors()
@@ -266,6 +269,7 @@ class TestUptimeKumaMaskedToken:
         _store_kuma_credentials()
 
         class ClearingClient(FakeUptimeKumaClient):
+            @override
             async def get_all_monitors(self):
                 update_config(lambda c: setattr(c.uptime_kuma, "api_token", ""))
                 return await super().get_all_monitors()
@@ -495,6 +499,7 @@ class TestUptimeKumaIntegration:
             docker_client.add_container(container, info)
 
         class ConcurrentChangeClient(FakeUptimeKumaClient):
+            @override
             async def get_all_monitors(self):
                 update_config(
                     lambda c: (

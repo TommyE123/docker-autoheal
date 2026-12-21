@@ -7,7 +7,7 @@ stable identifier the engine passes in.
 """
 
 import annotationlib
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -19,7 +19,7 @@ from app.monitor.uptime_kuma_monitor import UptimeKumaMonitor
 from app.tests.unit.conftest import make_container
 
 
-def web_container() -> tuple[Container, dict]:
+def web_container() -> tuple[Container, dict[str, Any]]:
     """A ``(container, info)`` pair typed for the evaluator, which takes a real ``Container``"""
     container, info = make_container(name="web")
     return cast("Container", container), info

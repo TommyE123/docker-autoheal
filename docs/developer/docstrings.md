@@ -103,4 +103,3 @@ rule that is not selected, and no baseline file or ratchet protects the existing
 
 - [#520](https://github.com/TommyE123/docker-autoheal/issues/520): `FURB`.
 - [#523](https://github.com/TommyE123/docker-autoheal/issues/523): blind `except` handlers (`BLE`).
-- [#524](https://github.com/TommyE123/docker-autoheal/issues/524): extra pyright checks.

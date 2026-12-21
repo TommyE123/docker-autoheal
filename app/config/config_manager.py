@@ -15,7 +15,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-lazy from collections.abc import Iterator
+lazy from collections.abc import Generator
 
 from pydantic import (
     BaseModel,
@@ -354,7 +354,7 @@ class ConfigManager:
             self, "_custom_health_checks", {}
         )
         self._restart_state: RestartState = self._load_restart_state()
-        self._quarantined_containers: set = self._load_quarantine()
+        self._quarantined_containers: set[str] = self._load_quarantine()
         self._maintenance_mode: bool = False
         self._maintenance_start_time: datetime | None = None
         self._load_maintenance_mode()
@@ -482,7 +482,7 @@ class ConfigManager:
                 )
         return checks
 
-    def _build_config_from_sections(self, data: dict) -> AutoHealConfig:
+    def _build_config_from_sections(self, data: dict[str, Any]) -> AutoHealConfig:
         """Build AutoHealConfig one top-level section at a time.
 
         Each section is validated independently so a single bad section (a
@@ -566,13 +566,14 @@ class ConfigManager:
             logger.error("Failed to save events to disk: %s", e)
             raise PersistenceError("Failed to save events") from e
 
-    def _load_quarantine(self) -> set:
+    def _load_quarantine(self) -> set[str]:
         """Load quarantine list from file or return empty set"""
         try:
             if self.QUARANTINE_FILE.exists():
                 with self.QUARANTINE_FILE.open("r") as f:
                     data = json.load(f)
-                    quarantine = set(data)
+                    # Skip entries that are not strings, such as a hand-edited 42
+                    quarantine = {entry for entry in data if isinstance(entry, str)}
                     # An empty monitoring.id label is now treated as missing, so no
                     # container maps to the old shared key any more; drop it.
                     quarantine.discard(_LEGACY_EMPTY_MONITORING_ID_KEY)
@@ -657,7 +658,7 @@ class ConfigManager:
             raise
 
     @contextlib.contextmanager
-    def mutate(self) -> Iterator[AutoHealConfig]:
+    def mutate(self) -> Generator[AutoHealConfig]:
         """Read-modify-write the configuration atomically (thread-safe).
 
         Holds the lock for the whole block and yields a deep copy of the live
@@ -911,7 +912,7 @@ class ConfigManager:
         with self._lock:
             return container_id in self._quarantined_containers
 
-    def get_quarantined_containers(self) -> set:
+    def get_quarantined_containers(self) -> set[str]:
         """Get all quarantined containers"""
         with self._lock:
             return self._quarantined_containers.copy()

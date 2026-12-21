@@ -5,13 +5,14 @@ Decides, from configuration and container information alone, whether a container
 
 import fnmatch
 import logging
+from typing import Any
 
 lazy from app.config.config_manager import AutoHealConfig, FiltersConfig
 
 logger = logging.getLogger(__name__)
 
 
-def _listed(config_names: list[str], info: dict, stable_id: str | None) -> bool:
+def _listed(config_names: list[str], info: dict[str, Any], stable_id: str | None) -> bool:
     """Whether a container is named in a selected or excluded list, by any of its identities"""
     labels = info.get("labels", {})
     compose_service = labels.get("com.docker.compose.service")
@@ -24,7 +25,7 @@ def _listed(config_names: list[str], info: dict, stable_id: str | None) -> bool:
     )
 
 
-def _has_monitor_label(config: AutoHealConfig, labels: dict) -> bool:
+def _has_monitor_label(config: AutoHealConfig, labels: dict[str, str]) -> bool:
     """Whether the container passes the label gate that applies when include_all is off"""
     if config.monitor.include_all:
         return True
@@ -36,7 +37,7 @@ def _matches_any_name(patterns: list[str], name: str | None) -> bool:
     return name is not None and any(fnmatch.fnmatch(name, pattern) for pattern in patterns)
 
 
-def _matches_any_label(label_filters: list[dict], labels: dict) -> bool:
+def _matches_any_label(label_filters: list[dict[str, str]], labels: dict[str, str]) -> bool:
     """Whether any filter has all of its key/value pairs on the container; an empty one never does"""
     return any(
         bool(label_filter) and all(labels.get(key) == value for key, value in label_filter.items())
@@ -44,7 +45,7 @@ def _matches_any_label(label_filters: list[dict], labels: dict) -> bool:
     )
 
 
-def _passes_filters(filters: FiltersConfig, name: str | None, labels: dict) -> bool:
+def _passes_filters(filters: FiltersConfig, name: str | None, labels: dict[str, str]) -> bool:
     """Whether the container clears the blacklists and, where set, the whitelists"""
     if _matches_any_name(filters.blacklist_names, name):
         return False
@@ -55,7 +56,7 @@ def _passes_filters(filters: FiltersConfig, name: str | None, labels: dict) -> b
     return names_ok and labels_ok
 
 
-def should_monitor(config: AutoHealConfig, info: dict, stable_id: str | None) -> bool:
+def should_monitor(config: AutoHealConfig, info: dict[str, Any], stable_id: str | None) -> bool:
     """
     Determine if a container should be monitored for auto-healing
 

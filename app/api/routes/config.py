@@ -99,7 +99,7 @@ async def update_monitor_config(monitor_config: MonitorConfig):
     },
     responses={422: {"description": "Not a valid restart configuration"}},
 )
-async def update_restart_config(restart_config: dict):
+async def update_restart_config(restart_config: dict[str, Any]):
     """Update restart configuration"""
     # Validated here, not as a typed body, so a rejected value (for example a mistyped
     # mode) is not echoed back in FastAPI's own 422 detail.
@@ -161,7 +161,7 @@ async def import_config(file: Annotated[UploadFile, File()]):
 
 
 @router.put("/api/config/observability", response_model=ActionResult)
-async def update_observability_config(observability_config: dict):
+async def update_observability_config(observability_config: dict[str, Any]):
     """Update observability configuration including log level"""
     config = config_manager.get_config()
 
