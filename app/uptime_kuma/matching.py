@@ -28,10 +28,14 @@ class ContainerNameInfo(TypedDict):
 
 
 class MonitorInfo(TypedDict):
+    """An Uptime-Kuma monitor, identified by its friendly name."""
+
     friendly_name: str
 
 
 class UptimeKumaMatch(TypedDict):
+    """A container paired with the Uptime-Kuma monitor that matched it."""
+
     container_id: str
     monitor_friendly_name: str
 

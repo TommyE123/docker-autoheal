@@ -1,2 +1,1 @@
-# Empty file to mark api as a package
-
+"""The HTTP API: the FastAPI application, its routes and their request and response models."""

@@ -30,23 +30,23 @@ select = [
     "RUF",
     "UP",
     "ANN",  # policy: docs/developer/type-annotations.md
+    # Missing docstrings only. D102, D107 and the D2xx/D4xx style rules are deliberately not
+    # selected. Policy and retained findings: docs/developer/docstrings.md
+    "D100",
+    "D101",
+    "D103",
+    "D104",
+    "G",
 
     # --- Deferred families --------------------------------------------
     # Pulled out of select rather than ignored code-by-code: these were
     # the largest categories in the latest megalinter run and we're
     # committing to fixing them properly, not nibbling at them.
     # Re-add to select (and delete this comment) when that work starts.
-    #   "G",    # logging format - mainly f-strings passed to logger calls
-    #            instead of lazy `%` formatting, plus a couple of
-    #            logging.exception vs logging.error(exc_info=True) spots;
-    #            worth a pass since some of these do affect what gets logged.
     #   "TRY",  # exception-handling style (tryceratops) - things like
     #            logging.error instead of logging.exception inside except
     #            blocks, raising inside a try that could be restructured,
     #            and overly long inline exception messages.
-    #   "D",    # pydocstyle - missing/malformed docstrings on modules,
-    #            classes and functions; overlaps with the ANN pass above
-    #            in terms of which files need attention.
 ]
 
 ignore = [
@@ -73,11 +73,17 @@ ignore = [
 [lint.isort]
 known-first-party = ["app"]
 
+# `if TYPE_CHECKING:` blocks are banned: their names don't exist at runtime, so
+# annotationlib.get_annotations() and typing.get_type_hints() fail. Use module-level
+# `lazy import` instead; see docs/developer/type-annotations.md.
+[lint.flake8-tidy-imports.banned-api]
+"typing.TYPE_CHECKING".msg = "Use a module-level `lazy import` instead (docs/developer/type-annotations.md)."
+"typing_extensions.TYPE_CHECKING".msg = "Use a module-level `lazy import` instead (docs/developer/type-annotations.md)."
+
 [lint.per-file-ignores]
 # --- Deferred: test-only noise ---------------------------------------
-# D is still off everywhere (see the select comment above), and ANN is
-# ignored for tests below (policy: docs/developer/type-annotations.md), so
-# the test-specific rules to list here are:
+# D and ANN are ignored for tests below (policies: docs/developer/docstrings.md and
+# docs/developer/type-annotations.md), so the other test-specific rules to list here are:
 #   SLF001                  - private-member access, e.g.
 #            `engine._handle_container_restart` or
 #            `engine._recovery.last_restart_times` reached into directly from
@@ -95,13 +101,17 @@ known-first-party = ["app"]
 #            notification config; these are test fixtures, not real
 #            credentials, so the rule is a false positive here specifically.
 # Revisit alongside the select-level deferrals above.
-"**/tests/**" = ["ANN", "S101", "SLF001", "PLR2004", "ARG001", "ARG002", "ARG005", "S105", "S106"]
+"**/tests/**" = ["ANN", "D", "S101", "SLF001", "PLR2004", "ARG001", "ARG002", "ARG005", "S105", "S106"]
 
 # S104 (binding to all interfaces) stays active for the rest of the tests. In
 # these two files "0.0.0.0" is only a mocked `ui.listen_address` or an assertion
 # string, never a real bind.
 "app/tests/unit/test_main_lifecycle.py" = ["S104"]
 "app/tests/unit/test_prometheus_start.py" = ["S104"]
+
+# app/models is a package with no modules that nothing imports, so no durable purpose can be
+# documented without inventing one; see docs/developer/docstrings.md.
+"app/models/__init__.py" = ["D104"]
 
 # FastAPI turns a route handler's return annotation into a response model, so
 # annotating handlers would change validation and serialisation; see

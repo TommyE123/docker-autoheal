@@ -1,2 +1,1 @@
-# Empty file to mark utils as a package
-
+"""Shared helpers used across the application."""
