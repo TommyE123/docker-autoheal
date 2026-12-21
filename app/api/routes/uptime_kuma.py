@@ -290,7 +290,7 @@ async def get_uptime_kuma_mappings():
         500: {"description": "Container could not be mapped"},
     },
 )
-async def create_uptime_kuma_mapping(docker_client: DockerClientDep, mapping: dict):
+async def create_uptime_kuma_mapping(docker_client: DockerClientDep, mapping: dict[str, Any]):
     """Create a container-to-monitor mapping, replacing any existing one for that container"""
     container_ref = mapping.get("container_id")
     monitor_name = mapping.get("monitor_friendly_name")

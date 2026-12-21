@@ -16,7 +16,7 @@ deployment's first boot.
 """
 
 import json
-from typing import get_args, get_origin
+from typing import Any, get_args, get_origin
 lazy from pathlib import Path
 
 import pytest
@@ -31,7 +31,9 @@ from app.config.config_manager import (
 from app.config.init_defaults import get_default_config
 
 
-def _assert_keys_match_model_fields(data: dict, model: type[BaseModel], path: str) -> None:
+def _assert_keys_match_model_fields(
+    data: dict[str, Any], model: type[BaseModel], path: str
+) -> None:
     """Recursively assert data's keys exactly match model's fields, at every level.
 
     Pydantic v2's default `extra` behaviour is to silently ignore an unknown
@@ -71,7 +73,7 @@ def _assert_keys_match_model_fields(data: dict, model: type[BaseModel], path: st
                     _assert_keys_match_model_fields(item, item_types[0], f"{path}.{key}[{index}]")
 
 
-def _valid_top_level_config() -> dict:
+def _valid_top_level_config() -> dict[str, Any]:
     """get_default_config()'s current output, minus custom_health_checks
     (which is popped and parsed separately, never a field of AutoHealConfig
     itself) - a known-good baseline the meta-tests below deliberately

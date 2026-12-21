@@ -9,6 +9,8 @@ quarantined with no working way out (issue #241). The fixtures use Compose and
 all differ.
 """
 
+from typing import Any
+
 import pytest
 
 from app.api.errors import get_docker_client
@@ -47,7 +49,7 @@ CONTAINERS = pytest.mark.parametrize(
 LEGACY_FORMS = pytest.mark.parametrize("form", ["name", "full_id"])
 
 
-def all_keys(info: dict) -> list[str]:
+def all_keys(info: dict[str, Any]) -> list[str]:
     return recovery_keys(info["recovery_id"], info["name"], info["full_id"])
 
 

@@ -12,7 +12,7 @@ import logging
 import re
 from contextlib import contextmanager
 from typing import Annotated, Any
-lazy from collections.abc import Iterator
+lazy from collections.abc import Generator
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -89,7 +89,7 @@ def require_json_object(body: Any) -> dict[str, Any]:
 
 
 @contextmanager
-def invalid_input_as_422() -> Iterator[None]:
+def invalid_input_as_422() -> Generator[None]:
     """Report a model validation failure on user-supplied data as 422.
 
     Wrap only code that validates the request's own data. A ``ValidationError``

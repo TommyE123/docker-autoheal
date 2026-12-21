@@ -11,6 +11,7 @@ real `/data` directory.
 
 import json
 from datetime import UTC, datetime, timedelta, timezone
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -30,7 +31,7 @@ def _make_event(index: int) -> AutoHealEvent:
     )
 
 
-def _event_payload(index: int, timestamp: str) -> dict:
+def _event_payload(index: int, timestamp: str) -> dict[str, Any]:
     return {
         "timestamp": timestamp,
         "container_id": f"test_container_{index}",

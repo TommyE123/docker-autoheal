@@ -119,7 +119,7 @@ jobs:
       - name: Create or update the pull request
         id: cpr
         if: ${{ steps.fresh.outputs.current == 'true' }}
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3 # zizmor: ignore[superfluous-actions] - also commits, pushes and closes obsolete PRs.
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4 # zizmor: ignore[superfluous-actions] - also commits, pushes and closes obsolete PRs.
         with:
           token: ${{ secrets.BADGE_PUSH_TOKEN }}
           base: main

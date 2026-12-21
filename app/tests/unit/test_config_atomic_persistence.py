@@ -273,7 +273,7 @@ def test_ownership_is_restored_before_the_final_mode_while_still_owner_only(
     _save_config(manager, 45)
     existing = manager.CONFIG_FILE.stat()
 
-    calls: list[tuple] = []
+    calls: list[tuple[object, ...]] = []
     real_fchown, real_fchmod = os.fchown, os.fchmod
 
     def spying_fchown(fd, uid, gid):
@@ -318,7 +318,7 @@ def test_save_still_succeeds_when_ownership_cannot_be_restored(
 
 def test_new_file_ownership_is_left_to_the_process(isolated_config_manager, monkeypatch):
     manager = isolated_config_manager
-    chowned: list[tuple] = []
+    chowned: list[tuple[object, ...]] = []
     monkeypatch.setattr(os, "fchown", lambda *args: chowned.append(args))
 
     _save_config(manager, 45)

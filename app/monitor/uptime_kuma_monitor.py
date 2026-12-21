@@ -12,6 +12,7 @@ Core functionality (restarts, quarantine, events, etc.) is delegated to Monitori
 import asyncio
 import logging
 from collections import Counter
+from typing import Any
 
 from app.config.config_manager import config_manager
 from app.uptime_kuma.uptime_kuma_client import UptimeKumaClient
@@ -32,8 +33,8 @@ class UptimeKumaMonitor:
         """Initialize Uptime-Kuma monitor"""
         self.client: UptimeKumaClient | None = None
         self._running = False
-        self._task: asyncio.Task | None = None
-        self._monitor_cache: dict[str, dict] = {}  # Cache monitor IDs by friendly name
+        self._task: asyncio.Task[None] | None = None
+        self._monitor_cache: dict[str, dict[str, Any]] = {}  # Cache monitor IDs by friendly name
         self._container_status_cache: dict[str, int] = {}  # Cache of stable_id -> status
         self._container_status_mapping_cache: dict[
             str, str

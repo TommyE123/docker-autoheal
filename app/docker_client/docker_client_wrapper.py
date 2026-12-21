@@ -96,7 +96,7 @@ def _rewrite_loopback_host(endpoint: str, ip_address: str) -> str:
     return urlunsplit(parts._replace(netloc=f"{userinfo}{at}{ip_address}{port}"))
 
 
-def _networks(attrs: dict) -> dict[str, dict]:
+def _networks(attrs: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """The network name to endpoint settings map in a container's inspect data"""
     return attrs.get("NetworkSettings", {}).get("Networks", {})
 
@@ -107,7 +107,7 @@ def _uses_host_networking(container: Container) -> bool:
     return attrs.get("HostConfig", {}).get("NetworkMode") == "host" or "host" in _networks(attrs)
 
 
-def _first_ip(name: str | None, network_infos: list[dict]) -> str | None:
+def _first_ip(name: str | None, network_infos: list[dict[str, Any]]) -> str | None:
     """The first IP address in these network entries, or None (after logging why) if none has one."""
     for network_info in network_infos:
         ip_address = network_info.get("IPAddress")
@@ -165,7 +165,7 @@ def _own_container_id() -> str | None:
     return container_id
 
 
-def recovery_identifier[S](stable_id: S, labels: dict) -> S | str:
+def recovery_identifier[S](stable_id: S, labels: dict[str, str]) -> S | str:
     """
     Key for one running container's recovery state, derived from its labels.
 
@@ -518,7 +518,7 @@ class DockerClientWrapper:
             logger.error("Failed to get container info for %s: %s", container.name, e)
             return {}
 
-    def _get_health_status(self, attrs: dict) -> dict[str, Any] | None:
+    def _get_health_status(self, attrs: dict[str, Any]) -> dict[str, Any] | None:
         """Extract health status from container attributes"""
         state = attrs.get("State", {})
         health = state.get("Health")

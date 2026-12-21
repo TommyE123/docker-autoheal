@@ -9,6 +9,7 @@ propagate to the root handlers, which means setting the formatter on those cover
 import json
 import logging
 from datetime import UTC, datetime
+from typing import override
 
 TEXT_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 
@@ -16,6 +17,7 @@ TEXT_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 class JsonFormatter(logging.Formatter):
     """Format a record as one JSON object per line"""
 
+    @override
     def format(self, record: logging.LogRecord) -> str:
         entry = {
             "timestamp": datetime.fromtimestamp(record.created, UTC).isoformat(

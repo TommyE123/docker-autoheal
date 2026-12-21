@@ -14,7 +14,7 @@ import base64
 import logging
 from contextlib import suppress
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, override
 from unittest.mock import AsyncMock
 
 import aiohttp
@@ -66,7 +66,7 @@ class _FakeSession:
         self.status = status
         self.body = body
         self.method = method
-        self.calls: list[dict] = []
+        self.calls: list[dict[str, Any]] = []
         self.closed = False
 
     def post(self, url, **kwargs):
@@ -911,6 +911,7 @@ class _GatedSession(_FakeAiohttpSession):
         self.started: list[str] = []
         self.completed: list[str] = []
 
+    @override
     def post(self, url, **kwargs):
         return _GatedResponse(self, kwargs["json"]["event"]["container_name"])
 
@@ -921,6 +922,7 @@ class _GatedResponse(_FakeResponse):
         self._session = session
         self._name = name
 
+    @override
     async def __aenter__(self):
         self._session.started.append(self._name)
         if self._session.hang:
@@ -1637,7 +1639,7 @@ class _PerUrlBarrierSession:
     def __init__(self, failing_url: str, barrier: _StartBarrier):
         self._failing_url = failing_url
         self._barrier = barrier
-        self.calls: list[dict] = []
+        self.calls: list[dict[str, Any]] = []
 
     def post(self, url, **kwargs):
         self.calls.append({"url": url, **kwargs})
@@ -1763,10 +1765,12 @@ async def test_send_telegram_ok_false_with_http_200_is_failure_and_does_not_log_
     caplog, isolated_config_manager, manager: NotificationManager
 ):
     class _TelegramRejectedResponse(_FakeResponse):
+        @override
         async def json(self, content_type=None) -> Any:
             return {"ok": False, "error_code": 400, "description": "Bad Request: chat not found"}
 
     class _TelegramRejectedSession(_FakeSession):
+        @override
         def post(self, url, **kwargs):
             self.calls.append({"url": url, **kwargs})
             return _TelegramRejectedResponse(200)
@@ -1914,10 +1918,12 @@ async def test_send_pushover_status_zero_with_http_200_is_failure(
     caplog, isolated_config_manager, manager: NotificationManager
 ):
     class _PushoverRejectedResponse(_FakeResponse):
+        @override
         async def json(self, content_type=None) -> Any:
             return {"status": 0, "errors": ["user identifier is invalid"]}
 
     class _PushoverRejectedSession(_FakeSession):
+        @override
         def post(self, url, **kwargs):
             self.calls.append({"url": url, **kwargs})
             return _PushoverRejectedResponse(200)
@@ -1941,10 +1947,12 @@ async def test_send_pushover_non_json_body_with_http_200_is_failure(
     isolated_config_manager, manager: NotificationManager
 ):
     class _PushoverHtmlResponse(_FakeResponse):
+        @override
         async def json(self, content_type=None) -> Any:
             raise ValueError("not json")
 
     class _PushoverHtmlSession(_FakeSession):
+        @override
         def post(self, url, **kwargs):
             self.calls.append({"url": url, **kwargs})
             return _PushoverHtmlResponse(200)

@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.config.config_manager import config_manager
+from app.config.config_manager import StoredAutoHealEvent, config_manager
 from app.tests.unit.conftest import (
     INCOMPLETE_INFO_CASES,
     after_backoff,
@@ -22,7 +22,7 @@ from app.tests.unit.conftest import (
 )
 
 
-def events_of_type(event_type: str) -> list:
+def events_of_type(event_type: str) -> list[StoredAutoHealEvent]:
     """Return the recorded events of a given type."""
     return [event for event in config_manager.get_events() if event.event_type == event_type]
 

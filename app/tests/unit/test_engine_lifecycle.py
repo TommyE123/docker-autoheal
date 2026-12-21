@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import threading
 import time
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -35,7 +36,7 @@ def monitor_label(key: str, value: str):
     return mutate
 
 
-def start_event(container_id: str, name: str) -> dict:
+def start_event(container_id: str, name: str) -> dict[str, Any]:
     """
     Build a Docker ``container start`` event payload.
 

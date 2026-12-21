@@ -8,7 +8,11 @@
   "reportDuplicateImport": "none",
   "reportMissingTypeStubs": "none",
   "reportPrivateUsage": "none",
-  "reportUnnecessaryIsInstance": "none",
   "reportUnnecessaryCast": "none",
-  "reportUnnecessaryTypeIgnoreComment": "warning"
+  "reportUnnecessaryTypeIgnoreComment": "warning",
+  "reportMissingTypeArgument": "error",
+  "reportDeprecated": "error",
+  "reportUnnecessaryIsInstance": "error",
+  "reportUnnecessaryComparison": "error",
+  "reportImplicitOverride": "error"
 }
