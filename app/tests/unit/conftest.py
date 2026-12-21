@@ -27,7 +27,7 @@ import threading
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -69,6 +69,7 @@ class FakeContainer:
         self.id = container_id
         self.status = status
 
+    @override
     def __repr__(self) -> str:  # pragma: no cover - debugging aid only
         return f"<FakeContainer {self.name} {self.id[:12]}>"
 
@@ -93,11 +94,11 @@ def make_container(  # noqa: PLR0913 - keyword-only options mirror the info dict
     *,
     container_id: str = "a" * 64,
     status: str = "running",
-    labels: dict | None = None,
-    health: dict | None = None,
+    labels: dict[str, str] | None = None,
+    health: dict[str, Any] | None = None,
     exit_code: int = 0,
     stable_id: str | None = None,
-) -> tuple[FakeContainer, dict]:
+) -> tuple[FakeContainer, dict[str, Any]]:
     """
     Build a ``(container, info)`` pair shaped like the real
     ``DockerClientWrapper.get_container_info`` output.
@@ -187,7 +188,7 @@ class FakeDockerClient:
 
     def __init__(self) -> None:
         self._containers: list[FakeContainer] = []
-        self._info: dict[str, dict] = {}
+        self._info: dict[str, dict[str, Any]] = {}
         self.connected = True
         self.reconnect_succeeds = True
         self.restart_results: dict[str, bool] = {}
@@ -207,7 +208,7 @@ class FakeDockerClient:
 
     # -- test helpers -------------------------------------------------------
 
-    def add_container(self, container: FakeContainer, info: dict) -> None:
+    def add_container(self, container: FakeContainer, info: dict[str, Any]) -> None:
         """Register a container and the info dict the wrapper would return."""
         self._containers.append(container)
         self._info[container.id] = info
@@ -252,7 +253,7 @@ class FakeDockerClient:
                 return container
         return None
 
-    def get_container_info(self, container: Any, refresh: bool = True) -> dict:
+    def get_container_info(self, container: Any, refresh: bool = True) -> dict[str, Any]:
         if container.id in self.info_errors:
             raise self.info_errors[container.id]
         # Mirrors the wrapper's behaviour of returning {} when inspection fails
@@ -359,8 +360,8 @@ class FakeUptimeKumaClient:
     def __init__(
         self,
         connect_result: bool = True,
-        monitors: list | None = None,
-        statuses: dict | None = None,
+        monitors: list[dict[str, Any]] | None = None,
+        statuses: dict[str, Any] | None = None,
         get_all_monitors_error: Exception | None = None,
         get_all_monitors_fails: bool = False,
     ) -> None:
@@ -506,7 +507,7 @@ def mock_notification_manager(monkeypatch) -> NotificationManager:
 
 
 @pytest.fixture(autouse=True)
-def recorded_sleeps(monkeypatch) -> list:
+def recorded_sleeps(monkeypatch) -> list[float]:
     """
     Replace ``asyncio.sleep`` with a recorder.
 

@@ -26,12 +26,12 @@ def get_default_config() -> dict[str, Any]:
     return config
 
 
-def get_default_events() -> list:
+def get_default_events() -> list[dict[str, Any]]:
     """Get default events list (empty)"""
     return []
 
 
-def get_default_quarantine() -> list:
+def get_default_quarantine() -> list[str]:
     """Get default quarantine list (empty)"""
     return []
 

@@ -7,6 +7,8 @@ followed a user's stop. A wrong answer either restarts a container the user stop
 leaves a crashed one down, so the decision table is pinned here.
 """
 
+from typing import Any
+
 import pytest
 
 from app.config.config_models import AutoHealConfig
@@ -89,7 +91,7 @@ def _engine() -> tuple[MonitoringEngine, FakeDockerClient]:
     return MonitoringEngine(docker_client), docker_client
 
 
-def _info(status: str | None, *, started_at: str | None = "run-1") -> dict:
+def _info(status: str | None, *, started_at: str | None = "run-1") -> dict[str, Any]:
     state = {} if status is None else {"Status": status}
     return {"full_id": CONTAINER_ID, "state": state, "started_at": started_at}
 

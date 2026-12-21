@@ -10,6 +10,7 @@ import logging
 import socket
 import threading
 import time
+from typing import Any
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import docker
@@ -64,8 +65,8 @@ def wrapper(sdk_client) -> DockerClientWrapper:
 def make_sdk_container(
     name: str = "web",
     container_id: str = "a" * 64,
-    labels: dict | None = None,
-    state: dict | None = None,
+    labels: dict[str, str] | None = None,
+    state: dict[str, Any] | None = None,
     restart_count: int = 0,
 ) -> MagicMock:
     """Build a mock Docker SDK container object."""
@@ -1280,7 +1281,7 @@ class TestContainerNetworkHelpers:
         assert _container_ip(container) == "10.0.0.5"
 
 
-def net(network_id: str | None, ip: str = "") -> dict:
+def net(network_id: str | None, ip: str = "") -> dict[str, Any]:
     """One entry of a container's NetworkSettings.Networks."""
     return {"NetworkID": network_id, "IPAddress": ip}
 
@@ -1303,7 +1304,9 @@ def serve_containers(sdk_client, *containers: MagicMock) -> None:
     sdk_client.containers.get.side_effect = get
 
 
-def networked(name: str, networks: dict, container_id: str = "a" * 64, mode: str | None = None):
+def networked(
+    name: str, networks: dict[str, Any], container_id: str = "a" * 64, mode: str | None = None
+):
     """A container on these networks, with HostConfig.NetworkMode set when given."""
     container = make_sdk_container(name=name, container_id=container_id)
     container.attrs["NetworkSettings"] = {"Networks": networks}
@@ -1312,7 +1315,7 @@ def networked(name: str, networks: dict, container_id: str = "a" * 64, mode: str
     return container
 
 
-def own(networks: dict, mode: str | None = None) -> MagicMock:
+def own(networks: dict[str, Any], mode: str | None = None) -> MagicMock:
     """Autoheal's own container, OWN_ID, on these networks."""
     return networked("autoheal", networks, OWN_ID, mode=mode)
 

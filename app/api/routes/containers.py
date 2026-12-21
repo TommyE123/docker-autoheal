@@ -3,8 +3,10 @@
 import asyncio
 import logging
 from datetime import UTC, datetime
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
+lazy from docker.models.containers import Container
 
 from app.api import state
 from app.api.errors import DockerClientDep  # noqa: TC001  (FastAPI resolves it at runtime)
@@ -31,7 +33,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def _inspect_containers(docker_client: DockerClientWrapper, include_stopped: bool) -> list[tuple]:
+def _inspect_containers(
+    docker_client: DockerClientWrapper, include_stopped: bool
+) -> list[tuple[Container, Any]]:
     """List containers and inspect each one (blocking: run in a worker thread).
 
     ``containers.list()`` has just inspected every container it returns, so the
@@ -187,7 +191,7 @@ async def get_container_details(docker_client: DockerClientDep, container_id: st
     }
 
 
-def _stable_id_from_info(info: dict | None) -> str | None:
+def _stable_id_from_info(info: dict[str, Any] | None) -> str | None:
     """
     Stable identifier for persisting a container selection.
 
@@ -211,7 +215,7 @@ def _stable_id_from_info(info: dict | None) -> str | None:
 def _apply_selection(
     containers: ContainersConfig,
     cid: str,
-    info: dict | None,
+    info: dict[str, Any] | None,
     enabled: bool,
 ) -> None:
     """
@@ -273,7 +277,7 @@ def _apply_selection(
             logger.debug("Removed '%s' from %s list", identifier, remove_label)
 
 
-def _still_excluded(containers: ContainersConfig, info: dict | None) -> list[str]:
+def _still_excluded(containers: ContainersConfig, info: dict[str, Any] | None) -> list[str]:
     """The ``containers.excluded`` entries that match a resolved container; empty if none"""
     if info is None:
         return []
@@ -317,7 +321,7 @@ async def update_container_selection(
     # Resolve every container first. The config snapshot is taken only after
     # the last await, so concurrent selection requests cannot overwrite each
     # other's updates with a stale copy.
-    resolved: dict[str, dict | None] = {}
+    resolved: dict[str, dict[str, Any] | None] = {}
     for cid in request.container_ids:
         container = await asyncio.to_thread(docker_client.get_container, cid)
         resolved[cid] = (

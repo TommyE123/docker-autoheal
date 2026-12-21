@@ -107,8 +107,8 @@ class MonitoringEngine:
         """
         self.docker_client = docker_client
         self._running = False
-        self._task: asyncio.Task | None = None
-        self._event_task: asyncio.Task | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._event_task: asyncio.Task[None] | None = None
         # Cooldown, backoff, restart waits, healthy runs, quarantine streaks and the cycle count
         self._recovery = RecoveryPolicy()
         self._health_evaluator = HealthEvaluator(
@@ -141,7 +141,7 @@ class MonitoringEngine:
     def uptime_kuma_monitor(self, monitor: UptimeKumaMonitor | None) -> None:
         self._health_evaluator.uptime_kuma_monitor = monitor
 
-    def get_stable_identifier(self, info: dict) -> str | None:
+    def get_stable_identifier(self, info: dict[str, Any]) -> str | None:
         """
         Get stable identifier for a container with priority fallback.
 
@@ -182,7 +182,7 @@ class MonitoringEngine:
         # Priority 3: Container name (fallback)
         return info.get("name")
 
-    def get_recovery_identifier(self, info: dict) -> str | None:
+    def get_recovery_identifier(self, info: dict[str, Any]) -> str | None:
         """
         Get the key for a container's restart count, cooldown, backoff and quarantine.
 
@@ -199,7 +199,7 @@ class MonitoringEngine:
         """
         return recovery_identifier(self.get_stable_identifier(info), info.get("labels", {}))
 
-    def _container_identifiers(self, info: dict) -> tuple[str, str, str] | None:
+    def _container_identifiers(self, info: dict[str, Any]) -> tuple[str, str, str] | None:
         """
         Full ID, name and recovery ID of a container, or None if any is missing.
 
@@ -335,9 +335,7 @@ class MonitoringEngine:
                 self._stop_marks.difference_update(marks_before_listing - listed_ids)
                 self.docker_client.forget_absent_restarts(listed_ids)
 
-            self._cycle_monitored = 0
-            self._cycle_monitored_ids = set()
-            self._cycle_inspected = 0
+            self._start_cycle()
             for container in containers:
                 try:
                     await self._check_single_container(container)
@@ -351,6 +349,12 @@ class MonitoringEngine:
 
         except Exception as e:
             logger.exception("Error checking containers: %s", e)
+
+    def _start_cycle(self) -> None:
+        """Reset this cycle's container count before the containers are checked"""
+        self._cycle_monitored = 0
+        self._cycle_monitored_ids = set()
+        self._cycle_inspected = 0
 
     async def _check_single_container(self, container: Container) -> None:
         """
@@ -432,7 +436,9 @@ class MonitoringEngine:
         running = info.get("state", {}).get("Status", "").lower() == "running"
         self._recovery.note_healthy(recovery_id, container_id, running, config.restart)
 
-    def _settle_stop_state(self, info: dict, *, marked_before_inspect: bool = True) -> bool:
+    def _settle_stop_state(
+        self, info: dict[str, Any], *, marked_before_inspect: bool = True
+    ) -> bool:
         """
         Settle the stop mark and Autoheal's restart record against what Docker shows now, and
         say whether a user stopped this exited container.
@@ -471,7 +477,11 @@ class MonitoringEngine:
         return stop_requested
 
     async def _check_quarantined_container(
-        self, container: Container, info: dict, quarantine_keys: list[str], recovery_id: str
+        self,
+        container: Container,
+        info: dict[str, Any],
+        quarantine_keys: list[str],
+        recovery_id: str,
     ) -> bool:
         """
         Release a quarantined container once it has stayed healthy; True if released.
@@ -498,7 +508,7 @@ class MonitoringEngine:
                 return True
         return False
 
-    def _quarantine_recovery_confirmed(self, container_id: str, info: dict) -> bool:
+    def _quarantine_recovery_confirmed(self, container_id: str, info: dict[str, Any]) -> bool:
         """
         Record one healthy check of a quarantined container; True once it is stable.
 
@@ -517,7 +527,7 @@ class MonitoringEngine:
             container_id, info, config.restart.mode, config.monitor.interval_seconds
         )
 
-    def should_monitor_container(self, container: Container, info: dict) -> bool:
+    def should_monitor_container(self, container: Container, info: dict[str, Any]) -> bool:
         """
         Determine if container should be monitored for auto-healing
         Args:
@@ -530,7 +540,7 @@ class MonitoringEngine:
         return should_monitor(config_manager.get_config(), info, self.get_stable_identifier(info))
 
     async def _evaluate_container_health(
-        self, container: Container, info: dict, *, stop_requested: bool = False
+        self, container: Container, info: dict[str, Any], *, stop_requested: bool = False
     ) -> tuple[bool, str]:
         """
         Evaluate if container needs restart based on health checks
@@ -612,7 +622,10 @@ class MonitoringEngine:
         return str(info.get("state", {}).get("Status", "")).lower()
 
     def _restore_skipped_restart(
-        self, recovery_id: str, backoff_before: int | None, wait_before: tuple
+        self,
+        recovery_id: str,
+        backoff_before: int | None,
+        wait_before: tuple[datetime | None, str | None, int | None],
     ) -> None:
         """Put back the delay and the restart wait of a restart that was skipped."""
         if backoff_before is None:
@@ -626,7 +639,7 @@ class MonitoringEngine:
             self._recovery.restart_wait_seen[recovery_id] = seen
 
     async def _handle_container_restart(
-        self, container: Container, info: dict, reason: str
+        self, container: Container, info: dict[str, Any], reason: str
     ) -> None:
         """
         Handle container restart with cooldown, backoff, and threshold logic
@@ -867,7 +880,7 @@ class MonitoringEngine:
             # masked in advance, and any token in them, into its error messages.
             logger.error("Failed to send alert: %s", type(e).__name__)
 
-    def get_status(self) -> dict:
+    def get_status(self) -> dict[str, Any]:
         """Get monitoring engine status"""
         return {
             "running": self._running,
@@ -884,7 +897,7 @@ class MonitoringEngine:
             events=("start", "stop"),
         )
 
-    async def _handle_docker_event(self, event: dict) -> None:
+    async def _handle_docker_event(self, event: dict[str, Any]) -> None:
         """
         Mark a stopped container, or clear its mark and auto-monitor a started one.
 

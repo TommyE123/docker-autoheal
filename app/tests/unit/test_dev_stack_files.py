@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -257,6 +258,7 @@ def test_image_health_probe_ignores_http_proxy_variables():
             self.send_response(200)
             self.end_headers()
 
+        @override
         def log_message(self, format, *args):
             pass
 

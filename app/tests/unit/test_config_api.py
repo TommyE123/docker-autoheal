@@ -9,6 +9,7 @@ rather than through an HTTP client - ``config_manager`` is isolated per test
 import json
 import logging
 from io import BytesIO, StringIO
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -404,7 +405,7 @@ def _store_credentials() -> None:
     config_manager.update_config(config)
 
 
-def _upload(payload: dict) -> UploadFile:
+def _upload(payload: dict[str, Any]) -> UploadFile:
     return UploadFile(file=BytesIO(json.dumps(payload).encode()), filename="config.json")
 
 

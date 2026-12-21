@@ -7,6 +7,7 @@ drive it directly with a fake clock: no engine, Docker client or configuration m
 
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -343,13 +344,13 @@ def started(at: datetime = START) -> str:
     return at.isoformat().replace("+00:00", "Z")
 
 
-def running_info(started_at: str | None = None, **extra) -> dict:
+def running_info(started_at: str | None = None, **extra) -> dict[str, Any]:
     return {"started_at": started() if started_at is None else started_at, **extra}
 
 
 def confirm(
     policy: RecoveryPolicy,
-    info: dict | None = None,
+    info: dict[str, Any] | None = None,
     container_id: str = OWNER,
     mode: str = "on-failure",
     interval: int = 10,

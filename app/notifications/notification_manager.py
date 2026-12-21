@@ -151,7 +151,7 @@ class NotificationManager:
         """Initialize notification manager"""
         self._session: _HttpSession | None = None
         self._notification_queue: asyncio.Queue[AutoHealEvent] = asyncio.Queue()
-        self._worker_task: asyncio.Task | None = None
+        self._worker_task: asyncio.Task[None] | None = None
         self._running = False
         # True once stop() has shut the queue down; start() then needs a new one.
         self._queue_shutdown = False

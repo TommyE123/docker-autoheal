@@ -1027,7 +1027,7 @@ def test_kuma_token_placeholder_is_rejected_for_a_non_string_url():
     stored = UptimeKumaConfig(server_url=KUMA_URL, api_token=KUMA_SECRET)
 
     with pytest.raises(MaskedCredentialError):
-        restore_uptime_kuma_token(123, PLACEHOLDER, stored)  # type: ignore[arg-type]
+        restore_uptime_kuma_token(123, PLACEHOLDER, stored)
 
 
 def test_placeholders_are_rejected_for_an_ambiguous_stored_name():

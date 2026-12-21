@@ -6,6 +6,7 @@ import logging
 import math
 import re
 from http import HTTPStatus
+from typing import Any
 lazy from types import TracebackType
 
 import aiohttp
@@ -121,7 +122,7 @@ class UptimeKumaClient:
             logger.warning("Failed to connect to Uptime-Kuma: %s", e)
             return False
 
-    async def get_all_monitors(self) -> list[dict] | None:
+    async def get_all_monitors(self) -> list[dict[str, Any]] | None:
         """Fetch all monitors from /metrics endpoint.
 
         Returns None if the request fails or the response is not Uptime-Kuma metrics,
@@ -149,7 +150,7 @@ class UptimeKumaClient:
             logger.error("Failed to fetch monitors: %s", e)
             return None
 
-    def _parse_monitors_from_metrics(self, metrics_text: str) -> list[dict]:
+    def _parse_monitors_from_metrics(self, metrics_text: str) -> list[dict[str, Any]]:
         """Parse monitor data from Prometheus metrics format.
 
         Raises ValueError when the text is not valid Prometheus exposition format.
@@ -157,7 +158,7 @@ class UptimeKumaClient:
         return self._monitors_from_samples(_parse_samples(metrics_text))
 
     @staticmethod
-    def _monitors_from_samples(samples: list[Sample]) -> list[dict]:
+    def _monitors_from_samples(samples: list[Sample]) -> list[dict[str, Any]]:
         """Build monitor dicts from the monitor_status samples."""
         # Uptime-Kuma allows two monitors to share a friendly name. Keeping both
         # lets the auto-mapper see the ambiguity and refuse to guess; collapsing

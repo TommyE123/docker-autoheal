@@ -10,6 +10,7 @@ No test depends on timing to pass.
 
 import asyncio
 import threading
+from typing import override
 
 import pytest
 from fastapi import HTTPException
@@ -49,22 +50,27 @@ class BlockingDockerClient(FakeDockerClient):
         self.entered.set()
         self.released_in_time = self.release.wait(WAIT_SECONDS)
 
+    @override
     def is_connected(self):
         self._maybe_block("is_connected")
         return super().is_connected()
 
+    @override
     def list_containers(self, all_containers=False, *, raise_errors=False):
         self._maybe_block("list_containers")
         return super().list_containers(all_containers, raise_errors=raise_errors)
 
+    @override
     def get_container(self, container_id):
         self._maybe_block("get_container")
         return super().get_container(container_id)
 
+    @override
     def get_container_info(self, container, refresh=True):
         self._maybe_block("get_container_info")
         return super().get_container_info(container, refresh)
 
+    @override
     def restart_container(self, container, timeout=10):
         self._maybe_block("restart_container")
         return super().restart_container(container, timeout)

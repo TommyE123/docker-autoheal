@@ -347,12 +347,15 @@ class TestStop:
 
         never = asyncio.Event()  # sleep() is patched in unit tests, so wait on an event
 
+        async def _wait_forever() -> None:
+            await never.wait()
+
         async def _old_loop():
             try:
                 await never.wait()
             finally:
                 # The overlapping start() installs a still-pending replacement
-                monitor._task = asyncio.create_task(never.wait())
+                monitor._task = asyncio.create_task(_wait_forever())
 
         monitor._task = asyncio.create_task(_old_loop())
         await asyncio.sleep(0)

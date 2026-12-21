@@ -20,7 +20,7 @@ from app.tests.unit.conftest import (
 )
 
 
-def event_types() -> list:
+def event_types() -> list[str]:
     return [event.event_type for event in config_manager.get_events()]
 
 

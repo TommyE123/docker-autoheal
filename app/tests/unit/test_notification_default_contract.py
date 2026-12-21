@@ -152,7 +152,7 @@ async def drain_notification_queue(manager: NotificationManager) -> None:
         await manager._process_notification(manager._notification_queue.get_nowait())
 
 
-def delivered_event_types(manager: NotificationManager) -> list:
+def delivered_event_types(manager: NotificationManager) -> list[str]:
     return [call["json"]["event"]["type"] for call in fake_session(manager).calls]
 
 

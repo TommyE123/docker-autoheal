@@ -15,6 +15,7 @@ name-first layout.
 """
 
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -64,7 +65,7 @@ class _FakeSession:
     def __init__(self, response=None, exc: Exception | None = None):
         self._response = response
         self._exc = exc
-        self.get_calls: list[dict] = []
+        self.get_calls: list[dict[str, Any]] = []
         self.closed = False
         self.close_calls = 0
 

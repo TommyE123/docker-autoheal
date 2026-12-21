@@ -10,6 +10,7 @@ initial delay is only read from the configuration when a backoff is being tracke
 
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import Any
 lazy from collections.abc import Callable
 
 lazy from app.config.config_manager import RestartConfig
@@ -308,7 +309,7 @@ class RecoveryPolicy:
         self.last_restart_times[recovery_id] = self._clock()
 
     def quarantine_recovery_confirmed(
-        self, container_id: str, info: dict, restart_mode: str, interval_seconds: int
+        self, container_id: str, info: dict[str, Any], restart_mode: str, interval_seconds: int
     ) -> bool:
         """
         Record one healthy check of a quarantined container; True once it is stable.

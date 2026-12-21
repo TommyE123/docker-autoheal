@@ -11,6 +11,7 @@ ui, alerts, observability, uptime_kuma, uptime_kuma_mappings, notifications.
 """
 
 import json
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -18,7 +19,7 @@ import pytest
 from app.config.config_manager import AutoHealConfig, ConfigManager
 
 
-def _valid_config_dict() -> dict:
+def _valid_config_dict() -> dict[str, Any]:
     """A full, valid config.json payload with every section customized away
     from its default, so a test can prove a section survived unchanged."""
     return {

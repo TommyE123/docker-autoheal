@@ -10,6 +10,7 @@ change what operators see in the logs.
 
 import asyncio
 import logging
+from typing import override
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -401,6 +402,7 @@ class _BodyResponse(_FakeResponse):
         self._body = body
         self.body_reads = 0
 
+    @override
     async def text(self) -> str:
         self.body_reads += 1
         if isinstance(self._body, Exception):
@@ -413,6 +415,7 @@ class _BodySession(_FakeSession):
         super().__init__(response.status)
         self._response = response
 
+    @override
     def post(self, url, **kwargs):
         self.calls.append({"url": url, **kwargs})
         return self._response
