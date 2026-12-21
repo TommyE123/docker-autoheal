@@ -81,6 +81,7 @@ known-first-party = ["app"]
 # `lazy import` instead; see docs/developer/type-annotations.md.
 [lint.flake8-tidy-imports.banned-api]
 "typing.TYPE_CHECKING".msg = "Use a module-level `lazy import` instead (docs/developer/type-annotations.md)."
+"typing_extensions.TYPE_CHECKING".msg = "Use a module-level `lazy import` instead (docs/developer/type-annotations.md)."
 
 [lint.per-file-ignores]
 # --- Deferred: test-only noise ---------------------------------------
