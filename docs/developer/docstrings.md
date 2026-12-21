@@ -88,7 +88,6 @@ rule that is not selected, and no baseline file or ratchet protects the existing
 **Other open follow-ups** (none of them is part of this programme):
 
 - [#520](https://github.com/TommyE123/docker-autoheal/issues/520): `FURB`.
-- [#521](https://github.com/TommyE123/docker-autoheal/issues/521): ban `typing.TYPE_CHECKING`.
 - [#522](https://github.com/TommyE123/docker-autoheal/issues/522): Ruff families with no findings.
 - [#523](https://github.com/TommyE123/docker-autoheal/issues/523): blind `except` handlers (`BLE`).
 - [#524](https://github.com/TommyE123/docker-autoheal/issues/524): extra pyright checks.
