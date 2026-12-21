@@ -66,12 +66,16 @@ a measurement at one commit.
 ## Ruff programme close-out
 
 With this phase (issue #8) the nine-phase Ruff programme is closed. Closing it does not mean every
-planned rule family is enabled: `G` and `TRY` were never selected. Further Ruff work is normal
-maintenance or a separately scoped follow-up issue, not an implied Phase 10.
+planned rule family is enabled: at close-out `G` and `TRY` were not selected. `G` (logging format)
+was enabled afterwards in [#518](https://github.com/TommyE123/docker-autoheal/issues/518); `TRY` is
+still not selected. Further Ruff work is normal maintenance or a separately scoped follow-up issue,
+not an implied Phase 10.
 
 **Enforced.** Every family selected in `.linter-rules/.ruff.toml` runs in MegaLinter on each pull
 request. That includes `ANN`, with the exceptions in [type-annotations.md](type-annotations.md),
-the four docstring rules on this page, and the nine zero-finding families enabled by
+the four docstring rules on this page, `G`
+([#518](https://github.com/TommyE123/docker-autoheal/issues/518)), and the nine zero-finding
+families enabled by
 [#522](https://github.com/TommyE123/docker-autoheal/issues/522): `FAST`, `PGH`, `T10`, `SLOT`,
 `FLY`, `INP`, `ICN`, `INT` and `YTT`. When they were enabled, each had no findings in `app`,
 `.github/scripts` and `.claude/hooks`, and a repository-wide `ruff check .` was also clean.
@@ -82,8 +86,6 @@ rule that is not selected, and no baseline file or ratchet protects the existing
 
 **Not enabled.**
 
-- `G` (logging format) had no findings when measured, but is not selected, so a new violation
-  would pass. Tracked in [#518](https://github.com/TommyE123/docker-autoheal/issues/518).
 - `TRY` (exception handling) had 88 findings in production code and 52 in tests when measured.
   [#519](https://github.com/TommyE123/docker-autoheal/issues/519) covers `TRY400`, `TRY401` and
   `TRY300`; `TRY003` and `TRY301` are proposed as ignored there, with reasons.

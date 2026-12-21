@@ -36,6 +36,7 @@ select = [
     "D101",
     "D103",
     "D104",
+    "G",
 
     # Families with no findings when measured (issue #522). Not selected: FA (conflicts with
     # docs/developer/type-annotations.md), A (one finding, test_dev_stack_files.py), TD and FIX
@@ -55,10 +56,6 @@ select = [
     # the largest categories in the latest megalinter run and we're
     # committing to fixing them properly, not nibbling at them.
     # Re-add to select (and delete this comment) when that work starts.
-    #   "G",    # logging format - mainly f-strings passed to logger calls
-    #            instead of lazy `%` formatting, plus a couple of
-    #            logging.exception vs logging.error(exc_info=True) spots;
-    #            worth a pass since some of these do affect what gets logged.
     #   "TRY",  # exception-handling style (tryceratops) - things like
     #            logging.error instead of logging.exception inside except
     #            blocks, raising inside a try that could be restructured,
