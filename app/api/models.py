@@ -52,6 +52,8 @@ class QuarantineEntry(BaseModel):
 
 
 class QuarantineReleaseRequest(BaseModel):
+    """Body of ``POST /api/quarantine/release``: the stored key to release."""
+
     key: str
 
 
