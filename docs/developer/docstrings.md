@@ -78,7 +78,8 @@ the four docstring rules on this page, `G`
 families enabled by
 [#522](https://github.com/TommyE123/docker-autoheal/issues/522): `FAST`, `PGH`, `T10`, `SLOT`,
 `FLY`, `INP`, `ICN`, `INT` and `YTT`. When they were enabled, each had no findings in `app`,
-`.github/scripts` and `.claude/hooks`, and a repository-wide `ruff check .` was also clean.
+`.github/scripts` and `.claude/hooks`, and a repository-wide
+`ruff check --config .linter-rules/.ruff.toml .` was also clean.
 
 **Measured, not enforced.** The retained findings: the `D` rules in the table above, and the `ANN`
 findings listed in [type-annotations.md](type-annotations.md). Nothing detects a new violation of a
