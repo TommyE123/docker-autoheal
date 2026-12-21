@@ -58,6 +58,7 @@ def lint(file_path: Path, root: Path) -> str | None:
 
 
 def main() -> int:
+    """Run the hook: read the tool payload from stdin and return the exit code."""
     try:
         payload = json.load(sys.stdin)
         file_path = payload.get("tool_input", {}).get("file_path")

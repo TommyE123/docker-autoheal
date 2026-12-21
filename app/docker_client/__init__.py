@@ -1,2 +1,1 @@
-# Empty file to mark docker_client as a package
-
+"""Access to the Docker daemon."""

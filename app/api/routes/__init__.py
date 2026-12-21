@@ -1,1 +1,1 @@
-# Empty file to mark routes as a package
+"""FastAPI route modules, grouped by API area."""

@@ -1,2 +1,1 @@
-# Empty file to mark config as a package
-
+"""Autoheal's configuration: its models, persistence and credential handling."""

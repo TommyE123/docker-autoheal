@@ -18,11 +18,15 @@ from app.config.config_manager import (
 
 
 class ContainerSelectionRequest(BaseModel):
+    """The containers to enable or disable auto-heal for, as ``POST /api/containers/select`` takes them."""
+
     container_ids: list[str]
     enabled: bool
 
 
 class ContainerInfo(BaseModel):
+    """One container in the ``GET /api/containers`` list."""
+
     id: str
     stable_id: str | None = None  # Identifier Uptime Kuma mappings are stored under
     name: str
@@ -41,6 +45,8 @@ class ContainerInfo(BaseModel):
 
 
 class HealthCheck(BaseModel):
+    """Autoheal's own health, returned by ``GET /health``."""
+
     status: str
     timestamp: str
     docker_connected: bool
@@ -48,6 +54,8 @@ class HealthCheck(BaseModel):
 
 
 class SystemStatus(BaseModel):
+    """Overall Autoheal status, returned by ``GET /api/status``."""
+
     monitoring_active: bool
     docker_connected: bool
     total_containers: int
@@ -59,21 +67,29 @@ class SystemStatus(BaseModel):
 
 
 class ActionResult(BaseModel):
+    """Outcome of an action: a ``status`` and a ``message``."""
+
     status: str
     message: str
 
 
 class MaintenanceChange(ActionResult):
+    """Outcome of enabling or disabling maintenance mode, with the resulting maintenance state."""
+
     maintenance_mode: bool
     maintenance_start_time: str | None = None
 
 
 class MaintenanceStatus(BaseModel):
+    """Whether maintenance mode is on, returned by ``GET /api/maintenance/status``."""
+
     maintenance_mode: bool
     maintenance_start_time: str | None
 
 
 class EventInfo(BaseModel):
+    """One event in the ``GET /api/events`` list."""
+
     timestamp: str
     container_id: str
     container_name: str
@@ -84,41 +100,59 @@ class EventInfo(BaseModel):
 
 
 class NotificationsConfigInfo(BaseModel):
+    """Notification settings, as ``GET /api/notifications/config`` returns them."""
+
     enabled: bool
     services: list[NotificationService]
     event_filters: list[str]
 
 
 class NotificationsConfigUpdate(ActionResult):
+    """Outcome of ``PUT /api/notifications/config``, with its ``config``."""
+
     config: NotificationsConfigInfo
 
 
 class NotificationServiceChange(ActionResult):
+    """Outcome of adding (``POST``) or updating (``PUT``) a notification service, with the ``service``."""
+
     service: NotificationService
 
 
 class SuccessResult(BaseModel):
+    """A bare ``success`` flag, returned by the Uptime-Kuma mapping delete and disable routes."""
+
     success: bool
 
 
 class UptimeKumaTestResult(SuccessResult):
+    """Outcome of ``POST /api/uptime-kuma/test-connection``; ``monitor_count`` is set only on success."""
+
     message: str
     monitor_count: int | None = None
 
 
 class UptimeKumaMonitors(BaseModel):
+    """Uptime-Kuma monitors, returned by ``GET /api/uptime-kuma/monitors``."""
+
     monitors: list[dict[str, Any]]
 
 
 class UptimeKumaEnableResult(UptimeKumaMonitors, SuccessResult):
+    """Outcome of ``POST /api/uptime-kuma/enable``: the monitors and the ``auto_mappings``."""
+
     auto_mappings: list[UptimeKumaMapping]
 
 
 class UptimeKumaMappings(BaseModel):
+    """Container-to-monitor mappings, returned by ``GET /api/uptime-kuma/mappings``."""
+
     mappings: list[UptimeKumaMapping]
 
 
 class UptimeKumaMappingResult(SuccessResult):
+    """Outcome of ``POST /api/uptime-kuma/mappings``, with the ``mapping``."""
+
     mapping: UptimeKumaMapping
 
 
