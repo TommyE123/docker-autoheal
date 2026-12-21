@@ -62,3 +62,33 @@ an assessment of every style finding.
 These findings are not protected by a ratchet. There is no baseline file and nothing in CI stops
 them from increasing: a new violation of a rule outside the gate is not detected. The counts are
 a measurement at one commit.
+
+## Ruff programme close-out
+
+With this phase (issue #8) the nine-phase Ruff programme is closed. Closing it does not mean every
+planned rule family is enabled: `G` and `TRY` were never selected. Further Ruff work is normal
+maintenance or a separately scoped follow-up issue, not an implied Phase 10.
+
+**Enforced.** Every family selected in `.linter-rules/.ruff.toml` runs in MegaLinter on each pull
+request. That includes `ANN`, with the exceptions in [type-annotations.md](type-annotations.md),
+and the four docstring rules on this page.
+
+**Measured, not enforced.** The retained findings: the `D` rules in the table above, and the `ANN`
+findings listed in [type-annotations.md](type-annotations.md). Nothing detects a new violation of a
+rule that is not selected, and no baseline file or ratchet protects the existing counts.
+
+**Not enabled.**
+
+- `G` (logging format) had no findings when measured, but is not selected, so a new violation
+  would pass. Tracked in [#518](https://github.com/TommyE123/docker-autoheal/issues/518).
+- `TRY` (exception handling) had 88 findings in production code and 52 in tests when measured.
+  [#519](https://github.com/TommyE123/docker-autoheal/issues/519) covers `TRY400`, `TRY401` and
+  `TRY300`; `TRY003` and `TRY301` are proposed as ignored there, with reasons.
+
+**Other open follow-ups** (none of them is part of this programme):
+
+- [#520](https://github.com/TommyE123/docker-autoheal/issues/520): `FURB`.
+- [#521](https://github.com/TommyE123/docker-autoheal/issues/521): ban `typing.TYPE_CHECKING`.
+- [#522](https://github.com/TommyE123/docker-autoheal/issues/522): Ruff families with no findings.
+- [#523](https://github.com/TommyE123/docker-autoheal/issues/523): blind `except` handlers (`BLE`).
+- [#524](https://github.com/TommyE123/docker-autoheal/issues/524): extra pyright checks.
