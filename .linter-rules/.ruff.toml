@@ -76,6 +76,12 @@ ignore = [
 [lint.isort]
 known-first-party = ["app"]
 
+# `if TYPE_CHECKING:` blocks are banned: their names don't exist at runtime, so
+# annotationlib.get_annotations() and typing.get_type_hints() fail. Use module-level
+# `lazy import` instead; see docs/developer/type-annotations.md.
+[lint.flake8-tidy-imports.banned-api]
+"typing.TYPE_CHECKING".msg = "Use a module-level `lazy import` instead (docs/developer/type-annotations.md)."
+
 [lint.per-file-ignores]
 # --- Deferred: test-only noise ---------------------------------------
 # D and ANN are ignored for tests below (policies: docs/developer/docstrings.md and
