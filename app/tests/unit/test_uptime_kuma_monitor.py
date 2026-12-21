@@ -797,7 +797,9 @@ class TestUpdateStatusCache:
         assert monitor._container_status_cache == {"web": 1}
         assert fake_client.get_all_monitors_calls == 2
         assert any(
-            record.levelno == logging.ERROR and record.exc_info and "upstream error" in caplog.text
+            record.levelno == logging.ERROR
+            and "upstream error" in record.getMessage()
+            and not record.exc_info
             for record in caplog.records
         )
 

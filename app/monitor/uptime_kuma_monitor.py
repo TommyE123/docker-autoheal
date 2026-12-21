@@ -196,8 +196,10 @@ class UptimeKumaMonitor:
             # Fetch /metrics once per refresh and reuse it for every mapped container,
             # instead of re-fetching the full endpoint once per mapping (see #94)
             monitors = await self._require_client().get_all_monitors()
-        except Exception:
-            logger.exception("Error fetching Uptime-Kuma monitor statuses")
+        except Exception as e:
+            logger.error(  # noqa: TRY400 - client not started; repeats per mapped container each cycle
+                "Error fetching Uptime-Kuma monitor statuses: %s", e
+            )
             monitors = None
 
         if monitors is None:
