@@ -572,7 +572,8 @@ class ConfigManager:
             if self.QUARANTINE_FILE.exists():
                 with self.QUARANTINE_FILE.open("r") as f:
                     data = json.load(f)
-                    quarantine = set(data)
+                    # Skip entries that are not strings, such as a hand-edited 42
+                    quarantine = {entry for entry in data if isinstance(entry, str)}
                     # An empty monitoring.id label is now treated as missing, so no
                     # container maps to the old shared key any more; drop it.
                     quarantine.discard(_LEGACY_EMPTY_MONITORING_ID_KEY)
