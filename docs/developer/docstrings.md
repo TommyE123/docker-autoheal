@@ -71,7 +71,10 @@ maintenance or a separately scoped follow-up issue, not an implied Phase 10.
 
 **Enforced.** Every family selected in `.linter-rules/.ruff.toml` runs in MegaLinter on each pull
 request. That includes `ANN`, with the exceptions in [type-annotations.md](type-annotations.md),
-and the four docstring rules on this page.
+the four docstring rules on this page, and the nine zero-finding families enabled by
+[#522](https://github.com/TommyE123/docker-autoheal/issues/522): `FAST`, `PGH`, `T10`, `SLOT`,
+`FLY`, `INP`, `ICN`, `INT` and `YTT`. When they were enabled, each had no findings in `app`,
+`.github/scripts` and `.claude/hooks`, and a repository-wide `ruff check .` was also clean.
 
 **Measured, not enforced.** The retained findings: the `D` rules in the table above, and the `ANN`
 findings listed in [type-annotations.md](type-annotations.md). Nothing detects a new violation of a
@@ -84,11 +87,18 @@ rule that is not selected, and no baseline file or ratchet protects the existing
 - `TRY` (exception handling) had 88 findings in production code and 52 in tests when measured.
   [#519](https://github.com/TommyE123/docker-autoheal/issues/519) covers `TRY400`, `TRY401` and
   `TRY300`; `TRY003` and `TRY301` are proposed as ignored there, with reasons.
+- `FA` (future annotations) is not selected because it conflicts with the policy in
+  [type-annotations.md](type-annotations.md). It had no findings when measured.
+- `A` (builtin shadowing) is not selected. It has one finding, `A002` at
+  `app/tests/unit/test_dev_stack_files.py:260`, where `log_message(self, format, *args)` overrides
+  `BaseHTTPRequestHandler.log_message`. The owner decides whether to rename or add a justified
+  `noqa`.
+- `TD` (todo-comment rules) and `FIX` (fixme/todo markers) had no findings when measured, but
+  they were not in the set that #522 required, so they stay unselected until the owner decides.
 
 **Other open follow-ups** (none of them is part of this programme):
 
 - [#520](https://github.com/TommyE123/docker-autoheal/issues/520): `FURB`.
 - [#521](https://github.com/TommyE123/docker-autoheal/issues/521): ban `typing.TYPE_CHECKING`.
-- [#522](https://github.com/TommyE123/docker-autoheal/issues/522): Ruff families with no findings.
 - [#523](https://github.com/TommyE123/docker-autoheal/issues/523): blind `except` handlers (`BLE`).
 - [#524](https://github.com/TommyE123/docker-autoheal/issues/524): extra pyright checks.

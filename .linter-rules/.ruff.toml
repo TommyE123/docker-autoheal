@@ -37,6 +37,19 @@ select = [
     "D103",
     "D104",
 
+    # Families with no findings when measured (issue #522). Not selected: FA (conflicts with
+    # docs/developer/type-annotations.md), A (one finding, test_dev_stack_files.py), TD and FIX
+    # (owner to decide). Record: docs/developer/docstrings.md, "Ruff programme close-out".
+    "FAST",  # FastAPI usage (response_model, Annotated dependencies, path parameters)
+    "PGH",   # blanket `# noqa` / `# type: ignore` without a rule code
+    "T10",   # leftover debugger calls
+    "SLOT",  # __slots__ for str/tuple subclasses
+    "FLY",   # static joins replaced by f-strings
+    "INP",   # implicit namespace packages
+    "ICN",   # import conventions
+    "INT",   # gettext/i18n misuse
+    "YTT",   # sys.version / six misuse
+
     # --- Deferred families --------------------------------------------
     # Pulled out of select rather than ignored code-by-code: these were
     # the largest categories in the latest megalinter run and we're
