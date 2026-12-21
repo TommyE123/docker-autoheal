@@ -462,7 +462,8 @@ class TestScanExistingContainers:
         assert config_manager.get_config().containers.selected == []
         assert config_manager.get_events() == []
         mock_notification_manager.send_event_notification.assert_not_awaited()
-        assert "Error processing container during initial scan: disk full" in caplog.text
+        assert "Error processing container during initial scan" in caplog.messages
+        assert "OSError: disk full" in caplog.text
         assert "Initial scan complete: no new containers to add" in caplog.text
 
     async def test_scan_is_skipped_when_docker_is_unavailable(self, engine, docker_client):
@@ -1133,7 +1134,8 @@ class TestEventListenerLoop:
 
         assert processed == [first_event, second_event]
         assert len(attempts) == 2
-        assert "Error in event listener thread: stream disconnected" in caplog.text
+        assert "Error in event listener thread" in caplog.messages
+        assert "stream disconnected" in caplog.text
 
     async def test_every_stream_end_is_followed_by_a_pause(
         self, engine, docker_client, monkeypatch

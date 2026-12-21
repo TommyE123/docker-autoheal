@@ -422,7 +422,7 @@ async def unquarantine_container(docker_client: DockerClientDep, container_id: s
     try:
         config_manager.clear_restart_history(recovery_id)
     except PersistenceError:
-        logger.error(
+        logger.error(  # noqa: TRY400 - traceback logged where the save failed
             "Could not save restart history clear for container %s; it is kept in memory only",
             container_name,
         )

@@ -117,10 +117,11 @@ class UptimeKumaClient:
             # Check if we got valid metrics data
             has_metrics = _is_kuma_metrics(_parse_samples(text))
             logger.debug("Has metrics data: %s", has_metrics)
-            return has_metrics
         except Exception as e:
             logger.warning("Failed to connect to Uptime-Kuma: %s", e)
             return False
+        else:
+            return has_metrics
 
     async def get_all_monitors(self) -> list[dict[str, Any]] | None:
         """Fetch all monitors from /metrics endpoint.
@@ -145,10 +146,13 @@ class UptimeKumaClient:
 
             monitors = self._monitors_from_samples(samples)
             logger.debug("Parsed %s monitors from metrics", len(monitors))
-            return monitors
         except Exception as e:
-            logger.error("Failed to fetch monitors: %s", e)
+            logger.error(  # noqa: TRY400 - expected fetch failure, may include server address
+                "Failed to fetch monitors: %s", e
+            )
             return None
+        else:
+            return monitors
 
     def _parse_monitors_from_metrics(self, metrics_text: str) -> list[dict[str, Any]]:
         """Parse monitor data from Prometheus metrics format.
@@ -201,7 +205,10 @@ class UptimeKumaClient:
             for monitor in self._parse_monitors_from_metrics(text):
                 if monitor["friendly_name"] == monitor_name:
                     return monitor["status"]
-            return None
         except Exception as e:
-            logger.error("Failed to get monitor status for '%s': %s", monitor_name, e)
+            logger.error(  # noqa: TRY400 - expected fetch failure, may include server address
+                "Failed to get monitor status for '%s': %s", monitor_name, e
+            )
+            return None
+        else:
             return None

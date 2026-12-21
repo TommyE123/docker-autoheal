@@ -354,8 +354,8 @@ class NotificationManager:
                     # Marked done before any back-off below, so a drain never waits on it
                     self._in_flight = False
                     queue.task_done()
-            except Exception as e:
-                logger.exception("Error in notification worker: %s", e)
+            except Exception:
+                logger.exception("Error in notification worker")
                 await asyncio.sleep(1)
 
     def _senders(self) -> dict[str, Any]:
@@ -397,8 +397,8 @@ class NotificationManager:
                 else:
                     tasks.append(sender(service, title, message, event, priority))
 
-            except Exception as e:
-                logger.error("Error preparing notification for %s: %s", service.type, e)
+            except Exception:
+                logger.exception("Error preparing notification for %s", service.type)
 
         # Send all notifications concurrently
         if tasks:
@@ -500,7 +500,7 @@ class NotificationManager:
                 return True
         except Exception as e:
             # Name the exception type only: its message can embed the request URL or token.
-            logger.error(
+            logger.error(  # noqa: TRY400 - a traceback can carry the URL or token
                 "Failed to send webhook notification: %s", type(e).__name__, exc_info=False
             )
             return self._fail(service, "error", exc=e)
@@ -551,7 +551,7 @@ class NotificationManager:
                 logger.info("Discord notification sent successfully to %s", service.name)
                 return True
         except Exception as e:
-            logger.error(
+            logger.error(  # noqa: TRY400 - a traceback can carry the URL or token
                 "Failed to send Discord notification: %s", type(e).__name__, exc_info=False
             )
             return self._fail(service, "error", exc=e)
@@ -592,7 +592,9 @@ class NotificationManager:
                 logger.info("Slack notification sent successfully to %s", service.name)
                 return True
         except Exception as e:
-            logger.error("Failed to send Slack notification: %s", type(e).__name__, exc_info=False)
+            logger.error(  # noqa: TRY400 - a traceback can carry the URL or token
+                "Failed to send Slack notification: %s", type(e).__name__, exc_info=False
+            )
             return self._fail(service, "error", exc=e)
 
     async def _send_telegram(
@@ -640,7 +642,7 @@ class NotificationManager:
                 logger.info("Telegram notification sent successfully to %s", service.name)
                 return True
         except Exception as e:
-            logger.error(
+            logger.error(  # noqa: TRY400 - a traceback can carry the URL or token
                 "Failed to send Telegram notification: %s", type(e).__name__, exc_info=False
             )
             return self._fail(service, "error", exc=e)
@@ -716,7 +718,9 @@ class NotificationManager:
                 logger.info("Ntfy notification sent successfully to %s", service.name)
                 return True
         except Exception as e:
-            logger.error("Failed to send Ntfy notification: %s", type(e).__name__, exc_info=False)
+            logger.error(  # noqa: TRY400 - a traceback can carry the URL or token
+                "Failed to send Ntfy notification: %s", type(e).__name__, exc_info=False
+            )
             return self._fail(service, "error", exc=e)
 
     async def _send_gotify(
@@ -768,7 +772,9 @@ class NotificationManager:
                 logger.info("Gotify notification sent successfully to %s", service.name)
                 return True
         except Exception as e:
-            logger.error("Failed to send Gotify notification: %s", type(e).__name__, exc_info=False)
+            logger.error(  # noqa: TRY400 - a traceback can carry the URL or token
+                "Failed to send Gotify notification: %s", type(e).__name__, exc_info=False
+            )
             return self._fail(service, "error", exc=e)
 
     async def _send_pushover(
@@ -822,7 +828,7 @@ class NotificationManager:
                 logger.info("Pushover notification sent successfully to %s", service.name)
                 return True
         except Exception as e:
-            logger.error(
+            logger.error(  # noqa: TRY400 - a traceback can carry the URL or token
                 "Failed to send Pushover notification: %s", type(e).__name__, exc_info=False
             )
             return self._fail(service, "error", exc=e)
@@ -924,15 +930,17 @@ class NotificationManager:
                     "message": f"Test notification to '{service.name}' failed: {failure.reason}",
                 }
 
-            return {"success": True, "message": "Test notification sent successfully"}
-
         except Exception as e:
             # Name the exception type only: the message can embed the request URL or token.
-            logger.error("Failed to send test notification: %s", type(e).__name__, exc_info=False)
+            logger.error(  # noqa: TRY400 - a traceback can carry the URL or token
+                "Failed to send test notification: %s", type(e).__name__, exc_info=False
+            )
             return {
                 "success": False,
                 "message": "Failed to send test notification, see logs",
             }
+        else:
+            return {"success": True, "message": "Test notification sent successfully"}
 
 
 # Global notification manager instance

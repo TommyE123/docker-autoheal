@@ -220,7 +220,9 @@ async def test_unsaved_notification_service(service: Annotated[Any, Body()]):
     except HTTPException:
         raise
     except Exception as e:
-        logger.error("Error testing notification: %s", type(e).__name__, exc_info=False)
+        logger.error(  # noqa: TRY400 - a traceback can carry the URL or token
+            "Error testing notification: %s", type(e).__name__, exc_info=False
+        )
         raise HTTPException(
             status_code=500, detail="Failed to send test notification, see logs"
         ) from None
@@ -247,7 +249,9 @@ async def test_notification_service(service_name: str):
         raise
     except Exception as e:
         # Name the exception type only: the message can embed the service URL or token.
-        logger.error("Error testing notification: %s", type(e).__name__, exc_info=False)
+        logger.error(  # noqa: TRY400 - a traceback can carry the URL or token
+            "Error testing notification: %s", type(e).__name__, exc_info=False
+        )
         raise HTTPException(
             status_code=500, detail="Failed to send test notification, see logs"
         ) from None
