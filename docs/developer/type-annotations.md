@@ -31,7 +31,9 @@ before or after this phase.
   quoting. Don't use
   `if TYPE_CHECKING:` blocks: their names don't exist at runtime, so
   `annotationlib.get_annotations()` and `typing.get_type_hints()` fail with
-  `NameError`. `lazy` is only valid at module scope.
+  `NameError`. `lazy` is only valid at module scope. Ruff `TID251` bans `typing.TYPE_CHECKING`
+  in `.linter-rules/.ruff.toml`, which catches both the `from typing import` and the attribute
+  form.
 - **Public API and signatures:** annotations must not change behaviour or signatures.
   Existing annotations are not rewritten.
 - **FastAPI route handlers:** FastAPI treats a handler's return annotation as its
