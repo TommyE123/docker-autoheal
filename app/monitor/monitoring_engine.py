@@ -875,7 +875,14 @@ class MonitoringEngine:
 
             response = await asyncio.to_thread(requests.post, webhook_url, json=payload, timeout=5)
 
-            if response.status_code == HTTPStatus.OK:
+            # A 301, 302 or 303 redirect re-sends the POST as a GET without the alert, so the
+            # final status says nothing about delivery. 307 and 308 keep the POST and its body.
+            # Neither warning names the URL: it, or a redirect target, can hold a token.
+            if response.request.method != "POST":
+                logger.warning(
+                    "Alert delivery not confirmed: a redirect turned the POST into a GET"
+                )
+            elif HTTPStatus.OK <= response.status_code < HTTPStatus.MULTIPLE_CHOICES:
                 logger.info("Alert sent successfully for %s", event.container_name)
             else:
                 logger.warning("Alert webhook returned status %s", response.status_code)
