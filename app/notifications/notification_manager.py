@@ -569,8 +569,8 @@ class NotificationManager:
             logger.warning("Slack webhook URL not configured")
             return self._fail(service, "unconfigured")
 
-        # Format message for Slack
-        slack_message = message.replace("**", "*")
+        # Slack reads &, < and > in mrkdwn as control characters (mentions and links).
+        slack_message = _BOLD_LABEL.sub(r"*\1*", html.escape(message, quote=False))
 
         payload = {
             "text": title,
