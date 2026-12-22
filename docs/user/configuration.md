@@ -248,6 +248,10 @@ start**. Otherwise it could restart containers you excluded. The container log (
 what to correct, and `config.json` is left unchanged. With a Docker restart policy such as
 `unless-stopped`, the container keeps restarting until you correct the file.
 
+These checks apply only if the file is valid JSON. If it isn't, for example because a name such as
+`web` has no quotes, the service logs a warning and starts with default settings, **without your
+exclusions**, and the next save overwrites the file. Check the file before you restart the service.
+
 ### Restart state
 
 Restart counts and history are stored in `/data/restart_state.json`, not in `config.json`, so
