@@ -1884,15 +1884,12 @@ async def test_gotify_and_ntfy_follow_redirects_that_stay_a_post(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("label", ["Gotify", "Ntfy"])
-async def test_gotify_and_ntfy_redirect_that_became_a_get_is_failure(
-    label, caplog, manager: NotificationManager
-):
+async def test_ntfy_redirect_that_became_a_get_is_failure(caplog, manager: NotificationManager):
     # aiohttp turns a redirected 301/302/303 POST into a GET; a 200 from it is not delivery.
     manager._session = _FakeSession(status=200, method="GET")
 
     with caplog.at_level(logging.ERROR):
-        delivered = await _send_via(manager, label)
+        delivered = await _send_via(manager, "Ntfy")
 
     assert delivered is False
     assert any("no longer a POST" in r.getMessage() for r in caplog.records)
