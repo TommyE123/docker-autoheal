@@ -416,7 +416,12 @@ def test_invalid_container_entry_is_skipped_and_named(
     assert not _monitored(config, "db")
     # Monitored only because it is selected: it has no label
     assert _monitored(config, "web", labels={})
-    assert f"Skipping invalid containers.{bad_list} entry 1, not a name: {invalid!r}" in caplog.text
+    assert (
+        caplog.messages.count(
+            f"Skipping invalid containers.{bad_list} entry 1, not a name: {invalid!r}"
+        )
+        == 1
+    )
 
 
 def test_unquoted_number_is_read_as_a_container_name(isolated_config_manager, caplog):
@@ -428,8 +433,14 @@ def test_unquoted_number_is_read_as_a_container_name(isolated_config_manager, ca
     assert not _monitored(config, "123")
     assert _monitored(config, "456", labels={})
     assert _monitored(config, "web", labels={})
-    assert "Reading containers.excluded entry 1 as the name '123'" in caplog.text
-    assert "Reading containers.selected entry 0 as the name '456'" in caplog.text
+    assert (
+        "Reading containers.excluded entry 1 as the name '123': names must be quoted"
+        in caplog.messages
+    )
+    assert (
+        "Reading containers.selected entry 0 as the name '456': names must be quoted"
+        in caplog.messages
+    )
 
 
 def test_single_name_without_list_brackets_is_kept(isolated_config_manager, caplog):
@@ -437,7 +448,7 @@ def test_single_name_without_list_brackets_is_kept(isolated_config_manager, capl
 
     assert not _monitored(config, "db")
     assert _monitored(config, "web", labels={})
-    assert "containers.excluded is not a list, reading it as a list of one name" in caplog.text
+    assert "containers.excluded is not a list, reading it as a list of one name" in caplog.messages
 
 
 @pytest.mark.parametrize("containers", [None, {"selected": None, "excluded": None}, {}])
@@ -450,7 +461,19 @@ def test_containers_naming_nothing_load_as_empty(isolated_config_manager, contai
 def test_null_exclusions_are_logged(isolated_config_manager, caplog):
     _load_containers(isolated_config_manager, {"excluded": None})
 
-    assert "containers.excluded is null, treating it as empty" in caplog.text
+    assert "containers.excluded is null, treating it as empty" in caplog.messages
+
+
+def test_missing_container_lists_load_without_a_warning(isolated_config_manager, caplog):
+    _load_containers(isolated_config_manager, {})
+
+    assert [record for record in caplog.records if record.levelname == "WARNING"] == []
+
+
+def test_missing_sections_do_not_stop_later_sections_loading(isolated_config_manager):
+    _write_config(isolated_config_manager, {"notifications": {"enabled": True}})
+
+    assert isolated_config_manager._load_config().notifications.enabled
 
 
 @pytest.mark.parametrize("selected", [{"web": True}, "web, api", 5])
@@ -459,7 +482,7 @@ def test_unreadable_selected_list_keeps_exclusions(isolated_config_manager, capl
 
     assert config.containers.selected == []
     assert not _monitored(config, "db")
-    assert "Resetting containers.selected to empty" in caplog.text
+    assert "Resetting containers.selected to empty: it is not a list of names" in caplog.messages
 
 
 @pytest.mark.parametrize(
@@ -485,7 +508,12 @@ def test_unreadable_exclusions_stop_startup_and_leave_the_file_alone(
     with pytest.raises(UnreadableExclusionsError) as error:
         ConfigManager()
 
-    assert f"containers.excluded in {config_file} cannot be read" in str(error.value)
+    assert str(error.value) == (
+        f"Autoheal will not start: containers.excluded in {config_file} cannot be read, so "
+        "excluded containers could be restarted. Correct it to a list of names, such as "
+        '"containers": {"excluded": ["db"]}, and start Autoheal again. '
+        "The file has not been changed."
+    )
     assert config_file.read_bytes() == before
 
 
