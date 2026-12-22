@@ -451,7 +451,7 @@ def test_single_name_without_list_brackets_is_kept(isolated_config_manager, capl
     assert "containers.excluded is not a list, reading it as a list of one name" in caplog.messages
 
 
-@pytest.mark.parametrize("containers", [None, {"selected": None, "excluded": None}, {}])
+@pytest.mark.parametrize("containers", [{"selected": None, "excluded": None}, {}])
 def test_containers_naming_nothing_load_as_empty(isolated_config_manager, containers):
     config = _load_containers(isolated_config_manager, containers)
 
@@ -494,6 +494,7 @@ def test_unreadable_selected_list_keeps_exclusions(isolated_config_manager, capl
         {"excluded": 5},
         {"excluded": False},
         ["db"],
+        None,
     ],
 )
 def test_unreadable_exclusions_stop_startup_and_leave_the_file_alone(

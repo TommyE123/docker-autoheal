@@ -500,10 +500,9 @@ class ConfigManager:
         on fewer containers. An unreadable ``excluded`` list, or a section that is not an
         object, raises ``UnreadableExclusionsError`` and leaves config.json untouched.
         """
-        section = {} if raw is None else raw
         excluded = (
-            self._parse_container_list("excluded", section.get("excluded", []))
-            if isinstance(section, dict)
+            self._parse_container_list("excluded", raw.get("excluded", []))
+            if isinstance(raw, dict)
             else None
         )
         if excluded is None:
@@ -513,7 +512,7 @@ class ConfigManager:
                 'such as "containers": {"excluded": ["db"]}, and start Autoheal again. '
                 "The file has not been changed."
             )
-        selected = self._parse_container_list("selected", section.get("selected", []))
+        selected = self._parse_container_list("selected", raw.get("selected", []))
         if selected is None:
             logger.warning("Resetting containers.selected to empty: it is not a list of names")
         return ContainersConfig(selected=selected or [], excluded=excluded)
