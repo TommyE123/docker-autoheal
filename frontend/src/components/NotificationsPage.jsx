@@ -667,6 +667,16 @@ function NotificationsPage() {
     );
   }
 
+  // Saved values that are never sent, such as the retired health_check_failed.
+  // They stay listed so that the user can see and remove them.
+  const selectedFilters = config?.event_filters ?? [];
+  const unknownFilters = selectedFilters.filter(
+    (value) => !EVENT_TYPES.some((eventType) => eventType.value === value),
+  );
+  const onlyUnknownFilters =
+    unknownFilters.length > 0 &&
+    unknownFilters.length === selectedFilters.length;
+
   return (
     <Container className="py-4">
       <Row className="mb-4">
@@ -766,7 +776,32 @@ function NotificationsPage() {
                     {config?.event_filters?.includes(eventType.value) && " ✓"}
                   </Badge>
                 ))}
+                {unknownFilters.map((value) => (
+                  <Badge
+                    key={value}
+                    bg="warning"
+                    text="dark"
+                    aria-disabled={saving}
+                    style={{
+                      cursor: saving ? "wait" : "pointer",
+                      fontSize: "0.9rem",
+                      padding: "0.5rem 1rem",
+                    }}
+                    onClick={() => handleEventFilterToggle(value)}
+                  >
+                    {`${value} (never sent) ✕`}
+                  </Badge>
+                ))}
               </div>
+              {onlyUnknownFilters && (
+                <Alert variant="warning" className="mt-3 mb-0">
+                  No notifications will be sent, because none of the selected
+                  filters is an event that occurs. Select the events you want,
+                  then click each &quot;never sent&quot; filter to remove it.
+                  Removing them all without selecting an event sends every
+                  event.
+                </Alert>
+              )}
               {(!config?.event_filters ||
                 config.event_filters.length === 0) && (
                 <Alert variant="info" className="mt-3 mb-0">
