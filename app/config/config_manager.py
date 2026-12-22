@@ -523,7 +523,8 @@ class ConfigManager:
 
         A whole number is read as the name it spells, since a container can be named
         "123". A single name without the list brackets is read as a list of one, unless it
-        contains a separator: "db, web" is two names, not one that matches nothing.
+        contains a separator: "db, web" was probably meant as two names, so it cannot be
+        read. Several names must be given as a list.
         """
         if raw is None:
             logger.warning("containers.%s is null, treating it as empty", name)
