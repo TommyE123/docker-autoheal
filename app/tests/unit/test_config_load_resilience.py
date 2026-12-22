@@ -424,6 +424,38 @@ def test_invalid_container_entry_is_skipped_and_named(
     )
 
 
+@pytest.mark.parametrize("entry", ["db, web", "db;web", "my database"])
+@pytest.mark.parametrize("list_name", ["selected", "excluded"])
+def test_entry_with_a_separator_is_kept_as_one_name_with_a_warning(
+    isolated_config_manager, caplog, list_name, entry
+):
+    config = _load_containers(isolated_config_manager, {list_name: ["cache", entry]})
+
+    assert getattr(config.containers, list_name) == ["cache", entry]
+    # The entry works as a monitoring.id, which is matched as the stable identifier
+    if list_name == "selected":
+        assert _monitored(config, entry, labels={})
+    else:
+        assert not _monitored(config, entry)
+    # Only the entry with a separator is reported
+    assert [record.message for record in caplog.records if record.levelname == "WARNING"] == [
+        f"containers.{list_name} entry 1 contains a space, comma or semicolon and is read "
+        "as one name: if it is meant as several names, give each its own entry"
+    ]
+
+
+def test_exclusion_with_a_separator_survives_a_load_and_save(isolated_config_manager):
+    manager = isolated_config_manager
+    manager._config = _load_containers(manager, {"excluded": ["db", "my database"]})
+
+    with manager.mutate() as config:
+        config.monitor.interval_seconds = 45
+
+    reloaded = manager._load_config()
+    assert not _monitored(reloaded, "db")
+    assert not _monitored(reloaded, "my database")
+
+
 def test_unquoted_number_is_read_as_a_container_name(isolated_config_manager, caplog):
     config = _load_containers(
         isolated_config_manager, {"selected": [456, "web"], "excluded": ["db", 123]}

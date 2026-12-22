@@ -536,6 +536,14 @@ class ConfigManager:
         entries: list[str] = []
         for index, entry in enumerate(raw):
             if isinstance(entry, str):
+                if re.search(r"[\s,;]", entry):
+                    # Kept: a monitoring.id label, which Autoheal stores here, can contain these
+                    logger.warning(
+                        "containers.%s entry %d contains a space, comma or semicolon and is read "
+                        "as one name: if it is meant as several names, give each its own entry",
+                        name,
+                        index,
+                    )
                 entries.append(entry)
             elif isinstance(entry, int) and not isinstance(entry, bool):
                 logger.warning(

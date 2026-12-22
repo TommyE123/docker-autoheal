@@ -235,6 +235,9 @@ keeps every valid entry and logs a warning for each mistake:
 
 - An unquoted whole number, such as `123`, is read as the name `"123"`.
 - A single name without the list brackets, such as `"excluded": "db"`, is read as `["db"]`.
+- An entry that contains a space, comma or semicolon, such as `"db, web"`, is kept as one name.
+  To list two containers, use two entries. If the entry is a `monitoring.id` label that contains
+  one of these, it is correct and you can ignore the warning.
 - Any other invalid entry is skipped, and is removed from the file by the next save.
 - `null` in place of either list is treated as empty.
 - A `containers.selected` value that cannot be read as a list of names is treated as empty.
