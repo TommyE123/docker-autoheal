@@ -562,3 +562,174 @@ def test_valid_container_entries_survive_a_load_and_save(isolated_config_manager
     saved = json.loads(manager.CONFIG_FILE.read_text())
     assert saved["containers"] == {"selected": ["web"], "excluded": ["db", "123"]}
     assert not _monitored(manager._load_config(), "db")
+
+
+def _load_filters(manager, filters: Any) -> AutoHealConfig:
+    """Load filters with include_all on: discovery selects labelled containers regardless of them."""
+    _write_config(manager, {"monitor": {"include_all": True}, "filters": filters})
+    return manager._load_config()
+
+
+def _warnings(caplog) -> list[str]:
+    return [record.message for record in caplog.records if record.levelname == "WARNING"]
+
+
+_VALID_FILTERS: dict[str, Any] = {
+    "whitelist_names": ["web*", "db*"],
+    "blacklist_names": ["db*"],
+    "whitelist_labels": [{"env": "prod"}],
+    "blacklist_labels": [{"tier": "cache"}],
+}
+
+
+@pytest.mark.parametrize(
+    ("bad_list", "invalid", "reason"),
+    [
+        ("whitelist_names", True, ", not a name: True"),
+        ("blacklist_names", None, ", not a name: None"),
+        *(
+            (name, invalid, ": a label filter needs a quoted value for every label")
+            for name in ("whitelist_labels", "blacklist_labels")
+            for invalid in ({"tier": None}, {"tier": 1.5}, {"tier": ["x"]}, "tier=x", None)
+        ),
+    ],
+)
+def test_invalid_filter_is_skipped_and_named_without_dropping_the_others(
+    isolated_config_manager, caplog, bad_list, invalid, reason
+):
+    filters = {**_VALID_FILTERS, bad_list: [*_VALID_FILTERS[bad_list], invalid]}
+
+    config = _load_filters(isolated_config_manager, filters)
+
+    assert config.filters.model_dump() == _VALID_FILTERS
+    assert _monitored(config, "web", {"env": "prod"})
+    assert not _monitored(config, "db", {"env": "prod"})
+    assert not _monitored(config, "web", {"env": "prod", "tier": "cache"})
+    assert not _monitored(config, "web", {})
+    assert not _monitored(config, "api", {"env": "prod"})
+    index = len(_VALID_FILTERS[bad_list])
+    assert _warnings(caplog) == [f"Skipping invalid filters.{bad_list} entry {index}{reason}"]
+
+
+@pytest.mark.parametrize(("value", "text"), [(1, "1"), (True, "true"), (False, "false")])
+def test_unquoted_label_value_is_read_as_text(isolated_config_manager, caplog, value, text):
+    config = _load_filters(
+        isolated_config_manager,
+        {"blacklist_names": ["db*"], "blacklist_labels": [{"env": "a"}, {"tier": value}]},
+    )
+
+    assert not _monitored(config, "db", {})
+    assert not _monitored(config, "web", {"tier": text})
+    assert _monitored(config, "web", {"tier": "other"})
+    assert _warnings(caplog) == [
+        "Reading unquoted values in filters.blacklist_labels entry 1 as text: "
+        "label values must be quoted"
+    ]
+
+
+def test_label_filter_with_one_invalid_value_is_skipped_whole(isolated_config_manager):
+    config = _load_filters(
+        isolated_config_manager, {"blacklist_labels": [{"tier": "prod", "team": None}]}
+    )
+
+    # Dropping only the team pair would blacklist every container with tier=prod
+    assert _monitored(config, "web", {"tier": "prod"})
+    assert config.filters.blacklist_labels == []
+
+
+def test_single_filters_without_list_brackets_are_kept(isolated_config_manager, caplog):
+    config = _load_filters(
+        isolated_config_manager, {"blacklist_names": "db*", "whitelist_labels": {"tier": "1"}}
+    )
+
+    assert not _monitored(config, "db", {"tier": "1"})
+    assert not _monitored(config, "web", {})
+    assert _monitored(config, "web", {"tier": "1"})
+    assert _warnings(caplog) == [
+        "filters.blacklist_names is not a list, reading it as a list of one name",
+        "filters.whitelist_labels is not a list, reading it as a list of one label filter",
+    ]
+
+
+@pytest.mark.parametrize("value", [None, []])
+def test_null_and_empty_filter_lists_mean_no_restriction(isolated_config_manager, caplog, value):
+    config = _load_filters(isolated_config_manager, dict.fromkeys(_VALID_FILTERS, value))
+
+    assert config.filters == AutoHealConfig().filters
+    assert _monitored(config, "web", {})
+    expected = [f"filters.{name} is null, treating it as empty" for name in _VALID_FILTERS]
+    assert sorted(_warnings(caplog)) == (sorted(expected) if value is None else [])
+
+
+def test_missing_filter_lists_load_without_a_warning(isolated_config_manager, caplog):
+    config = _load_filters(isolated_config_manager, {})
+
+    assert config.filters == AutoHealConfig().filters
+    assert _warnings(caplog) == []
+
+
+_NAMES = 'a list of names, such as ["db*"]'
+_LABELS = 'a list of label filters, such as [{"tier": "1"}]'
+
+
+@pytest.mark.parametrize(
+    ("filters", "name", "expected"),
+    [
+        (None, "filters", 'an object, such as {"blacklist_names": []}'),
+        (["db*"], "filters", 'an object, such as {"blacklist_names": []}'),
+        ({"blacklist_names": {"db": True}}, "filters.blacklist_names", _NAMES),
+        ({"blacklist_names": "db*, web*"}, "filters.blacklist_names", _NAMES),
+        ({"blacklist_labels": "tier=1"}, "filters.blacklist_labels", _LABELS),
+        ({"blacklist_labels": {}}, "filters.blacklist_labels", _LABELS),
+        ({"whitelist_names": 5}, "filters.whitelist_names", _NAMES),
+        ({"whitelist_names": [None, True]}, "filters.whitelist_names", _NAMES),
+        ({"whitelist_labels": True}, "filters.whitelist_labels", _LABELS),
+        ({"whitelist_labels": [{"tier": None}]}, "filters.whitelist_labels", _LABELS),
+    ],
+)
+def test_unreadable_filters_stop_startup_and_leave_the_file_alone(
+    monkeypatch, tmp_path, filters, name, expected
+):
+    config_file = tmp_path / "config.json"
+    config_file.write_text(json.dumps({"filters": filters}))
+    before = config_file.read_bytes()
+    monkeypatch.setattr(ConfigManager, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(ConfigManager, "CONFIG_FILE", config_file)
+
+    with pytest.raises(UnreadableExclusionsError) as error:
+        ConfigManager()
+
+    assert str(error.value) == (
+        f"Autoheal will not start: {name} in {config_file} cannot be read, so containers that "
+        f"the filters keep out of monitoring could be restarted. Correct it to {expected}, and "
+        "start Autoheal again. The file has not been changed."
+    )
+    assert config_file.read_bytes() == before
+
+
+def test_blacklist_with_only_invalid_entries_loads_as_empty(isolated_config_manager):
+    config = _load_filters(
+        isolated_config_manager, {"blacklist_names": [True], "blacklist_labels": [None]}
+    )
+
+    assert config.filters == AutoHealConfig().filters
+
+
+def test_valid_filters_survive_a_load_and_save(isolated_config_manager):
+    manager = isolated_config_manager
+    manager._config = _load_filters(
+        manager,
+        {"blacklist_names": ["db*", True], "blacklist_labels": [{"tier": 1}, {"tier": None}]},
+    )
+
+    with manager.mutate() as config:
+        config.monitor.interval_seconds = 45
+
+    saved = json.loads(manager.CONFIG_FILE.read_text())
+    assert saved["filters"] == {
+        "whitelist_names": [],
+        "blacklist_names": ["db*"],
+        "whitelist_labels": [],
+        "blacklist_labels": [{"tier": "1"}],
+    }
+    assert not _monitored(manager._load_config(), "db", {})

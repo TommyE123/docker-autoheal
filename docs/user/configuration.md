@@ -105,6 +105,25 @@ A label filter is a set of key/value pairs, and a container matches it only when
 every pair. For example, `{"tier": "prod", "team": "a"}` does not match a container labelled only
 `tier=prod`.
 
+If you edit these lists by hand, quote every name and label value: `["db*"]`, `[{"tier": "1"}]`.
+When the service starts, it keeps every valid entry and logs a warning for each mistake:
+
+- Mistakes in the name lists are handled in the same way as in
+  [`containers.excluded`](#container-selection-and-restart-counts).
+- An unquoted whole number, `true` or `false` as a label value is read as text, so `{"tier": 1}` is
+  read as `{"tier": "1"}`.
+- A label filter with any other invalid value, such as `null` or `1.5`, is skipped as a whole, and
+  is removed from the file by the next save. If it was in a blacklist, containers that only it
+  matched can be monitored.
+- A single label filter without the list brackets, such as `{"tier": "1"}`, is read as a list of
+  one.
+- `null` in place of a list is treated as empty.
+
+**The service does not start**, and leaves `config.json` unchanged, if `filters` is not an object,
+if any of the four lists cannot be read, such as `"db*, web*"`, or if every entry of a whitelist is
+invalid. An empty whitelist means no restriction, so the service could otherwise restart containers
+you had kept out. The container log (`docker logs`) says what to correct.
+
 These filters are applied after container selection is otherwise determined, in this order:
 
 1. An explicit UI/API exclusion (`containers.excluded`) always wins — the container is never
@@ -250,7 +269,8 @@ what to correct, and `config.json` is left unchanged. With a Docker restart poli
 
 These checks apply only if the file is valid JSON. If it isn't, for example because a name such as
 `web` has no quotes, the service logs a warning and starts with default settings, **without your
-exclusions**, and the next save overwrites the file. Check the file before you restart the service.
+exclusions and filters**, and the next save overwrites the file. Check the file before you restart
+the service.
 
 ### Restart state
 
