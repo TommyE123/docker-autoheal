@@ -138,7 +138,8 @@ def test_get_default_config_is_derived_from_autohealconfig():
 
 def test_config_loader_registry_matches_autohealconfig_sections():
     assert set(AutoHealConfig.model_fields) == set(_CONFIG_SECTION_MODELS) | {
-        "uptime_kuma_mappings"
+        "containers",
+        "uptime_kuma_mappings",
     }
 
 

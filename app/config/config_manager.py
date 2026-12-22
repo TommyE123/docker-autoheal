@@ -159,10 +159,10 @@ StoredAutoHealEvent = AutoHealEvent | LegacyAutoHealEvent
 
 # Top-level AutoHealConfig sections that are themselves a single model and can
 # be validated independently of one another. uptime_kuma_mappings is handled
-# separately below since it is a list rather than a single model.
+# separately below since it is a list rather than a single model, and containers
+# since losing its exclusions would make Autoheal act on more containers.
 _CONFIG_SECTION_MODELS: dict[str, type] = {
     "monitor": MonitorConfig,
-    "containers": ContainersConfig,
     "restart": RestartConfig,
     "filters": FiltersConfig,
     "ui": UIConfig,
@@ -311,6 +311,14 @@ class ConfigImportError(ValueError):
     """
 
 
+class UnreadableExclusionsError(RuntimeError):
+    """``containers.excluded`` in config.json cannot be read, so Autoheal must not start.
+
+    Carrying on without the exclusions would let Autoheal restart containers the user
+    excluded, and the next save would erase them from the file.
+    """
+
+
 class PersistenceError(OSError):
     """A state file under the data directory could not be written.
 
@@ -393,7 +401,7 @@ class ConfigManager:
         fails validation is reset to its own default and logged by name,
         while every other section is kept exactly as loaded from disk. This
         mirrors the per-record recovery _load_events() already does for the
-        events log.
+        events log. The exception is ``containers``: see _parse_containers().
         """
         if not self.CONFIG_FILE.exists():
             return AutoHealConfig()
@@ -484,6 +492,74 @@ class ConfigManager:
                 )
         return checks
 
+    def _parse_containers(self, raw: Any) -> ContainersConfig:
+        """Parse the containers section, keeping every entry that can be read.
+
+        The two lists are read separately, so a mistake in one cannot empty the other.
+        An unreadable ``selected`` list defaults to empty, which only makes Autoheal act
+        on fewer containers. An unreadable ``excluded`` list, or a section that is not an
+        object, raises ``UnreadableExclusionsError`` and leaves config.json untouched.
+        """
+        excluded = (
+            self._parse_container_list("excluded", raw.get("excluded", []))
+            if isinstance(raw, dict)
+            else None
+        )
+        if excluded is None:
+            raise UnreadableExclusionsError(
+                f"Autoheal will not start: containers.excluded in {self.CONFIG_FILE} cannot be "
+                "read, so excluded containers could be restarted. Correct it to a list of names, "
+                'such as "containers": {"excluded": ["db"]}, and start Autoheal again. '
+                "The file has not been changed."
+            )
+        selected = self._parse_container_list("selected", raw.get("selected", []))
+        if selected is None:
+            logger.warning("Resetting containers.selected to empty: it is not a list of names")
+        return ContainersConfig(selected=selected or [], excluded=excluded)
+
+    @staticmethod
+    def _parse_container_list(name: str, raw: Any) -> list[str] | None:
+        """Read one containers list, skipping invalid entries; None if it cannot be read.
+
+        A whole number is read as the name it spells, since a container can be named
+        "123". A single name without the list brackets is read as a list of one, unless it
+        contains a separator: "db, web" was probably meant as two names, so it cannot be
+        read. Several names must be given as a list.
+        """
+        if raw is None:
+            logger.warning("containers.%s is null, treating it as empty", name)
+            return []
+        if isinstance(raw, str) and re.fullmatch(r"[^\s,;]+", raw):
+            logger.warning("containers.%s is not a list, reading it as a list of one name", name)
+            raw = [raw]
+        if not isinstance(raw, list):
+            return None
+        entries: list[str] = []
+        for index, entry in enumerate(raw):
+            if isinstance(entry, str):
+                if re.search(r"[\s,;]", entry):
+                    # Kept: a monitoring.id label, which Autoheal stores here, can contain these
+                    logger.warning(
+                        "containers.%s entry %d contains a space, comma or semicolon and is read "
+                        "as one name: if it is meant as several names, give each its own entry",
+                        name,
+                        index,
+                    )
+                entries.append(entry)
+            elif isinstance(entry, int) and not isinstance(entry, bool):
+                logger.warning(
+                    "Reading containers.%s entry %d as the name '%d': names must be quoted",
+                    name,
+                    index,
+                    entry,
+                )
+                entries.append(str(entry))
+            else:
+                logger.warning(
+                    "Skipping invalid containers.%s entry %d, not a name: %r", name, index, entry
+                )
+        return entries
+
     def _build_config_from_sections(self, data: dict[str, Any]) -> AutoHealConfig:
         """Build AutoHealConfig one top-level section at a time.
 
@@ -492,6 +568,9 @@ class ConfigManager:
         can't read) can't discard the rest of a working configuration.
         """
         sections: dict[str, Any] = {}
+
+        if "containers" in data:
+            sections["containers"] = self._parse_containers(data["containers"])
 
         for name, model in _CONFIG_SECTION_MODELS.items():
             if name not in data:
