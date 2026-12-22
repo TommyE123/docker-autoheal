@@ -89,6 +89,7 @@ def test_lint_applies_path_based_ignores_from_a_subdirectory(lint_root):
     # .ruff.toml ignores ANN201 under app/api/routes/; Claude Code may run the hook from app/.
     routes = lint_root / "app" / "api" / "routes"
     routes.mkdir(parents=True)
+    (routes / "__init__.py").touch()
     target = routes / "handlers.py"
     target.write_text(
         '"""Routes."""\n\n\ndef handler():\n    """Handle the request."""\n    return 1\n'
