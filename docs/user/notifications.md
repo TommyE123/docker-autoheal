@@ -134,6 +134,15 @@ via `PUT /api/notifications/config`.
 You can configure any number of services at once — a notification firing sends to every
 enabled, non-filtered-out service.
 
+Each service has its own queue and receives its events in order, one at a time, so a slow or
+unreachable service delays only its own notifications. Services that share a name share a queue.
+
+- A send that gets no answer times out after 30 seconds and is not retried.
+- Up to 100 events are held for each service. When a service falls further behind, the oldest
+  waiting event is dropped, with a warning in the log.
+- Waiting events use the service's current settings. If you remove, disable or rename a service,
+  its waiting events are discarded.
+
 ## See also
 
 - [Health checks](health-checks.md) — what triggers a restart or quarantine
