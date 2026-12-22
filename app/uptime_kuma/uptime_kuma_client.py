@@ -57,9 +57,7 @@ class UptimeKumaClient:
         # For API key: username="", password=api_key
         # For user auth: username=username, password=password
         # Keep BasicAuth's Latin-1 default for compatibility with existing credentials.
-        self.auth_header = aiohttp.encode_basic_auth(
-            username if username else "", password, encoding="latin1"
-        )
+        self.auth_header = aiohttp.encode_basic_auth(username or "", password, encoding="latin1")
         self.session: aiohttp.ClientSession | None = None
 
     async def __aenter__(self) -> UptimeKumaClient:
