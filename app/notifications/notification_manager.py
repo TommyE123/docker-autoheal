@@ -95,7 +95,9 @@ def _refuse_unsafe_redirects() -> aiohttp.ClientMiddlewareType:
         if previous is not None:
             old, new = previous.url, request.url
             upgraded = (old.scheme, new.scheme, new.host) == ("http", "https", old.host)
-            if request.method != "POST" or not (upgraded or new.origin() == old.origin()):
+            # Not origin(): it treats an explicit default port as a different origin.
+            same = (old.scheme, old.host, old.port) == (new.scheme, new.host, new.port)
+            if request.method != "POST" or not (upgraded or same):
                 raise aiohttp.RedirectClientError
         previous = request
         return await handler(request)

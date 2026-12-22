@@ -9,7 +9,9 @@ because it does not perform redirects.
 import logging
 import ssl
 import subprocess
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 lazy from collections.abc import AsyncIterator
 lazy from pathlib import Path
 
@@ -18,9 +20,10 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from yarl import URL
 
 from app.config.config_manager import NotificationService
-from app.notifications.notification_manager import NotificationManager
+from app.notifications.notification_manager import NotificationManager, _refuse_unsafe_redirects
 
 _TOKEN = "GOTIFY-SECRET"
 _TARGET_PATH = "/redirect-target-path"
@@ -69,12 +72,20 @@ def _delivered(path: str) -> dict[str, Any]:
 
 @pytest.fixture(scope="module")
 def certificate(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
-    """A throwaway self-signed certificate and key for ``localhost``."""
+    """A throwaway self-signed certificate and key, valid for both hostnames the tests use."""
     folder = tmp_path_factory.mktemp("tls")
     cert, key = folder / "cert.pem", folder / "key.pem"
     command = "openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost"
     subprocess.run(  # noqa: S603 - fixed command
-        [*command.split(), "-addext", "subjectAltName=DNS:localhost", "-out", cert, "-keyout", key],
+        [
+            *command.split(),
+            "-addext",
+            "subjectAltName=DNS:localhost,IP:127.0.0.1",
+            "-out",
+            cert,
+            "-keyout",
+            key,
+        ],
         check=True,
         capture_output=True,
     )
@@ -175,7 +186,9 @@ async def test_same_origin_redirect_that_becomes_a_get_is_refused(
 
 
 @pytest.mark.asyncio
-async def test_https_to_another_host_is_refused(caplog, manager, http_server, https_server):
+async def test_upgrade_to_https_on_another_host_is_refused(
+    caplog, manager, http_server, https_server
+):
     http_server.redirects["/message"] = (307, https_server.url("127.0.0.1", _TARGET_PATH))
 
     result = await _send(manager, http_server)
@@ -228,3 +241,22 @@ async def test_a_target_aiohttp_rejects_is_not_logged(caplog, manager, http_serv
     http_server.redirects["/message"] = (307, f"mailto:{_TARGET_PATH}")
 
     _assert_refused(await _send(manager, http_server), caplog.text)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("http://g.invalid:80/message", "http://g.invalid/x/message"),
+        ("https://g.invalid/message", "https://g.invalid:443/x/message"),
+    ],
+)
+async def test_an_explicit_default_port_is_the_same_origin(first, second):
+    """Called directly, because a test server can't rely on binding port 80 or 443."""
+    check: Any = _refuse_unsafe_redirects()
+    handler = AsyncMock()
+
+    for url in (first, second):
+        await check(SimpleNamespace(method="POST", url=URL(url)), handler)
+
+    assert handler.await_count == 2
