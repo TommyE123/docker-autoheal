@@ -437,7 +437,7 @@ def test_single_name_without_list_brackets_is_kept(isolated_config_manager, capl
 
     assert not _monitored(config, "db")
     assert _monitored(config, "web", labels={})
-    assert "containers.excluded is not a list, reading it as ['db']" in caplog.text
+    assert "containers.excluded is not a list, reading it as a list of one name" in caplog.text
 
 
 @pytest.mark.parametrize("containers", [None, {"selected": None, "excluded": None}, {}])

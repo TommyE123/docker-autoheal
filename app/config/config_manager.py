@@ -530,7 +530,7 @@ class ConfigManager:
             logger.warning("containers.%s is null, treating it as empty", name)
             return []
         if isinstance(raw, str) and re.fullmatch(r"[^\s,;]+", raw):
-            logger.warning("containers.%s is not a list, reading it as [%r]", name, raw)
+            logger.warning("containers.%s is not a list, reading it as a list of one name", name)
             raw = [raw]
         if not isinstance(raw, list):
             return None
