@@ -570,13 +570,17 @@ class NotificationManager:
             return self._fail(service, "unconfigured")
 
         # Slack reads &, < and > in mrkdwn as control characters (mentions and links).
+        # "verbatim" below also stops it auto-parsing bare @here, channel names and URLs.
         slack_message = _BOLD_LABEL.sub(r"*\1*", html.escape(message, quote=False))
 
         payload = {
             "text": title,
             "blocks": [
                 {"type": "header", "text": {"type": "plain_text", "text": title}},
-                {"type": "section", "text": {"type": "mrkdwn", "text": slack_message}},
+                {
+                    "type": "section",
+                    "text": {"type": "mrkdwn", "text": slack_message, "verbatim": True},
+                },
             ],
         }
 

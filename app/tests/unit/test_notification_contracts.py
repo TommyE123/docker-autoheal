@@ -145,7 +145,11 @@ async def test_slack_sends_header_and_section_blocks_without_redirects(manager):
                     {"type": "header", "text": {"type": "plain_text", "text": "Title"}},
                     {
                         "type": "section",
-                        "text": {"type": "mrkdwn", "text": "*Container:* web\n*Event:* restart"},
+                        "text": {
+                            "type": "mrkdwn",
+                            "text": "*Container:* web\n*Event:* restart",
+                            "verbatim": True,
+                        },
                     },
                 ],
             },
