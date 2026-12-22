@@ -1,4 +1,4 @@
-// Single frontend source of truth for event types the backend sends as notifications.
+// Event types sent as notifications. The Events tab type filter uses this list too.
 export const EVENT_TYPES = [
   { value: "restart", label: "Container Restart" },
   { value: "quarantine", label: "Container Quarantine" },
