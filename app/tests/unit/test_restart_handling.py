@@ -9,6 +9,7 @@ produce.
 import asyncio
 import time
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -929,15 +930,15 @@ class TestQuarantineAlerts:
     """Webhook alerting on quarantine."""
 
     async def test_alert_is_posted_when_a_webhook_is_configured(
-        self, engine, docker_client, update_config, monkeypatch
+        self, engine, docker_client, update_config, monkeypatch, caplog
     ):
         posted = {}
 
         def fake_post(url, json=None, timeout=None):
             posted["url"] = url
             posted["json"] = json
-            response = type("Response", (), {"status_code": 200})
-            return response()
+            request = SimpleNamespace(method="POST")
+            return SimpleNamespace(status_code=200, request=request)
 
         monkeypatch.setattr("requests.post", fake_post)
         update_config(lambda c: setattr(c.alerts, "webhook", "http://alerts.invalid/hook"))
@@ -947,8 +948,10 @@ class TestQuarantineAlerts:
         for _ in range(3):
             config_manager.record_restart("web")
 
-        await engine._handle_container_restart(container, info, "unhealthy")
+        with caplog.at_level("INFO"):
+            await engine._handle_container_restart(container, info, "unhealthy")
 
+        assert "Alert sent successfully for web" in caplog.text
         assert posted["url"] == "http://alerts.invalid/hook"
         assert posted["json"]["event_type"] == "quarantine"
 
@@ -1025,10 +1028,10 @@ class TestAlertResponseHandling:
     """Non-success responses from the alert webhook."""
 
     async def test_non_200_response_does_not_break_quarantine(
-        self, engine, docker_client, update_config, monkeypatch
+        self, engine, docker_client, update_config, monkeypatch, caplog
     ):
         def fake_post(url, json=None, timeout=None):
-            return type("Response", (), {"status_code": 500})()
+            return SimpleNamespace(status_code=500, request=SimpleNamespace(method="POST"))
 
         monkeypatch.setattr("requests.post", fake_post)
         update_config(lambda c: setattr(c.alerts, "webhook", "http://alerts.invalid/hook"))
@@ -1038,8 +1041,10 @@ class TestAlertResponseHandling:
         for _ in range(3):
             config_manager.record_restart("web")
 
-        await engine._handle_container_restart(container, info, "unhealthy")
+        with caplog.at_level("WARNING"):
+            await engine._handle_container_restart(container, info, "unhealthy")
 
+        assert "Alert webhook returned status 500" in caplog.text
         assert config_manager.is_quarantined("web") is True
         assert len(events_of_type("quarantine")) == 1
 
