@@ -81,6 +81,9 @@ families enabled by
 `.github/scripts` and `.claude/hooks`, and a repository-wide
 `ruff check --config .linter-rules/.ruff.toml .` was also clean.
 
+`FURB` was enabled afterwards in
+[#520](https://github.com/TommyE123/docker-autoheal/issues/520), with its findings fixed.
+
 **Measured, not enforced.** The retained findings: the `D` rules in the table above, and the `ANN`
 findings listed in [type-annotations.md](type-annotations.md). Nothing detects a new violation of a
 rule that is not selected, and no baseline file or ratchet protects the existing counts.
@@ -101,5 +104,4 @@ rule that is not selected, and no baseline file or ratchet protects the existing
 
 **Other open follow-ups** (none of them is part of this programme):
 
-- [#520](https://github.com/TommyE123/docker-autoheal/issues/520): `FURB`.
 - [#523](https://github.com/TommyE123/docker-autoheal/issues/523): blind `except` handlers (`BLE`).

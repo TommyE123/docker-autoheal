@@ -50,7 +50,8 @@ select = [
     "ICN",   # import conventions
     "INT",   # gettext/i18n misuse
     "YTT",   # sys.version / six misuse
-    "TRY",  # exception handling (tryceratops); TRY003 and TRY301 are ignored below
+    "FURB",  # modern idioms (refurb)
+    "TRY",   # exception handling (tryceratops); TRY003 and TRY301 are ignored below
 ]
 
 ignore = [

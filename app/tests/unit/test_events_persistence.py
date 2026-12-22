@@ -176,9 +176,7 @@ def test_mixed_historical_and_utc_events_are_preserved_when_saved(
     reloaded_events = isolated_config_manager._load_events()
 
     assert persisted_events[0]["timestamp"] == naive_timestamp
-    persisted_utc_timestamp = datetime.fromisoformat(
-        persisted_events[1]["timestamp"].replace("Z", "+00:00")
-    )
+    persisted_utc_timestamp = datetime.fromisoformat(persisted_events[1]["timestamp"])
     assert persisted_utc_timestamp.utcoffset() == timedelta(0)
     assert len(reloaded_events) == 3
     assert isinstance(reloaded_events[0], LegacyAutoHealEvent)
