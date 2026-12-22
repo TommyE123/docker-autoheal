@@ -172,7 +172,7 @@ default. The log line
 `Docker Autoheal stopped` marks the end of the service's cleanup, not proof that it was clean:
 check the warnings logged before it for any step that failed. Notifications still queued when
 the 5 seconds run out are dropped, with a warning in the log. The warning counts a notification
-once for each service that had not received it.
+once for each service that had not received it; services that share a name count as one.
 
 Some work runs in background worker threads, for example a manual container restart from the
 web UI or a Docker call made by a monitoring check. Cancelling the request or the monitoring does

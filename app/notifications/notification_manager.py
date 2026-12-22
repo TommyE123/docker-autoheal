@@ -368,6 +368,8 @@ class NotificationManager:
             try:
                 try:
                     self._dispatch(event)
+                    # Let a new lane start sending this event before a burst adds more to it
+                    await asyncio.sleep(0)
                 finally:
                     # Marked done before any back-off below, so a drain never waits on it
                     queue.task_done()

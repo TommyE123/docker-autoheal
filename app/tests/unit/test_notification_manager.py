@@ -1088,6 +1088,37 @@ async def test_full_lane_drops_the_oldest_waiting_event(caplog, monkeypatch, hun
 
 
 @pytest.mark.asyncio
+async def test_burst_starts_sending_the_first_event_before_adding_more(
+    monkeypatch, isolated_config_manager, manager
+):
+    """A full lane keeps its first event, so that one must really be in progress by then."""
+    _configure_webhook(isolated_config_manager)
+
+    async def hang(*_args):
+        await asyncio.Event().wait()
+
+    process_notification = AsyncMock(side_effect=hang)
+    monkeypatch.setattr(manager, "_process_notification", process_notification)
+    started_before_dispatch: list[int] = []
+    real_dispatch = manager._dispatch
+
+    def recording_dispatch(event):
+        started_before_dispatch.append(process_notification.call_count)
+        real_dispatch(event)
+
+    monkeypatch.setattr(manager, "_dispatch", recording_dispatch)
+    for name in ("1", "2", "3"):
+        await manager._notification_queue.put(_named_event(name))
+    manager._notification_queue.shutdown()
+
+    await asyncio.wait_for(manager._notification_worker(manager._notification_queue), timeout=5)
+    for task in manager._lane_tasks:
+        task.cancel()
+
+    assert started_before_dispatch == [0, 1, 1]
+
+
+@pytest.mark.asyncio
 async def test_stop_delivers_notifications_queued_before_stop(
     caplog, monkeypatch, isolated_config_manager
 ):
