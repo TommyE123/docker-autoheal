@@ -1211,6 +1211,39 @@ describe("NotificationsPage", () => {
       expect(screen.queryByText(/never sent/i)).not.toBeInTheDocument();
     });
 
+    it("toggles an event filter from the keyboard and exposes its state", async () => {
+      const user = userEvent.setup();
+      getNotificationsConfig.mockResolvedValue({
+        data: { ...config, event_filters: ["restart"] },
+      });
+      updateNotificationsConfig.mockResolvedValue({});
+
+      render(<NotificationsPage />);
+
+      expect(
+        await screen.findByRole("button", {
+          name: /container restart/i,
+          pressed: true,
+        }),
+      ).toBeInTheDocument();
+      const badge = screen.getByRole("button", {
+        name: /container quarantine/i,
+        pressed: false,
+      });
+      badge.focus();
+      expect(badge).toHaveFocus();
+      await user.keyboard("{Enter}");
+
+      await waitFor(() =>
+        expect(updateNotificationsConfig).toHaveBeenCalledWith({
+          event_filters: ["restart", "quarantine"],
+        }),
+      );
+      await waitFor(() =>
+        expect(badge).toHaveAttribute("aria-pressed", "true"),
+      );
+    });
+
     it("removes a never-sent filter from the keyboard", async () => {
       const user = userEvent.setup();
       getNotificationsConfig.mockResolvedValue({

@@ -759,6 +759,10 @@ function NotificationsPage() {
                 {EVENT_TYPES.map((eventType) => (
                   <Badge
                     key={eventType.value}
+                    as="button"
+                    type="button"
+                    className="border-0"
+                    aria-pressed={selectedFilters.includes(eventType.value)}
                     bg={
                       config?.event_filters?.includes(eventType.value)
                         ? "primary"
