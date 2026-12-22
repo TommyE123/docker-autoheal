@@ -154,7 +154,7 @@ async def test_alert_reports_the_webhook_status(engine, monkeypatch, caplog, sta
 
 
 _SENT = (logging.INFO, "Alert sent successfully for web")
-_DROPPED = (logging.WARNING, "Alert not delivered: a redirect dropped the POST")
+_DROPPED = (logging.WARNING, "Alert delivery not confirmed: a redirect turned the POST into a GET")
 
 
 @pytest.mark.asyncio

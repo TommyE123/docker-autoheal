@@ -879,7 +879,7 @@ class MonitoringEngine:
             # final status says nothing about delivery. 307 and 308 keep the POST and its body.
             # Neither warning names the URL: it, or a redirect target, can hold a token.
             if response.request.method != "POST":
-                logger.warning("Alert not delivered: a redirect dropped the POST")
+                logger.warning("Alert delivery not confirmed: a redirect turned the POST into a GET")
             elif HTTPStatus.OK <= response.status_code < HTTPStatus.MULTIPLE_CHOICES:
                 logger.info("Alert sent successfully for %s", event.container_name)
             else:
