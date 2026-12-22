@@ -22,6 +22,7 @@ import {
   testUnsavedNotificationService,
 } from "../services/api";
 import NotificationsPage from "./NotificationsPage";
+import { EVENT_TYPES } from "../constants/eventTypes";
 
 const config = {
   enabled: false,
@@ -1173,6 +1174,124 @@ describe("NotificationsPage", () => {
           /no filters selected - all events will trigger notifications/i,
         ),
       ).toBeInTheDocument();
+    });
+
+    it("offers only the event types that are sent as notifications", () => {
+      expect(EVENT_TYPES.map((eventType) => eventType.value)).toEqual([
+        "restart",
+        "quarantine",
+        "unquarantine",
+        "auto_unquarantine",
+        "auto_monitor",
+      ]);
+    });
+
+    it("warns that a saved filter which is never sent blocks everything, and removes it", async () => {
+      const user = userEvent.setup();
+      getNotificationsConfig.mockResolvedValue({
+        data: { ...config, event_filters: ["health_check_failed"] },
+      });
+      updateNotificationsConfig.mockResolvedValue({});
+
+      render(<NotificationsPage />);
+
+      expect(
+        await screen.findByText(/no notifications will be sent/i),
+      ).toBeInTheDocument();
+      await user.click(screen.getByText("health_check_failed (never sent) ✕"));
+
+      await waitFor(() =>
+        expect(updateNotificationsConfig).toHaveBeenCalledWith({
+          event_filters: [],
+        }),
+      );
+      expect(
+        await screen.findByText(/no filters selected/i),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/never sent/i)).not.toBeInTheDocument();
+    });
+
+    it("toggles an event filter from the keyboard and exposes its state", async () => {
+      const user = userEvent.setup();
+      getNotificationsConfig.mockResolvedValue({
+        data: { ...config, event_filters: ["restart"] },
+      });
+      updateNotificationsConfig.mockResolvedValue({});
+
+      render(<NotificationsPage />);
+
+      expect(
+        await screen.findByRole("button", {
+          name: /container restart/i,
+          pressed: true,
+        }),
+      ).toBeInTheDocument();
+      const badge = screen.getByRole("button", {
+        name: /container quarantine/i,
+        pressed: false,
+      });
+      badge.focus();
+      expect(badge).toHaveFocus();
+      await user.keyboard("{Enter}");
+
+      await waitFor(() =>
+        expect(updateNotificationsConfig).toHaveBeenCalledWith({
+          event_filters: ["restart", "quarantine"],
+        }),
+      );
+      await waitFor(() =>
+        expect(badge).toHaveAttribute("aria-pressed", "true"),
+      );
+    });
+
+    it("removes a never-sent filter from the keyboard", async () => {
+      const user = userEvent.setup();
+      getNotificationsConfig.mockResolvedValue({
+        data: { ...config, event_filters: ["health_check_failed", "restart"] },
+      });
+      updateNotificationsConfig.mockResolvedValue({});
+
+      render(<NotificationsPage />);
+
+      const badge = await screen.findByRole("button", {
+        name: /health_check_failed \(never sent\)/,
+      });
+      while (document.activeElement !== badge) {
+        await user.tab();
+        if (document.activeElement === document.body) break;
+      }
+      expect(badge).toHaveFocus();
+      await user.keyboard("{Enter}");
+
+      await waitFor(() =>
+        expect(updateNotificationsConfig).toHaveBeenCalledWith({
+          event_filters: ["restart"],
+        }),
+      );
+    });
+
+    it("keeps a never-sent filter until it is removed, without warning beside a real one", async () => {
+      const user = userEvent.setup();
+      getNotificationsConfig.mockResolvedValue({
+        data: {
+          ...config,
+          event_filters: ["health_check_failed", "restart"],
+        },
+      });
+      updateNotificationsConfig.mockResolvedValue({});
+
+      render(<NotificationsPage />);
+
+      await user.click(await screen.findByText("Container Quarantine"));
+
+      await waitFor(() =>
+        expect(updateNotificationsConfig).toHaveBeenCalledWith({
+          event_filters: ["health_check_failed", "restart", "quarantine"],
+        }),
+      );
+      expect(
+        screen.queryByText(/no notifications will be sent/i),
+      ).not.toBeInTheDocument();
     });
 
     it("adds an event type to the filters when its badge is clicked", async () => {
