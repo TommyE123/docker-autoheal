@@ -568,7 +568,9 @@ class DockerClientWrapper:
             container.restart(timeout=timeout)
         except Exception as e:
             keep = not isinstance(e, (docker.errors.NotFound, docker.errors.NullResource))
-            logger.exception("Failed to restart container %s", container.name)
+            logger.error(  # noqa: TRY400 - no traceback when the container is already gone
+                "Failed to restart container %s: %s", container.name, e, exc_info=keep
+            )
             return False
         else:
             keep = False

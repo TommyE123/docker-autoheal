@@ -805,9 +805,23 @@ class TestContainerActions:
         assert getattr(wrapper, f"{action}_container")(container) is False
 
         [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
-        assert record.getMessage() == f"Failed to {action} container web"
+        message = f"Failed to {action} container web"
+        if action == "restart":
+            message += ": boom"
+        assert record.getMessage() == message
         assert record.exc_info is not None
         assert record.exc_info[0] is docker.errors.APIError
+
+    @pytest.mark.parametrize("error_type", [docker.errors.NotFound, docker.errors.NullResource])
+    def test_restart_of_a_gone_container_logs_no_traceback(self, wrapper, caplog, error_type):
+        container = make_sdk_container()
+        container.restart.side_effect = error_type("gone")
+
+        assert wrapper.restart_container(container) is False
+
+        [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert record.getMessage() == "Failed to restart container web: gone"
+        assert not record.exc_info
 
     def test_stop_returns_true_on_success(self, wrapper):
         container = make_sdk_container()
