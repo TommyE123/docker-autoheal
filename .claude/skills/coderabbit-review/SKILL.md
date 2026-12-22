@@ -99,9 +99,10 @@ Report the blocker to the user and stop, without requesting a review, in any of 
 3. Otherwise, fix every confirmed in-scope finding and validate. A finding is confirmed when you've
    checked it against the code and agree the code has the reported defect, whatever severity
    CodeRabbit gave it. This includes nits: fix a nit you agree with rather than leave something not
-   great in the code, but don't change code for a nit you don't agree with (see step 4). In scope
-   means lines this PR changed. Report a nit about unrelated code to the user instead of fixing it.
-   Make all fixes from one review in a single push.
+   great in the code, but don't change code for a nit you don't agree with (see step 4). The
+   exception is a finding that "Worth Fixing" in `REVIEW.md` lets you leave: reply with the reason,
+   as in step 4. In scope means lines this PR changed. Report a nit about unrelated code to the user
+   instead of fixing it. Make all fixes from one review in a single push.
 4. For a disputed finding, don't change code just to satisfy CodeRabbit, and don't dismiss it
    silently. Reply once in its thread saying you disagree, with your assessment, the relevant code,
    and your evidence. Also list it in your report to the user.
