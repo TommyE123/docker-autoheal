@@ -367,7 +367,9 @@ class ConfigManager:
             self.DATA_DIR.mkdir(parents=True, exist_ok=True)
             logger.info("Data directory ensured at: %s", self.DATA_DIR)
         except Exception as e:
-            logger.error("Failed to create data directory: %s", e)
+            logger.error(  # noqa: TRY400 - message names the OS error and path
+                "Failed to create data directory: %s", e
+            )
             # Fallback to current directory if /data is not writable
             self.DATA_DIR = Path("./data")
             self.DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -450,7 +452,7 @@ class ConfigManager:
             _atomic_write_json(self.RESTART_STATE_FILE, self._restart_state.model_dump(), indent=2)
             logger.debug("Restart state saved to disk")
         except Exception as e:
-            logger.error("Failed to save restart state to disk: %s", e)
+            logger.exception("Failed to save restart state to disk")
             raise PersistenceError("Failed to save restart state") from e
 
     def _parse_custom_health_checks(self, raw: Any) -> dict[str, HealthCheckConfig]:
@@ -522,7 +524,7 @@ class ConfigManager:
             _atomic_write_json(self.CONFIG_FILE, config_dict, indent=2, default=str)
             logger.debug("Configuration saved to disk")
         except Exception as e:
-            logger.error("Failed to save config to disk: %s", e)
+            logger.exception("Failed to save config to disk")
             raise PersistenceError("Failed to save configuration") from e
 
     def _load_events(self) -> list[StoredAutoHealEvent]:
@@ -563,7 +565,7 @@ class ConfigManager:
             _atomic_write_json(self.EVENTS_FILE, events_data, indent=2, default=str)
             logger.debug("Saved %s events to disk", len(self._event_log))
         except Exception as e:
-            logger.error("Failed to save events to disk: %s", e)
+            logger.exception("Failed to save events to disk")
             raise PersistenceError("Failed to save events") from e
 
     def _load_quarantine(self) -> set[str]:
@@ -592,7 +594,7 @@ class ConfigManager:
                 len(self._quarantined_containers),
             )
         except Exception as e:
-            logger.error("Failed to save quarantine list to disk: %s", e)
+            logger.exception("Failed to save quarantine list to disk")
             raise PersistenceError("Failed to save quarantine list") from e
 
     def _load_maintenance_mode(self) -> None:
@@ -623,7 +625,7 @@ class ConfigManager:
             _atomic_write_json(self.MAINTENANCE_FILE, data, indent=2)
             logger.debug("Saved maintenance mode state: %s", self._maintenance_mode)
         except Exception as e:
-            logger.error("Failed to save maintenance mode to disk: %s", e)
+            logger.exception("Failed to save maintenance mode to disk")
             raise PersistenceError("Failed to save maintenance mode") from e
 
     def get_config(self) -> AutoHealConfig:

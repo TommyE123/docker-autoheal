@@ -243,7 +243,9 @@ def test_weekly_workflow_delegates_to_native_auto_merge_only():
 
 def _job_block(workflow: str, job: str) -> str:
     """Return the text of one top-level job, up to the next job or the end."""
-    match = re.search(rf"^  {re.escape(job)}:\n(.*?)(?=^  \S|\Z)", workflow, re.M | re.S)
+    match = re.search(
+        rf"^  {re.escape(job)}:\n(.*?)(?=^  \S|\Z)", workflow, re.MULTILINE | re.DOTALL
+    )
     assert match, f"job {job!r} not found"
     return match.group(1)
 
@@ -251,21 +253,25 @@ def _job_block(workflow: str, job: str) -> str:
 def test_weekly_workflow_uses_least_privilege_permissions():
     # gh authenticates with the RELEASE_PLEASE_TOKEN PAT, so neither the
     # workflow nor the job needs any GITHUB_TOKEN permission.
-    assert re.search(r"^permissions: \{\}$", AUTO_MERGE_WORKFLOW, re.M)
+    assert re.search(r"^permissions: \{\}$", AUTO_MERGE_WORKFLOW, re.MULTILINE)
     job = _job_block(AUTO_MERGE_WORKFLOW, "auto-merge-release-pr")
-    assert re.search(r"^    permissions: \{\}$", job, re.M)
-    assert not re.search(r"^\s*[\w-]+: (read|write)\b", job, re.M)
+    assert re.search(r"^    permissions: \{\}$", job, re.MULTILINE)
+    assert not re.search(r"^\s*[\w-]+: (read|write)\b", job, re.MULTILINE)
     # With no default-token permissions, the job only works on the PAT.
-    assert re.search(r"^      GH_TOKEN: \$\{\{ secrets\.RELEASE_PLEASE_TOKEN \}\}$", job, re.M)
+    assert re.search(
+        r"^      GH_TOKEN: \$\{\{ secrets\.RELEASE_PLEASE_TOKEN \}\}$", job, re.MULTILINE
+    )
 
 
 def test_release_please_job_holds_no_github_token_permissions():
     # The action authenticates with the RELEASE_PLEASE_TOKEN PAT, so the
     # job grants the default token nothing.
     job = _job_block(WORKFLOW, "release-please")
-    assert re.search(r"^    permissions: \{\}$", job, re.M)
-    assert not re.search(r"^\s*[\w-]+: (read|write)\b", job, re.M)
-    assert re.search(r"^          token: \$\{\{ secrets\.RELEASE_PLEASE_TOKEN \}\}$", job, re.M)
+    assert re.search(r"^    permissions: \{\}$", job, re.MULTILINE)
+    assert not re.search(r"^\s*[\w-]+: (read|write)\b", job, re.MULTILINE)
+    assert re.search(
+        r"^          token: \$\{\{ secrets\.RELEASE_PLEASE_TOKEN \}\}$", job, re.MULTILINE
+    )
 
 
 def test_weekly_workflow_enables_auto_merge_with_the_non_default_token():

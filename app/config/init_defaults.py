@@ -68,7 +68,9 @@ def init_data_file(file_path: Path, default_data: Any, description: str) -> bool
             json.dump(default_data, f, indent=2)
         logger.info("Created default %s at %s", description, file_path)
     except Exception as e:
-        logger.error("Failed to create %s at %s: %s", description, file_path, e)
+        logger.error(  # noqa: TRY400 - message names the OS error and path
+            "Failed to create %s at %s: %s", description, file_path, e
+        )
         return False
     else:
         return True
@@ -92,7 +94,9 @@ def initialize_defaults(data_dir: Path = Path("/data")) -> Path:
         data_dir.mkdir(parents=True, exist_ok=True)
         logger.info("Data directory ready at: %s", data_dir)
     except Exception as e:
-        logger.error("Failed to create data directory %s: %s", data_dir, e)
+        logger.error(  # noqa: TRY400 - message names the OS error and path
+            "Failed to create data directory %s: %s", data_dir, e
+        )
         # Fallback to local directory
         data_dir = Path("./data")
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -104,7 +108,9 @@ def initialize_defaults(data_dir: Path = Path("/data")) -> Path:
         logs_dir.mkdir(parents=True, exist_ok=True)
         logger.debug("Logs directory ready at: %s", logs_dir)
     except Exception as e:
-        logger.error("Failed to create logs directory: %s", e)
+        logger.error(  # noqa: TRY400 - message names the OS error and path
+            "Failed to create logs directory: %s", e
+        )
 
     # Initialize each data file
     files_created = 0
@@ -166,7 +172,9 @@ def reset_to_defaults(data_dir: Path = Path("/data")) -> None:
                 json.dump(default_data, f, indent=2)
             logger.info("Reset %s to defaults", filename)
         except Exception as e:
-            logger.error("Failed to reset %s: %s", filename, e)
+            logger.error(  # noqa: TRY400 - message names the OS error and path
+                "Failed to reset %s: %s", filename, e
+            )
 
     logger.info("Reset to defaults complete")
 

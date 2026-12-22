@@ -584,7 +584,7 @@ class TestAutoUnquarantineFailure:
     """Failures while auto-unquarantining must not escape the check cycle."""
 
     async def test_error_is_swallowed_and_container_stays_quarantined(
-        self, engine, docker_client, monkeypatch
+        self, engine, docker_client, monkeypatch, caplog
     ):
         container, info = make_container(name="web", status="running")
         docker_client.add_container(container, info)
@@ -603,6 +603,10 @@ class TestAutoUnquarantineFailure:
         assert attempts == ["web"]
         assert config_manager.is_quarantined("web") is True
         assert config_manager.get_events() == []
+        [record] = [r for r in caplog.records if r.levelname == "ERROR"]
+        assert record.getMessage() == "Error auto-unquarantining container web"
+        assert record.exc_info is not None
+        assert record.exc_info[0] is RuntimeError
 
 
 @pytest.mark.asyncio

@@ -294,8 +294,8 @@ class MonitoringEngine:
                 if (task := asyncio.current_task()) and task.cancelling():
                     raise
                 break
-            except Exception as e:
-                logger.exception("Error in monitoring loop: %s", e)
+            except Exception:
+                logger.exception("Error in monitoring loop")
                 await asyncio.sleep(5)  # Brief pause before retry
 
     async def _check_containers(self) -> None:
@@ -339,16 +339,16 @@ class MonitoringEngine:
             for container in containers:
                 try:
                     await self._check_single_container(container)
-                except Exception as e:
-                    logger.error("Error checking container %s: %s", container.name, e)
+                except Exception:
+                    logger.exception("Error checking container %s", container.name)
 
             # An empty listing may be a failed Docker call, so the last count is kept
             if containers and self._cycle_monitored is not None and self._cycle_inspected:
                 containers_monitored.set(self._cycle_monitored)
                 self._monitored_ids = self._cycle_monitored_ids
 
-        except Exception as e:
-            logger.exception("Error checking containers: %s", e)
+        except Exception:
+            logger.exception("Error checking containers")
 
     def _start_cycle(self) -> None:
         """
@@ -618,8 +618,8 @@ class MonitoringEngine:
                 recovery_id,
             )
 
-        except Exception as e:
-            logger.error("Error auto-unquarantining container %s: %s", container_name, e)
+        except Exception:
+            logger.exception("Error auto-unquarantining container %s", container_name)
 
     async def _current_status(self, container: Container) -> str:
         """Re-read the container's Docker status. It is empty when inspection fails."""
@@ -842,7 +842,7 @@ class MonitoringEngine:
         try:
             save(*args)
         except PersistenceError:
-            logger.error(
+            logger.error(  # noqa: TRY400 - traceback logged where the save failed
                 "Could not save %s for container %s; it is kept in memory only",
                 what,
                 container_name,
@@ -883,7 +883,9 @@ class MonitoringEngine:
         except Exception as e:
             # Log the type only: requests puts URLs, including redirect targets that can't be
             # masked in advance, and any token in them, into its error messages.
-            logger.error("Failed to send alert: %s", type(e).__name__)
+            logger.error(  # noqa: TRY400 - a traceback can carry the URL or token
+                "Failed to send alert: %s", type(e).__name__
+            )
 
     def get_status(self) -> dict[str, Any]:
         """Get monitoring engine status"""

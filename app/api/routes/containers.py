@@ -452,7 +452,7 @@ async def _finish_user_release(recovery_id: str, label: str, event: AutoHealEven
     try:
         config_manager.clear_restart_history(recovery_id)
     except PersistenceError:
-        logger.error(
+        logger.error(  # noqa: TRY400 - traceback logged where the save failed
             "Could not save restart history clear for container %s; it is kept in memory only",
             escape_for_log(label),
         )

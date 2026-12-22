@@ -797,7 +797,9 @@ class TestUpdateStatusCache:
         assert monitor._container_status_cache == {"web": 1}
         assert fake_client.get_all_monitors_calls == 2
         assert any(
-            record.levelno == logging.ERROR and "upstream error" in record.getMessage()
+            record.levelno == logging.ERROR
+            and "upstream error" in record.getMessage()
+            and not record.exc_info
             for record in caplog.records
         )
 
@@ -1065,6 +1067,27 @@ class TestMonitoringLoop:
         await monitor._monitoring_loop()
 
         assert len(calls) == 2
+
+    async def test_loop_error_is_logged_with_a_traceback(self, monkeypatch, caplog):
+        monitor = UptimeKumaMonitor()
+        monitor._running = True
+
+        async def fake_sleep(_delay):
+            return None
+
+        async def failing_update():
+            monitor._running = False
+            raise RuntimeError("refresh exploded")
+
+        monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+        monkeypatch.setattr(monitor, "_update_status_cache", failing_update)
+
+        await monitor._monitoring_loop()
+
+        [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert record.getMessage() == "Error in Uptime-Kuma monitoring loop"
+        assert record.exc_info is not None
+        assert record.exc_info[0] is RuntimeError
 
     async def test_cancelled_error_during_sleep_stops_loop_cleanly(self, monkeypatch):
         monitor = UptimeKumaMonitor()

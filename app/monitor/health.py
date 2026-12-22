@@ -398,7 +398,7 @@ class HealthEvaluator:
         try:
             config_manager.add_event(event)
         except PersistenceError:
-            logger.error(
+            logger.error(  # noqa: TRY400 - traceback logged where the save failed
                 "Could not save the health_check_skipped event for container %s; "
                 "it is kept in memory only",
                 name,
@@ -463,7 +463,9 @@ class HealthEvaluator:
                 return status != "unhealthy"
             logger.warning("Unknown health check type: %s", check_type)
         except Exception as e:
-            logger.error("Error performing health check: %s", e)
+            logger.error(  # noqa: TRY400 - bad check settings, repeats each cycle
+                "Error performing health check: %s", e
+            )
             return False
         else:
             return True
