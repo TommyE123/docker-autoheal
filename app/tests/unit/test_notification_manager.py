@@ -813,7 +813,9 @@ async def test_lane_recovers_after_processing_error(
 
     assert len(calls) == 2
     assert len(fake_session(manager).calls) == 1
-    assert "Error sending notification" in caplog.text
+    (record,) = [r for r in caplog.records if r.getMessage() == "Error sending notification"]
+    assert record.exc_info is not None
+    assert record.exc_info[0] is RuntimeError
     assert manager._lanes == {}
 
 
