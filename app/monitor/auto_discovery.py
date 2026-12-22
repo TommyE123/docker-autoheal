@@ -71,10 +71,10 @@ class _DockerEventReader:
             while not self.stop.is_set():
                 try:
                     self._read_stream()
-                except Exception as e:
+                except Exception:
                     # Closing the stream to stop makes its iterator fail; that is not an error
                     if not self.stop.is_set():
-                        logger.exception("Error in event listener thread: %s", e)
+                        logger.exception("Error in event listener thread")
                 finally:
                     self.stream = None
                 # Back off after every stream end, however it ended, without delaying a stop
@@ -256,7 +256,7 @@ class AutoDiscovery:
         try:
             config_manager.add_event(event)
         except PersistenceError:
-            logger.error(
+            logger.error(  # noqa: TRY400 - traceback logged where the save failed
                 "Could not save the auto_monitor event for container '%s'; "
                 "it is kept in memory only",
                 container_name,
@@ -305,12 +305,14 @@ class AutoDiscovery:
                 try:
                     event = await event_queue.get()
                 except asyncio.QueueShutDown:
-                    logger.error("Docker event reader thread exited unexpectedly")
+                    logger.error(  # noqa: TRY400 - shutdown sentinel, no useful traceback
+                        "Docker event reader thread exited unexpectedly"
+                    )
                     break
                 try:
                     await handle_event(event)
-                except Exception as e:
-                    logger.exception("Error processing event from queue: %s", e)
+                except Exception:
+                    logger.exception("Error processing event from queue")
         except asyncio.CancelledError:
             logger.debug("Event listener cancelled")
             raise
@@ -394,8 +396,8 @@ class AutoDiscovery:
                     )
                     await notification_manager.send_event_notification(event_obj)
 
-                except Exception as e:
-                    logger.exception("Error processing container during initial scan: %s", e)
+                except Exception:
+                    logger.exception("Error processing container during initial scan")
                     continue
 
             if added_count > 0:
@@ -406,8 +408,8 @@ class AutoDiscovery:
             else:
                 logger.info("Initial scan complete: no new containers to add")
 
-        except Exception as e:
-            logger.exception("Error during initial container scan: %s", e)
+        except Exception:
+            logger.exception("Error during initial container scan")
 
     async def process_start_event(self, event: dict[str, Any]) -> None:
         """
@@ -473,5 +475,5 @@ class AutoDiscovery:
             )
             await notification_manager.send_event_notification(event_obj)
 
-        except Exception as e:
-            logger.exception("Error processing container start event: %s", e)
+        except Exception:
+            logger.exception("Error processing container start event")

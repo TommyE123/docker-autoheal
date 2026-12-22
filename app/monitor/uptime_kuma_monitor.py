@@ -172,8 +172,8 @@ class UptimeKumaMonitor:
                 if (task := asyncio.current_task()) and task.cancelling():
                     raise
                 break
-            except Exception as e:
-                logger.error("Error in Uptime-Kuma monitoring loop: %s", e)
+            except Exception:
+                logger.exception("Error in Uptime-Kuma monitoring loop")
                 # On error, resync to next interval
                 next_check = asyncio.get_running_loop().time() + interval
 
@@ -197,7 +197,9 @@ class UptimeKumaMonitor:
             # instead of re-fetching the full endpoint once per mapping (see #94)
             monitors = await self._require_client().get_all_monitors()
         except Exception as e:
-            logger.error("Error fetching Uptime-Kuma monitor statuses: %s", e)
+            logger.error(  # noqa: TRY400 - client not started; repeats per mapped container each cycle
+                "Error fetching Uptime-Kuma monitor statuses: %s", e
+            )
             monitors = None
 
         if monitors is None:

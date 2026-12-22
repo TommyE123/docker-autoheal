@@ -96,9 +96,7 @@ class TestErrorsLoggedWithTraceback:
             with pytest.raises(RuntimeError, match="docker unavailable"):
                 await service.start()
 
-        assert_error_with_traceback(
-            caplog, "Failed to start service: docker unavailable", RuntimeError
-        )
+        assert_error_with_traceback(caplog, "Failed to start service", RuntimeError)
 
     @pytest.mark.asyncio
     async def test_main_entry_point_failure(self, caplog):
@@ -127,9 +125,7 @@ class TestErrorsLoggedWithTraceback:
 
         await engine._monitor_loop()
 
-        assert_error_with_traceback(
-            caplog, "Error in monitoring loop: check exploded", RuntimeError
-        )
+        assert_error_with_traceback(caplog, "Error in monitoring loop", RuntimeError)
         assert recorded_sleeps == [5]
 
     @pytest.mark.asyncio
@@ -138,19 +134,17 @@ class TestErrorsLoggedWithTraceback:
 
         await engine._check_containers()
 
-        assert_error_with_traceback(caplog, "Error checking containers: list failed", RuntimeError)
+        assert_error_with_traceback(caplog, "Error checking containers", RuntimeError)
 
     @pytest.mark.asyncio
-    async def test_single_container_check_error_has_no_traceback(
-        self, caplog, engine, docker_client
-    ):
+    async def test_single_container_check_error(self, caplog, engine, docker_client):
         container, info = make_container(name="web", container_id="a" * 64)
         docker_client.add_container(container, info)
         engine._check_single_container = AsyncMock(side_effect=RuntimeError("bad container"))
 
         await engine._check_containers()
 
-        assert_error_without_traceback(caplog, "Error checking container web: bad container")
+        assert_error_with_traceback(caplog, "Error checking container web", RuntimeError)
 
     @pytest.mark.asyncio
     async def test_initial_scan_per_container_error(self, caplog, engine, docker_client):
@@ -162,7 +156,7 @@ class TestErrorsLoggedWithTraceback:
 
         assert_error_with_traceback(
             caplog,
-            "Error processing container during initial scan: inspect failed",
+            "Error processing container during initial scan",
             RuntimeError,
         )
         assert "Initial scan complete: no new containers to add" in caplog.text
@@ -173,9 +167,7 @@ class TestErrorsLoggedWithTraceback:
 
         await engine._auto_discovery.scan_existing_containers()
 
-        assert_error_with_traceback(
-            caplog, "Error during initial container scan: list failed", RuntimeError
-        )
+        assert_error_with_traceback(caplog, "Error during initial container scan", RuntimeError)
 
     @pytest.mark.asyncio
     async def test_event_thread_error(self, caplog, engine, docker_client, monkeypatch):
@@ -195,9 +187,7 @@ class TestErrorsLoggedWithTraceback:
         await wait_until(lambda: len(attempts) >= 2)
         await cancel_and_wait(task)
 
-        assert_error_with_traceback(
-            caplog, "Error in event listener thread: stream disconnected", RuntimeError
-        )
+        assert_error_with_traceback(caplog, "Error in event listener thread", RuntimeError)
 
     @pytest.mark.asyncio
     async def test_event_queue_consumer_error(self, caplog, engine, docker_client, monkeypatch):
@@ -212,9 +202,7 @@ class TestErrorsLoggedWithTraceback:
         engine._running = True
         await asyncio.wait_for(engine._event_listener_loop(), timeout=10)
 
-        assert_error_with_traceback(
-            caplog, "Error processing event from queue: cannot process", RuntimeError
-        )
+        assert_error_with_traceback(caplog, "Error processing event from queue", RuntimeError)
 
     @pytest.mark.asyncio
     async def test_container_start_event_error(self, caplog, engine, docker_client):
@@ -227,7 +215,7 @@ class TestErrorsLoggedWithTraceback:
 
         assert_error_with_traceback(
             caplog,
-            "Error processing container start event: inspect failed",
+            "Error processing container start event",
             RuntimeError,
         )
 
@@ -245,9 +233,7 @@ class TestErrorsLoggedWithTraceback:
 
         await manager._notification_worker(manager._notification_queue)
 
-        assert_error_with_traceback(
-            caplog, "Error in notification worker: cannot notify", RuntimeError
-        )
+        assert_error_with_traceback(caplog, "Error in notification worker", RuntimeError)
 
 
 # ---------------------------------------------------------------------------
@@ -355,8 +341,8 @@ class TestUnexercisedFallbackLogging:
 
         await manager._process_notification(_make_event("restart"))
 
-        assert_error_without_traceback(
-            caplog, "Error preparing notification for webhook: prep failed"
+        assert_error_with_traceback(
+            caplog, "Error preparing notification for webhook", RuntimeError
         )
 
     @pytest.mark.asyncio

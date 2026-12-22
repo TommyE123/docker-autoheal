@@ -354,7 +354,9 @@ class DockerClientWrapper:
                 raise
             logger.info("Connected to Docker daemon at %s", _mask_user(self.base_url))
         except Exception as e:
-            logger.error("Failed to connect to Docker daemon: %s", e)
+            logger.error(  # noqa: TRY400 - daemon outage, retried each cycle; re-raised
+                "Failed to connect to Docker daemon: %s", e
+            )
             raise
 
     def _require_client(self) -> docker.DockerClient:
@@ -383,7 +385,9 @@ class DockerClientWrapper:
         try:
             self._connect()
         except Exception as e:
-            logger.error("Reconnection failed: %s", e)
+            logger.error(  # noqa: TRY400 - daemon outage, already logged by _connect
+                "Reconnection failed: %s", e
+            )
             return False
         else:
             return True
@@ -415,7 +419,9 @@ class DockerClientWrapper:
             # docker-py inspects each listed container and would otherwise fail the whole call.
             return self._require_client().containers.list(all=all_containers, ignore_removed=True)
         except Exception as e:
-            logger.error("Failed to list containers: %s", e)
+            logger.error(  # noqa: TRY400 - daemon outage, repeats each cycle
+                "Failed to list containers: %s", e
+            )
             if not self.is_connected():
                 self.reconnect()
             if raise_errors:
@@ -436,7 +442,9 @@ class DockerClientWrapper:
             logger.warning("Container %s not found", container_id)
             return None
         except Exception as e:
-            logger.error("Failed to get container %s: %s", container_id, e)
+            logger.error(  # noqa: TRY400 - expected API or connection error
+                "Failed to get container %s: %s", container_id, e
+            )
             return None
 
     def get_container_info(self, container: Container, refresh: bool = True) -> dict[str, Any]:
@@ -515,7 +523,14 @@ class DockerClientWrapper:
                 "compose_service": labels.get("com.docker.compose.service"),  # NEW: Compose service
             }
         except Exception as e:
-            logger.error("Failed to get container info for %s: %s", container.name, e)
+            logger.error(  # noqa: TRY400 - no traceback per container when the daemon is down
+                "Failed to get container info for %s: %s",
+                container.name,
+                e,
+                exc_info=not isinstance(
+                    e, (docker.errors.DockerException, requests.RequestException)
+                ),
+            )
             return {}
 
     def _get_health_status(self, attrs: dict[str, Any]) -> dict[str, Any] | None:
@@ -553,7 +568,9 @@ class DockerClientWrapper:
             container.restart(timeout=timeout)
         except Exception as e:
             keep = not isinstance(e, (docker.errors.NotFound, docker.errors.NullResource))
-            logger.error("Failed to restart container %s: %s", container.name, e)
+            logger.error(  # noqa: TRY400 - no traceback when the container is already gone
+                "Failed to restart container %s: %s", container.name, e, exc_info=keep
+            )
             return False
         else:
             keep = False
@@ -589,8 +606,8 @@ class DockerClientWrapper:
                 "Stopping container %s (%s)", container.name, _require_container_id(container)[:12]
             )
             container.stop(timeout=timeout)
-        except Exception as e:
-            logger.error("Failed to stop container %s: %s", container.name, e)
+        except Exception:
+            logger.exception("Failed to stop container %s", container.name)
             return False
         else:
             return True
@@ -614,7 +631,9 @@ class DockerClientWrapper:
             # Only the exit code decides health; undecodable bytes must not fail a passing command.
             return exit_code, output.decode("utf-8", errors="replace")
         except Exception as e:
-            logger.error("Failed to execute command in container %s: %s", container.name, e)
+            logger.error(  # noqa: TRY400 - exec check failure repeats each cycle
+                "Failed to execute command in container %s: %s", container.name, e
+            )
             return -1, str(e)
 
     def _own_network_ids(self) -> set[str] | None:
@@ -745,7 +764,9 @@ class DockerClientWrapper:
         try:
             return self._require_client().events(decode=decode, filters=filters, since=since)
         except Exception as e:
-            logger.error("Failed to get events stream: %s", e)
+            logger.error(  # noqa: TRY400 - stream errors are retried
+                "Failed to get events stream: %s", e
+            )
             return None
 
     def check_tcp_health(
@@ -844,7 +865,9 @@ class DockerClientWrapper:
             if health:
                 return health.get("status")
         except Exception as e:
-            logger.error("Failed to get native health for %s: %s", container.name, e)
+            logger.error(  # noqa: TRY400 - repeats each cycle
+                "Failed to get native health for %s: %s", container.name, e
+            )
             return None
         else:
             return None

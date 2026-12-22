@@ -583,7 +583,8 @@ def test_write_failure_is_logged_and_raised(
     with _failing_writes(), pytest.raises(PersistenceError) as raised:
         save(isolated_config_manager)
 
-    assert f"{log_text}: disk full" in caplog.text
+    assert log_text in caplog.messages
+    assert "OSError: disk full" in caplog.text
     assert str(raised.value) == f"Failed to save {message}"
     assert isinstance(raised.value, OSError)
     assert isinstance(raised.value.__cause__, OSError)
@@ -1155,7 +1156,8 @@ def test_failed_restart_state_save_logs_the_error_and_raises(isolated_config_man
     with _fail_writes_to("restart_state.json"), pytest.raises(PersistenceError):
         isolated_config_manager.record_restart("web")
 
-    assert "Failed to save restart state to disk: disk full" in caplog.messages
+    assert "Failed to save restart state to disk" in caplog.messages
+    assert "OSError: disk full" in caplog.text
 
 
 def test_ui_max_log_entries_defaults_to_500():

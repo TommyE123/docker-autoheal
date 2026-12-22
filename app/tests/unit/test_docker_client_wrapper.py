@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, PropertyMock, patch
 import docker
 import docker.errors
 import pytest
+import requests
 from docker.models.containers import ContainerCollection
 
 from app.docker_client.docker_client_wrapper import (
@@ -759,6 +760,27 @@ class TestContainerInfo:
 
         assert wrapper.get_container_info(container) == {}
 
+    @pytest.mark.parametrize(
+        ("error", "has_traceback"),
+        [
+            (docker.errors.APIError("daemon gone"), False),
+            (requests.ConnectionError("daemon gone"), False),
+            (KeyError("Config"), True),
+        ],
+        ids=["api_error", "connection_error", "unexpected"],
+    )
+    def test_only_unexpected_inspect_failures_log_a_traceback(
+        self, wrapper, caplog, error, has_traceback
+    ):
+        container = make_sdk_container()
+        container.reload.side_effect = error
+
+        assert wrapper.get_container_info(container) == {}
+
+        [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert record.getMessage() == f"Failed to get container info for web: {error}"
+        assert bool(record.exc_info) is has_traceback
+
 
 class TestContainerActions:
     """Restart/stop/exec behaviour."""
@@ -774,6 +796,32 @@ class TestContainerActions:
         container.restart.side_effect = docker.errors.NotFound("no such container")
 
         assert wrapper.restart_container(container) is False
+
+    @pytest.mark.parametrize("action", ["restart", "stop"])
+    def test_failed_action_logs_a_traceback(self, wrapper, caplog, action):
+        container = make_sdk_container()
+        getattr(container, action).side_effect = docker.errors.APIError("boom")
+
+        assert getattr(wrapper, f"{action}_container")(container) is False
+
+        [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+        message = f"Failed to {action} container web"
+        if action == "restart":
+            message += ": boom"
+        assert record.getMessage() == message
+        assert record.exc_info is not None
+        assert record.exc_info[0] is docker.errors.APIError
+
+    @pytest.mark.parametrize("error_type", [docker.errors.NotFound, docker.errors.NullResource])
+    def test_restart_of_a_gone_container_logs_no_traceback(self, wrapper, caplog, error_type):
+        container = make_sdk_container()
+        container.restart.side_effect = error_type("gone")
+
+        assert wrapper.restart_container(container) is False
+
+        [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert record.getMessage() == "Failed to restart container web: gone"
+        assert not record.exc_info
 
     def test_stop_returns_true_on_success(self, wrapper):
         container = make_sdk_container()

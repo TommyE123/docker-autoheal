@@ -270,9 +270,9 @@ class AutoHealService:
                 logger.info("Web UI listening on %s", listen)
                 logger.info("API documentation listening on %s/api/swagger", listen)
 
-        except (Exception, asyncio.CancelledError) as e:
+        except Exception, asyncio.CancelledError:
             # CancelledError is a BaseException; clean up on cancellation too, then re-raise.
-            logger.exception("Failed to start service: %s", e)
+            logger.exception("Failed to start service")
             await self._abort_startup()
             raise
 
@@ -516,7 +516,7 @@ async def main() -> int:
     except ExceptionGroup as group_error:
         # TaskGroup wraps task failures; log each one so the real cause is in the message
         for error in group_error.exceptions:
-            logger.error("Service error: %s", error, exc_info=error)
+            logger.exception("Service error: %s", error, exc_info=error)
         exit_code = 1
     finally:
         if service and service.running:

@@ -51,16 +51,7 @@ select = [
     "INT",   # gettext/i18n misuse
     "YTT",   # sys.version / six misuse
     "FURB",  # modern idioms (refurb)
-
-    # --- Deferred families --------------------------------------------
-    # Pulled out of select rather than ignored code-by-code: these were
-    # the largest categories in the latest megalinter run and we're
-    # committing to fixing them properly, not nibbling at them.
-    # Re-add to select (and delete this comment) when that work starts.
-    #   "TRY",  # exception-handling style (tryceratops) - things like
-    #            logging.error instead of logging.exception inside except
-    #            blocks, raising inside a try that could be restructured,
-    #            and overly long inline exception messages.
+    "TRY",   # exception handling (tryceratops); TRY003 and TRY301 are ignored below
 ]
 
 ignore = [
@@ -82,6 +73,12 @@ ignore = [
     # payloads and untyped third-party boundaries; see
     # docs/developer/type-annotations.md.
     "ANN401",
+
+    # TRY003 (long message in `raise`): style only; rewriting adds churn without making
+    # failures easier to diagnose.
+    "TRY003",
+    # TRY301 (`raise` inside `try`): fixing it means restructuring control flow (issue #519).
+    "TRY301",
 ]
 
 [lint.isort]

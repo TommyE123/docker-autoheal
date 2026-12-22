@@ -67,9 +67,9 @@ a measurement at one commit.
 
 With this phase (issue #8) the nine-phase Ruff programme is closed. Closing it does not mean every
 planned rule family is enabled: at close-out `G` and `TRY` were not selected. `G` (logging format)
-was enabled afterwards in [#518](https://github.com/TommyE123/docker-autoheal/issues/518); `TRY` is
-still not selected. Further Ruff work is normal maintenance or a separately scoped follow-up issue,
-not an implied Phase 10.
+was enabled afterwards in [#518](https://github.com/TommyE123/docker-autoheal/issues/518), and
+`TRY` in [#519](https://github.com/TommyE123/docker-autoheal/issues/519). Further Ruff work is normal
+maintenance or a separately scoped follow-up issue, not an implied Phase 10.
 
 **Enforced.** Every family selected in `.linter-rules/.ruff.toml` runs in MegaLinter on each pull
 request. That includes `ANN`, with the exceptions in [type-annotations.md](type-annotations.md),
@@ -90,9 +90,9 @@ rule that is not selected, and no baseline file or ratchet protects the existing
 
 **Not enabled.**
 
-- `TRY` (exception handling) had 88 findings in production code and 52 in tests when measured.
-  [#519](https://github.com/TommyE123/docker-autoheal/issues/519) covers `TRY400`, `TRY401` and
-  `TRY300`; `TRY003` and `TRY301` are proposed as ignored there, with reasons.
+- `TRY003` and `TRY301`, from the otherwise enabled `TRY` family, are ignored; the reasons are in
+  `.linter-rules/.ruff.toml`. Where a traceback would leak a URL or token, or would repeat for an
+  expected failure, the `logger.error` call keeps a `# noqa: TRY400` that says why.
 - `FA` (future annotations) is not selected because it conflicts with the policy in
   [type-annotations.md](type-annotations.md). It had no findings when measured.
 - `A` (builtin shadowing) is not selected. It has one finding, `A002` at

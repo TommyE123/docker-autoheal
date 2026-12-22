@@ -82,7 +82,9 @@ async def test_uptime_kuma_connection(config_data: Annotated[Any, Body()]):
                 }
     except Exception as e:
         # Name the exception type only: the message can embed the server URL or token.
-        logger.error("Uptime-Kuma connection test failed: %s", type(e).__name__)
+        logger.error(  # noqa: TRY400 - a traceback can carry the URL or token
+            "Uptime-Kuma connection test failed: %s", type(e).__name__
+        )
         return {"success": False, "message": f"Connection error: {type(e).__name__}"}
     else:
         return {
