@@ -779,6 +779,9 @@ function NotificationsPage() {
                 {unknownFilters.map((value) => (
                   <Badge
                     key={value}
+                    as="button"
+                    type="button"
+                    className="border-0"
                     bg="warning"
                     text="dark"
                     aria-disabled={saving}

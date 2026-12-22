@@ -1211,6 +1211,32 @@ describe("NotificationsPage", () => {
       expect(screen.queryByText(/never sent/i)).not.toBeInTheDocument();
     });
 
+    it("removes a never-sent filter from the keyboard", async () => {
+      const user = userEvent.setup();
+      getNotificationsConfig.mockResolvedValue({
+        data: { ...config, event_filters: ["health_check_failed", "restart"] },
+      });
+      updateNotificationsConfig.mockResolvedValue({});
+
+      render(<NotificationsPage />);
+
+      const badge = await screen.findByRole("button", {
+        name: /health_check_failed \(never sent\)/,
+      });
+      while (document.activeElement !== badge) {
+        await user.tab();
+        if (document.activeElement === document.body) break;
+      }
+      expect(badge).toHaveFocus();
+      await user.keyboard("{Enter}");
+
+      await waitFor(() =>
+        expect(updateNotificationsConfig).toHaveBeenCalledWith({
+          event_filters: ["restart"],
+        }),
+      );
+    });
+
     it("keeps a never-sent filter until it is removed, without warning beside a real one", async () => {
       const user = userEvent.setup();
       getNotificationsConfig.mockResolvedValue({
