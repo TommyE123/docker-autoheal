@@ -777,6 +777,23 @@ describe("ContainersPage", () => {
       expect(await screen.findByText(warning)).toBeInTheDocument();
       expect(await screen.findByText("web-app")).toBeInTheDocument();
 
+      // A retry with no data loaded is pending again; the warning must not flicker.
+      let finishRetry;
+      getQuarantine.mockReturnValue(
+        new Promise((resolve) => {
+          finishRetry = resolve;
+        }),
+      );
+      const retry = queryClient.invalidateQueries({ queryKey: ["quarantine"] });
+      await waitFor(() =>
+        expect(queryClient.getQueryState(["quarantine"]).status).toBe(
+          "pending",
+        ),
+      );
+      expect(screen.getByText(warning)).toBeInTheDocument();
+      finishRetry({ data: [] });
+      await retry;
+
       getQuarantine.mockResolvedValue({ data: entries });
       await queryClient.invalidateQueries({ queryKey: ["quarantine"] });
 

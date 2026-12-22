@@ -45,8 +45,8 @@ installed, so unsaved form input can be lost.
 - Release a quarantine entry whose container was removed: the **Quarantine entries with no
   container** card below the table lists them, and only appears when there are some. A
   container recreated with the same identity is still quarantined until it stays healthy
-  while monitored, so release an entry only when its container is gone for good. A warning
-  is shown when the entries could not be checked
+  while monitored and maintenance mode is off, so release an entry only when its container is
+  gone for good. A warning is shown when the entries could not be checked
 - Add a [custom health check](health-checks.md) to a container
 
 ## Events tab
@@ -124,7 +124,9 @@ A few endpoints you're likely to use directly:
 container, running or stopped, still matches the key; release that container with
 `POST /api/containers/{id}/unquarantine` instead. It returns `503`, and releases nothing, when
 a container cannot be inspected. `GET /api/quarantine` also returns `503` in that case if any
-key is unmatched, as the key may belong to that container.
+key is unmatched, as the key may belong to that container. If Docker is
+unreachable or returns an error while listing the containers, both return `500`, like
+`GET /api/containers`, and nothing is released.
 
 A release clears the key's restart history and records an `unquarantine` event, as
 un-quarantining a container does. It also sends a notification when
