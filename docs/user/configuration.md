@@ -230,6 +230,20 @@ An entry equal to the container's own stable identifier is always removed, so en
 container named `web`, or one labelled `monitoring.id: web`, also clears a `web` entry that other
 projects' `web` services match.
 
+If you edit these lists by hand, quote every name: `["db", "123"]`. When the service starts, it
+keeps every valid entry and logs a warning for each mistake:
+
+- An unquoted whole number, such as `123`, is read as the name `"123"`.
+- A single name without the list brackets, such as `"excluded": "db"`, is read as `["db"]`.
+- Any other invalid entry is skipped, and is removed from the file by the next save.
+- A `containers.selected` value that cannot be read as a list of names is treated as empty.
+
+If `containers.excluded` cannot be read as a list of names, for example `{"db": true}` or
+`"db, web"`, or if `containers` is not an object, **the service does not start**. Otherwise it could
+restart containers you excluded. The container log (`docker logs`) says what to correct, and
+`config.json` is left unchanged. With a Docker restart policy such as `unless-stopped`, the
+container keeps restarting until you correct the file.
+
 ### Restart state
 
 Restart counts and history are stored in `/data/restart_state.json`, not in `config.json`, so

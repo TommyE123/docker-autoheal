@@ -16,7 +16,8 @@ from unittest.mock import patch
 
 import pytest
 
-from app.config.config_manager import AutoHealConfig, ConfigManager
+from app.config.config_manager import AutoHealConfig, ConfigManager, UnreadableExclusionsError
+from app.monitor.selection import should_monitor
 
 
 def _valid_config_dict() -> dict[str, Any]:
@@ -387,3 +388,116 @@ def test_non_mapping_custom_health_checks_block_defaults_to_empty(isolated_confi
     assert isolated_config_manager._custom_health_checks == {}
     assert config.monitor.interval_seconds == 45
     assert "Failed to load custom_health_checks from disk" in caplog.text
+
+
+def _monitored(config: AutoHealConfig, name: str, labels: dict[str, str] | None = None) -> bool:
+    """Whether a container is monitored; by default it carries the monitoring label."""
+    labels = {"autoheal": "true"} if labels is None else labels
+    info = {"id": "a" * 12, "full_id": "a" * 64, "name": name, "labels": labels}
+    return should_monitor(config, info, name)
+
+
+def _load_containers(manager, containers: Any) -> AutoHealConfig:
+    _write_config(manager, {"containers": containers})
+    return manager._load_config()
+
+
+@pytest.mark.parametrize("invalid", [True, None, 1.5, ["cache"], {"name": "cache"}])
+@pytest.mark.parametrize("bad_list", ["selected", "excluded"])
+def test_invalid_container_entry_is_skipped_and_named(
+    isolated_config_manager, caplog, bad_list, invalid
+):
+    containers = {"selected": ["web"], "excluded": ["db"]}
+    containers[bad_list].append(invalid)
+
+    config = _load_containers(isolated_config_manager, containers)
+
+    assert config.containers.model_dump() == {"selected": ["web"], "excluded": ["db"]}
+    assert not _monitored(config, "db")
+    # Monitored only because it is selected: it has no label
+    assert _monitored(config, "web", labels={})
+    assert f"Skipping invalid containers.{bad_list} entry 1, not a name: {invalid!r}" in caplog.text
+
+
+def test_unquoted_number_is_read_as_a_container_name(isolated_config_manager, caplog):
+    config = _load_containers(
+        isolated_config_manager, {"selected": [456, "web"], "excluded": ["db", 123]}
+    )
+
+    assert not _monitored(config, "db")
+    assert not _monitored(config, "123")
+    assert _monitored(config, "456", labels={})
+    assert _monitored(config, "web", labels={})
+    assert "Reading containers.excluded entry 1 as the name '123'" in caplog.text
+    assert "Reading containers.selected entry 0 as the name '456'" in caplog.text
+
+
+def test_single_name_without_list_brackets_is_kept(isolated_config_manager, caplog):
+    config = _load_containers(isolated_config_manager, {"selected": "web", "excluded": "db"})
+
+    assert not _monitored(config, "db")
+    assert _monitored(config, "web", labels={})
+    assert "containers.excluded is not a list, reading it as ['db']" in caplog.text
+
+
+@pytest.mark.parametrize("containers", [None, {"selected": None, "excluded": None}, {}])
+def test_containers_naming_nothing_load_as_empty(isolated_config_manager, containers):
+    config = _load_containers(isolated_config_manager, containers)
+
+    assert config.containers.model_dump() == {"selected": [], "excluded": []}
+
+
+def test_null_exclusions_are_logged(isolated_config_manager, caplog):
+    _load_containers(isolated_config_manager, {"excluded": None})
+
+    assert "containers.excluded is null, treating it as empty" in caplog.text
+
+
+@pytest.mark.parametrize("selected", [{"web": True}, "web, api", 5])
+def test_unreadable_selected_list_keeps_exclusions(isolated_config_manager, caplog, selected):
+    config = _load_containers(isolated_config_manager, {"selected": selected, "excluded": ["db"]})
+
+    assert config.containers.selected == []
+    assert not _monitored(config, "db")
+    assert "Resetting containers.selected to empty" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "containers",
+    [
+        {"excluded": {"db": True}},
+        {"excluded": "db, web"},
+        {"excluded": "db web"},
+        {"excluded": 5},
+        {"excluded": False},
+        ["db"],
+    ],
+)
+def test_unreadable_exclusions_stop_startup_and_leave_the_file_alone(
+    monkeypatch, tmp_path, containers
+):
+    config_file = tmp_path / "config.json"
+    config_file.write_text(json.dumps({"containers": containers}))
+    before = config_file.read_bytes()
+    monkeypatch.setattr(ConfigManager, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(ConfigManager, "CONFIG_FILE", config_file)
+
+    with pytest.raises(UnreadableExclusionsError) as error:
+        ConfigManager()
+
+    assert f"containers.excluded in {config_file} cannot be read" in str(error.value)
+    assert config_file.read_bytes() == before
+
+
+def test_valid_container_entries_survive_a_load_and_save(isolated_config_manager):
+    manager = isolated_config_manager
+    manager._config = _load_containers(
+        manager, {"selected": ["web", None], "excluded": ["db", 123, True]}
+    )
+
+    with manager.mutate() as config:
+        config.monitor.interval_seconds = 45
+
+    saved = json.loads(manager.CONFIG_FILE.read_text())
+    assert saved["containers"] == {"selected": ["web"], "excluded": ["db", "123"]}
+    assert not _monitored(manager._load_config(), "db")
