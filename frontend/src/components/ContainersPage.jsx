@@ -189,6 +189,9 @@ function ContainersPage() {
   const orphanedEntries = (quarantineResult.data ?? []).filter(
     (entry) => entry.container_name === null,
   );
+  // Compared by time, as a retry with no data loaded clears isError on every poll.
+  const quarantineFailed =
+    quarantineResult.errorUpdatedAt > quarantineResult.dataUpdatedAt;
   // Derived on each render so the chosen sort follows polled and refreshed data.
   const sortedContainers = sortContainers(containers, sort);
   const errorUpdatedAt = containersResult.errorUpdatedAt;
@@ -590,6 +593,12 @@ function ContainersPage() {
           </Table>
         </Card.Body>
       </Card>
+
+      {quarantineFailed && (
+        <Alert variant="warning" className="mt-3">
+          Could not check for quarantine entries with no container
+        </Alert>
+      )}
 
       {orphanedEntries.length > 0 && (
         <Card className="mt-3">

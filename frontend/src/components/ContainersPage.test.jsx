@@ -767,6 +767,25 @@ describe("ContainersPage", () => {
       expect(screen.queryByText(heading)).not.toBeInTheDocument();
     });
 
+    it("warns when the entries cannot be checked, until a check succeeds", async () => {
+      const warning = /could not check for quarantine entries/i;
+      getContainers.mockResolvedValue({ data: containers });
+      getQuarantine.mockRejectedValue(new Error("503"));
+
+      const { queryClient } = renderWithQueryClient(<ContainersPage />);
+
+      expect(await screen.findByText(warning)).toBeInTheDocument();
+      expect(await screen.findByText("web-app")).toBeInTheDocument();
+
+      getQuarantine.mockResolvedValue({ data: entries });
+      await queryClient.invalidateQueries({ queryKey: ["quarantine"] });
+
+      expect(
+        await screen.findByRole("heading", { name: heading }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(warning)).not.toBeInTheDocument();
+    });
+
     it("lists only the entries no container matches", async () => {
       await renderWithEntries();
 

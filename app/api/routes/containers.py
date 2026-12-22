@@ -447,8 +447,8 @@ async def _finish_user_release(recovery_id: str, label: str, event: AutoHealEven
         label: Container name or quarantine key, for the log
         event: The ``unquarantine`` event to record and notify
     """
-    # The release is already saved, so a failed save here is logged and the rest of the
-    # release carries on, as in the engine; the cleared history is kept in memory.
+    # The release is already saved, so a failed save below is logged and the rest of the
+    # release carries on, as in the engine; the change is kept in memory.
     try:
         config_manager.clear_restart_history(recovery_id)
     except PersistenceError:
@@ -457,7 +457,13 @@ async def _finish_user_release(recovery_id: str, label: str, event: AutoHealEven
             escape_for_log(label),
         )
 
-    config_manager.add_event(event)
+    try:
+        config_manager.add_event(event)
+    except PersistenceError:
+        logger.error(  # noqa: TRY400 - traceback logged where the save failed
+            "Could not save release event for container %s; it is kept in memory only",
+            escape_for_log(label),
+        )
 
     # Send notification for quarantine event
     await state.notification_manager.send_event_notification(event)
@@ -485,20 +491,27 @@ def _container_names_by_key(docker_client: DockerClientWrapper) -> tuple[dict[st
     return names, complete
 
 
-@router.get("/api/quarantine", response_model=list[QuarantineEntry])
+@router.get(
+    "/api/quarantine",
+    response_model=list[QuarantineEntry],
+    responses={503: {"description": "A container could not be inspected and may own a key"}},
+)
 async def list_quarantine(docker_client: DockerClientDep):
     """
     List every stored quarantine key with the name of the container it matches.
 
     ``container_name`` is null when no container, running or stopped, matches the key:
-    its container was removed. Nothing is pruned here, as a container recreated with the
-    same identity is still quarantined under its key.
+    its container was removed. If a container could not be inspected, an unmatched key may
+    be its own, so the listing is refused with 503. Nothing is pruned here, as a container
+    recreated with the same identity is still quarantined under its key.
     """
     keys = sorted(config_manager.get_quarantined_containers())
     if not keys:
         # The common case: skip listing and inspecting every container on each poll
         return []
-    names, _complete = await asyncio.to_thread(_container_names_by_key, docker_client)
+    names, complete = await asyncio.to_thread(_container_names_by_key, docker_client)
+    if not complete and any(key not in names for key in keys):
+        raise HTTPException(status_code=503, detail="A container could not be inspected; try again")
     return [{"key": key, "container_name": names.get(key)} for key in keys]
 
 

@@ -103,12 +103,26 @@ class TestListQuarantine:
 
         assert await listing() == {RECOVERY_ID: "stack-web-2"}
 
-    async def test_uninspectable_container_is_skipped(self, wired_api):
+    async def test_unmatched_key_is_503_when_a_container_is_uninspectable(self, wired_api):
         container, _info = compose_container()
         wired_api.add_container(container, {})
         config_manager.quarantine_container(RECOVERY_ID)
 
-        assert await listing() == {RECOVERY_ID: None}
+        with pytest.raises(HTTPException) as exc_info:
+            await list_quarantine(get_docker_client())
+
+        assert exc_info.value.status_code == 503
+        assert exc_info.value.detail == "A container could not be inspected; try again"
+        assert config_manager.get_quarantined_containers() == {RECOVERY_ID}
+
+    async def test_matched_keys_are_listed_despite_an_uninspectable_container(self, wired_api):
+        unreadable, _info = make_container(name="unreadable", container_id="b" * 64)
+        wired_api.add_container(unreadable, {})
+        container, info = compose_container()
+        wired_api.add_container(container, info)
+        config_manager.quarantine_container(RECOVERY_ID)
+
+        assert await listing() == {RECOVERY_ID: "stack-web-2"}
 
     async def test_container_without_a_name_is_shown_by_its_key(self, wired_api):
         container, info = compose_container()
@@ -191,6 +205,26 @@ class TestReleaseQuarantineEntry:
         assert config_manager.get_quarantined_containers() == set()
         assert [e.event_type for e in config_manager.get_events()] == ["unquarantine"]
         assert "Could not save restart history clear for container gone\\nforged" in caplog.text
+        assert "gone\nforged" not in caplog.text
+
+    async def test_failed_event_save_still_completes_the_release(
+        self, wired_api, mock_notification_manager, monkeypatch, caplog
+    ):
+        config_manager.quarantine_container("gone\nforged")
+        monkeypatch.setattr(
+            config_manager,
+            "_save_events",
+            lambda: (_ for _ in ()).throw(PersistenceError("disk full")),
+        )
+
+        result = await release("gone\nforged")
+
+        assert result["status"] == "success"
+        assert config_manager.get_quarantined_containers() == set()
+        events = config_manager.get_events()
+        assert [e.event_type for e in events] == ["unquarantine"]
+        mock_notification_manager.send_event_notification.assert_awaited_once_with(events[0])
+        assert "Could not save release event for container gone\\nforged" in caplog.text
         assert "gone\nforged" not in caplog.text
 
     async def test_unknown_key_is_404(self, wired_api):

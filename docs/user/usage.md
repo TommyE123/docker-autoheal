@@ -44,8 +44,9 @@ installed, so unsaved form input can be lost.
 - Un-quarantine a container
 - Release a quarantine entry whose container was removed: the **Quarantine entries with no
   container** card below the table lists them, and only appears when there are some. A
-  container recreated with the same identity is still quarantined until it stays healthy,
-  so release an entry only when its container is gone for good
+  container recreated with the same identity is still quarantined until it stays healthy
+  while monitored, so release an entry only when its container is gone for good. A warning
+  is shown when the entries could not be checked
 - Add a [custom health check](health-checks.md) to a container
 
 ## Events tab
@@ -122,12 +123,16 @@ A few endpoints you're likely to use directly:
 `POST /api/quarantine/release` returns `404` for a key that isn't stored and `409` while any
 container, running or stopped, still matches the key; release that container with
 `POST /api/containers/{id}/unquarantine` instead. It returns `503`, and releases nothing, when
-a container cannot be inspected. A release clears the key's restart history and records an
-`unquarantine` event, as un-quarantining a container does. It also sends a notification when
+a container cannot be inspected. `GET /api/quarantine` also returns `503` in that case if any
+key is unmatched, as the key may belong to that container.
+
+A release clears the key's restart history and records an `unquarantine` event, as
+un-quarantining a container does. It also sends a notification when
 notifications are enabled and the event passes the configured filters (the default filters
 exclude `unquarantine`); delivery is asynchronous. If saving the cleared history fails, the
 release still succeeds and the error is logged, but the history is only cleared in memory and
-returns after a restart of Autoheal until a later save succeeds.
+returns after a restart of Autoheal until a later save succeeds. A failed save of the event is
+handled the same way: the event is kept in memory and the notification is still sent.
 
 Restart counts and history are not part of the configuration, so `GET /api/config` doesn't
 return them and `PUT /api/config` can't change them. Un-quarantining a container resets them (see

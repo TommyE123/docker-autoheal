@@ -70,8 +70,10 @@ why. An `http` check with another host is not skipped and can keep failing, and 
 Quarantine is stored by the container's identity rather than its Docker ID, so it survives
 recreation: a container removed while quarantined keeps its entry, and the Dashboard keeps
 counting it. If you recreate the container, it is still quarantined and is released
-automatically once it stays healthy. If it is gone for good, release the entry from the
-**Quarantine entries with no container** card on the **Containers** tab, or with
+automatically once it stays healthy, as long as Autoheal is monitoring it and maintenance mode
+is off. (An entry from an older release can be stored under the full Docker ID; a recreated
+container has a new ID, so that entry doesn't apply to it.) If it is gone for good, release the
+entry from the **Quarantine entries with no container** card on the **Containers** tab, or with
 `POST /api/quarantine/release` and the key from `GET /api/quarantine` (entries with
 `"container_name": null`). Autoheal never removes these entries on its own.
 
