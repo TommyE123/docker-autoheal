@@ -719,7 +719,7 @@ def test_valid_filters_survive_a_load_and_save(isolated_config_manager):
     manager = isolated_config_manager
     manager._config = _load_filters(
         manager,
-        {"blacklist_names": ["db*", True], "blacklist_labels": [{"tier": 1}, {"tier": None}]},
+        {"blacklist_names": [True, "db*"], "blacklist_labels": [{"tier": None}, {"tier": 1}]},
     )
 
     with manager.mutate() as config:
