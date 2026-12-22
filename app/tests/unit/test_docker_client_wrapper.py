@@ -34,6 +34,24 @@ OWNER_ID = "e" * 64
 WRAPPER = "app.docker_client.docker_client_wrapper"
 
 
+def api_error(status: int) -> docker.errors.APIError:
+    """The error docker-py raises for this HTTP status from the daemon."""
+    response = requests.Response()
+    response.status_code = status
+    error_type = docker.errors.NotFound if status == 404 else docker.errors.APIError
+    return error_type(f"daemon answered {status}", response=response)
+
+
+# Docker errors that say nothing about the container's health.
+DOCKER_ERRORS = [
+    pytest.param(api_error(500), id="500"),
+    pytest.param(api_error(403), id="403"),
+    pytest.param(api_error(404), id="404"),
+    pytest.param(requests.ConnectionError("daemon gone"), id="connection-error"),
+    pytest.param(requests.Timeout("daemon slow"), id="timeout"),
+]
+
+
 @pytest.fixture(autouse=True)
 def _clean_docker_environment(monkeypatch):
     """Keep the developer's Docker settings out of every test in this module.
@@ -847,11 +865,23 @@ class TestContainerActions:
 
         assert wrapper.check_exec_health(container, ["false"]) is False
 
-    def test_exec_health_check_fails_when_exec_raises(self, wrapper):
+    @pytest.mark.parametrize(
+        "error", [*DOCKER_ERRORS, pytest.param(ConnectionResetError("reset"), id="reset")]
+    )
+    def test_exec_health_check_is_skipped_on_a_docker_error(self, wrapper, caplog, error):
         container = make_sdk_container()
-        container.exec_run.side_effect = docker.errors.APIError("boom")
+        container.exec_run.side_effect = error
+
+        assert wrapper.check_exec_health(container, ["true"]) is SkipReason.DOCKER_ERROR
+        assert f"Failed to execute command in container web: {error}" in caplog.text
+
+    def test_exec_health_check_fails_when_the_container_is_not_running(self, wrapper):
+        """Docker answers 409 for a stopped container, which must still be restarted."""
+        container = make_sdk_container()
+        container.exec_run.side_effect = api_error(409)
 
         assert wrapper.check_exec_health(container, ["true"]) is False
+        assert wrapper.execute_command(container, ["true"])[0] == -1
 
     def test_execute_command_returns_exit_code_and_decoded_output(self, wrapper):
         container = make_sdk_container()
@@ -1212,18 +1242,28 @@ class TestTcpHealth:
 
         mock_socket_cls.assert_not_called()
 
-    def test_tcp_health_check_fails_when_container_disappears_during_inspection(self, wrapper):
+    @pytest.mark.parametrize("error", DOCKER_ERRORS)
+    def test_tcp_health_check_is_skipped_on_a_docker_error(self, wrapper, caplog, error):
         container = make_sdk_container()
-        container.reload.side_effect = docker.errors.NotFound("no such container")
+        container.reload.side_effect = error
 
-        with patch("app.docker_client.docker_client_wrapper.socket.socket") as mock_socket_cls:
-            assert wrapper.check_tcp_health(container, port=8080) is False
-
-        mock_socket_cls.assert_not_called()
+        assert tcp_probe(wrapper, container) == (SkipReason.DOCKER_ERROR, [])
+        assert f"Health check for web could not run, Docker error: {error}" in caplog.text
 
 
 class TestHttpHealth:
     """``check_http_health`` - ``requests.get`` is mocked, no real network access."""
+
+    @pytest.mark.parametrize("error", DOCKER_ERRORS)
+    @pytest.mark.parametrize("host", ["localhost", "example.com"])
+    def test_http_health_check_is_skipped_on_a_docker_error(self, wrapper, host, error):
+        container = make_sdk_container()
+        container.reload.side_effect = error
+
+        assert http_probe(wrapper, container, f"http://{host}/health") == (
+            SkipReason.DOCKER_ERROR,
+            [],
+        )
 
     def test_http_health_check_compares_status_against_the_expected_status(self, wrapper):
         container = make_sdk_container()
@@ -1555,6 +1595,25 @@ class TestSharedNetworkSelection:
             "Cannot get IP address for container web",
         ]
 
+    @pytest.mark.parametrize("error", [api_error(500), requests.ConnectionError("daemon gone")])
+    @pytest.mark.parametrize("unreadable", [OWN_ID, OWNER_ID])
+    def test_docker_error_while_finding_the_address_skips_the_check(
+        self, wrapper, sdk_client, unreadable, error
+    ):
+        """Neither lookup may fall back to an address that is wrong or missing."""
+        autoheal = own({"neta": net("id-a")})
+
+        def get(container_id):
+            if container_id == unreadable:
+                raise error
+            return autoheal
+
+        sdk_client.containers.get.side_effect = get
+        target = networked("web", TARGET_NETWORKS, mode=f"container:{OWNER_ID}")
+
+        assert tcp_probe(wrapper, target) == (SkipReason.DOCKER_ERROR, [])
+        assert http_probe(wrapper, target) == (SkipReason.DOCKER_ERROR, [])
+
     def test_host_networked_target_is_still_skipped_first(self, wrapper, sdk_client):
         target = networked("web", {"host": net("id-host")}, mode="host")
 
@@ -1575,8 +1634,8 @@ class TestFirstAddressFallback:
     @pytest.mark.parametrize(
         "error",
         [
-            docker.errors.NotFound("no such container"),
-            docker.errors.APIError("forbidden"),
+            api_error(404),
+            api_error(403),
             RuntimeError("Docker client not initialized"),
         ],
     )

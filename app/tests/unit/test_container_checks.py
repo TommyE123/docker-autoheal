@@ -10,7 +10,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from app.config.config_manager import config_manager
+from app.config.config_manager import HealthCheckConfig, config_manager
+from app.docker_client.docker_client_wrapper import SkipReason
 from app.monitor.recovery import QUARANTINE_STABLE_CHECKS
 from app.tests.unit.conftest import (
     INCOMPLETE_INFO_CASES,
@@ -639,3 +640,79 @@ async def test_container_info_missing_identifier_is_skipped_without_restart(
     assert [r.getMessage() for r in caplog.records] == [
         "Skipping container with incomplete identifiers: " + logged
     ]
+
+
+@pytest.mark.asyncio
+class TestCheckStoppedByDockerError:
+    """A custom check that a Docker error stopped is neither healthy nor unhealthy (#556)."""
+
+    @pytest.fixture
+    def container(self, docker_client, update_config):
+        update_config(lambda c: setattr(c.restart, "mode", "health"))
+        container, info = make_container(name="web", status="running")
+        docker_client.add_container(container, info)
+        config_manager.add_custom_health_check(
+            HealthCheckConfig(container_id="web", check_type="tcp", tcp_port=8080)
+        )
+        return container
+
+    @staticmethod
+    async def cycle(engine, docker_client, result) -> None:
+        docker_client.health_results["web"] = result
+        await engine._check_containers()
+
+    @pytest.mark.usefixtures("container")
+    async def test_never_restarts_even_without_backoff(self, engine, docker_client, update_config):
+        update_config(lambda c: setattr(c.restart.backoff, "enabled", False))
+
+        await until_stable(self.cycle, engine, docker_client, SkipReason.DOCKER_ERROR)
+
+        assert docker_client.restart_calls == []
+        assert event_types() == ["health_check_skipped"]
+
+    @pytest.mark.usefixtures("container")
+    @pytest.mark.parametrize(
+        ("skip", "still_quarantined"),
+        [(SkipReason.DOCKER_ERROR, True), (SkipReason.HOST_NETWORK, False)],
+    )
+    async def test_does_not_count_towards_quarantine_release(
+        self, engine, docker_client, skip, still_quarantined
+    ):
+        config_manager.quarantine_container("web")
+
+        await until_stable(self.cycle, engine, docker_client, skip)
+
+        assert config_manager.is_quarantined("web") is still_quarantined
+
+    async def test_does_not_start_a_healthy_run_or_reset_the_backoff(
+        self, engine, docker_client, container
+    ):
+        engine._recovery.backoff_delays["web"] = 320
+
+        await self.cycle(engine, docker_client, SkipReason.DOCKER_ERROR)
+        assert engine._recovery.healthy_since == {}
+
+        # A run that was already long enough is only acted on by a check that ran.
+        long_ago = (container.id, datetime.now(UTC) - timedelta(hours=1))
+        engine._recovery.healthy_since["web"] = long_ago
+        await self.cycle(engine, docker_client, SkipReason.DOCKER_ERROR)
+        assert engine._recovery.backoff_delays["web"] == 320
+        assert engine._recovery.healthy_since == {"web": long_ago}
+
+        await self.cycle(engine, docker_client, True)
+        assert engine._recovery.backoff_delays["web"] == 10
+
+    @pytest.mark.usefixtures("container")
+    async def test_failure_after_it_starts_a_new_restart_wait(self, engine, docker_client):
+        """The failure was not seen in every cycle, so the wait begins again."""
+        await self.cycle(engine, docker_client, False)
+        elapsed = datetime.now(UTC) - timedelta(seconds=1)
+        engine._recovery.next_allowed_restart["web"] = elapsed
+
+        await self.cycle(engine, docker_client, SkipReason.DOCKER_ERROR)
+        await self.cycle(engine, docker_client, False)
+        assert docker_client.restart_calls == []
+
+        engine._recovery.next_allowed_restart["web"] = elapsed
+        await self.cycle(engine, docker_client, False)
+        assert docker_client.restart_calls == ["web"]

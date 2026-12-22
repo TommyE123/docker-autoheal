@@ -121,6 +121,16 @@ the reason and records a `health_check_skipped` event once for the container. It
 event if the check type or the reason changes. If the check runs or is removed,
 it records another event the next time the check is skipped. That event appears in the event log
 only and is never sent as a notification. Use an `exec` check or a Docker `HEALTHCHECK` instead.
+
+An `http`, `tcp` or `exec` check is also skipped, and reported in the same way, when a Docker
+error stops it from running: Docker cannot be reached, refuses the request, or no longer has the
+container. The container's health is then unknown. Its Docker health status and Uptime Kuma can
+still restart it, but unlike the skips above, the check does not count as healthy: it does not
+count towards release from quarantine or reset the restart backoff. If Docker always refuses an
+`exec` check, for example through a socket proxy, that check never restarts the container, and a
+quarantined container stays there until you release it. An `exec` check still fails, rather than
+being skipped, when Docker reports that the container is stopped, paused or restarting.
+
 When Autoheal cannot identify its own container (it runs outside Docker or talks to a remote
 daemon) or itself uses host networking, it cannot tell which networks it shares, so a check uses
 the container's first network address, as earlier versions did, and fails rather than being
