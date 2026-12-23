@@ -1,7 +1,8 @@
 # Notifications
 
 Docker Autoheal can send a notification whenever it restarts, quarantines, or
-auto-unquarantines a container, or a health check fails. Notifications are **disabled by
+auto-unquarantines a container. A failed health check has no notification of its own: you are
+notified of the restart or quarantine that follows it. Notifications are **disabled by
 default** and delivered asynchronously (via a background queue), so a slow or unreachable
 notification endpoint never blocks monitoring.
 
@@ -132,6 +133,11 @@ action) is not notified by default.
 started with the `autoheal=true` label. An empty event filter list means "notify on every
 event type", including `unquarantine`. Adjust the filter from the Notifications tab or
 via `PUT /api/notifications/config`.
+
+A saved filter list can hold a value that is never sent, such as `health_check_failed`, which
+older versions offered. The Notifications tab shows it as **(never sent)**; click it to remove
+it. While only such values are selected, no notifications are sent. Removing them all without
+selecting another event leaves the list empty, which notifies on every event type.
 
 ## Multiple services
 
