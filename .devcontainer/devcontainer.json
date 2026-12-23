@@ -11,7 +11,9 @@
     "ghcr.io/devcontainers/features/node:2": {
       "version": "26"
     },
-    "ghcr.io/devcontainers/features/docker-in-docker:4": {},
+    "ghcr.io/devcontainers/features/docker-in-docker:4": {
+      "moby": false
+    },
     "ghcr.io/devcontainers/features/github-cli:1": {}
   },
 
