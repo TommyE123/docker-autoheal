@@ -287,10 +287,12 @@ class FakeDockerClient:
             raise self.health_check_error
         return self.health_results.get(container.name, True)
 
-    def check_exec_health(self, container: Any, command: list[str], timeout: int = 10) -> bool:
+    def check_exec_health(
+        self, container: Any, command: list[str], timeout: int = 10
+    ) -> bool | SkipReason:
         if self.health_check_error is not None:
             raise self.health_check_error
-        return self.health_results.get(container.name, True) is not False
+        return self.health_results.get(container.name, True)
 
     def get_docker_native_health(self, container: Any) -> str | None:
         if self.health_check_error is not None:

@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 # Docker native health statuses that are the result of a check
 _NATIVE_HEALTH_RESULTS = ("healthy", "unhealthy")
 
-# Why a skipped custom http or tcp check could not run, and what to do instead
+# Why a skipped custom check could not run, and what to do about it
 _SKIP_MESSAGES = {
     SkipReason.HOST_NETWORK: (
         "the container uses host networking, so Autoheal cannot reach it. "
@@ -32,6 +32,10 @@ _SKIP_MESSAGES = {
     SkipReason.NO_SHARED_NETWORK: (
         "Autoheal and the container share no Docker network, so Autoheal cannot reach it. "
         "Add the container's network to Autoheal, or use an exec or Docker health check instead"
+    ),
+    SkipReason.DOCKER_ERROR: (
+        "a Docker error stopped it from running, so the container's health is unknown. "
+        "See Autoheal's log for the error, and check its access to Docker if this continues"
     ),
 }
 
@@ -169,7 +173,7 @@ class HealthEvaluator:
         stable_id: str | None,
         *,
         stop_requested: bool = False,
-    ) -> tuple[bool, str]:
+    ) -> tuple[bool | None, str]:
         """
         Evaluate if container needs restart based on health checks
         Args:
@@ -178,7 +182,9 @@ class HealthEvaluator:
             stable_id: The container's stable identifier
             stop_requested: Whether Docker's ``stop`` event says a user stopped the exited container
         Returns:
-            Tuple of (needs_restart: bool, reason: str)
+            Tuple of (needs_restart: bool | None, reason: str). None means unknown: a Docker error
+            stopped the custom check and nothing else calls for a restart, so the container must
+            be treated as neither healthy nor unhealthy
         """
         config = config_manager.get_config()
         state = info.get("state", {})
@@ -208,10 +214,12 @@ class HealthEvaluator:
             if stopped_result is not None:
                 return stopped_result
 
+        needs_restart: bool | None = False
+        reason = ""
         if config.restart.mode in ["health", "both"]:
-            failure = await self._health_check_failure(container, info, stable_id)
-            if failure is not None:
-                return True, failure
+            needs_restart, reason = await self._health_check_result(container, info, stable_id)
+            if needs_restart:
+                return True, reason
 
         # Check Uptime-Kuma monitor status (if configured and enabled)
         if (
@@ -221,7 +229,7 @@ class HealthEvaluator:
         ):
             return True, "Uptime-Kuma monitor reports DOWN"
 
-        return False, ""
+        return needs_restart, reason
 
     @staticmethod
     def _stopped_container_result(
@@ -298,11 +306,11 @@ class HealthEvaluator:
             lookup.skipped_name,
         )
 
-    async def _health_check_failure(
+    async def _health_check_result(
         self, container: Container, info: dict[str, Any], stable_id: str | None
-    ) -> str | None:
+    ) -> tuple[bool | None, str]:
         """
-        The reason a custom or Docker native health check fails, or None when both pass
+        Restart decision from the custom and Docker native health checks
 
         Each check that produces a result is counted once in the health check metrics.
         Args:
@@ -310,7 +318,7 @@ class HealthEvaluator:
             info: Container information dict
             stable_id: The container's stable identifier
         Returns:
-            Failure reason, or None
+            Tuple of (needs_restart: bool | None, reason: str), as for ``evaluate``
         """
         # Custom health checks are looked up by stable_id, name, then ID for backwards
         # compatibility
@@ -320,6 +328,7 @@ class HealthEvaluator:
         if lookup.skipped_name is not None:
             self._warn_skipped_name_check(info, lookup)
         custom_hc = lookup.check
+        skip = None
         if custom_hc:
             result = await self.perform_custom_health_check(container, custom_hc)
             skip = result if isinstance(result, SkipReason) else None
@@ -329,14 +338,16 @@ class HealthEvaluator:
             if skip is None and (custom_hc.check_type != "docker" or result is False):
                 record_health_check(_metric_label(info), failed=not result)
             if result is False:
-                return f"Custom health check failed ({custom_hc.check_type})"
+                return True, f"Custom health check failed ({custom_hc.check_type})"
         else:
             self._skipped_checks.pop(info["full_id"], None)
 
         # Then check Docker native health
         if self._record_native_health(info):
-            return "Docker health check reports unhealthy"
-        return None
+            return True, "Docker health check reports unhealthy"
+        if skip is SkipReason.DOCKER_ERROR:
+            return None, "Custom health check could not run (Docker error)"
+        return False, ""
 
     @staticmethod
     def _record_native_health(info: dict[str, Any]) -> bool:
@@ -413,9 +424,9 @@ class HealthEvaluator:
             container: Container object
             health_check: Health check configuration
         Returns:
-            True if healthy, False if not, or a SkipReason when the check could not run (an HTTP
-            or TCP check on a container Autoheal cannot reach) and so says nothing about its
-            health
+            True if healthy, False if not, or a SkipReason when the check could not run (Autoheal
+            cannot reach the container, or a Docker error occurred) and so says nothing about
+            its health
         """
         check_type = health_check.check_type
 

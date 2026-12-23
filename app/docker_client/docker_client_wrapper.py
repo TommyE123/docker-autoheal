@@ -11,6 +11,7 @@ import socket
 import threading
 from dataclasses import dataclass
 from enum import StrEnum
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -28,10 +29,17 @@ DEFAULT_DOCKER_URL = "unix://var/run/docker.sock"
 
 
 class SkipReason(StrEnum):
-    """Why a custom http or tcp check could not run, so it says nothing about health"""
+    """Why a custom health check could not run, so it says nothing about health"""
 
     HOST_NETWORK = "host_network"
     NO_SHARED_NETWORK = "no_shared_network"
+    DOCKER_ERROR = "docker_error"
+
+
+# What a Docker call raises when Docker refuses it, fails or cannot be reached. OSError covers a
+# lost connection, including every requests exception. A health probe raises some of these too,
+# so only catch them around Docker calls.
+_DOCKER_ERRORS = (docker.errors.DockerException, OSError)
 
 
 def _daemon_url_from_env() -> str:
@@ -612,14 +620,17 @@ class DockerClientWrapper:
         else:
             return True
 
-    def execute_command(self, container: Container, command: list[str]) -> tuple[int, str]:
+    def execute_command(
+        self, container: Container, command: list[str]
+    ) -> tuple[int | SkipReason, str]:
         """
         Execute command in container
         Args:
             container: Container object
             command: Command to execute as list
         Returns:
-            Tuple of (exit_code, output)
+            Tuple of (exit_code, output). The exit code is -1 when the command could not run in
+            the container, and SkipReason.DOCKER_ERROR when a Docker error says nothing about it
         """
         try:
             exec_result = container.exec_run(command)
@@ -634,6 +645,16 @@ class DockerClientWrapper:
             logger.error(  # noqa: TRY400 - exec check failure repeats each cycle
                 "Failed to execute command in container %s: %s", container.name, e
             )
+            # Docker answers 409 when the container is stopped, paused or restarting: that is the
+            # container's state, and a crashed container must still be restarted. Podman answers
+            # 500 for one that is not running. A command that cannot start gives a non-zero exit
+            # code instead of an error.
+            not_running = isinstance(e, docker.errors.APIError) and (
+                e.status_code == HTTPStatus.CONFLICT
+                or (e.is_server_error() and container.status in ("exited", "stopped", "dead"))
+            )
+            if isinstance(e, _DOCKER_ERRORS) and not not_running:
+                return SkipReason.DOCKER_ERROR, str(e)
             return -1, str(e)
 
     def _own_network_ids(self) -> set[str] | None:
@@ -642,6 +663,7 @@ class DockerClientWrapper:
         None when Autoheal cannot identify or inspect its own container (it runs on the host,
         or the daemon is remote or a proxy refuses the request), uses host networking, or
         reports no network ID: the checks then use the container's first network address.
+        Any other Docker error is raised, because that address may be unreachable.
         """
         own_id = _own_container_id()
         if own_id is None:
@@ -649,6 +671,9 @@ class DockerClientWrapper:
         try:
             own = self._require_client().containers.get(own_id)
         except Exception as e:
+            refused = isinstance(e, docker.errors.APIError) and e.is_client_error()
+            if isinstance(e, _DOCKER_ERRORS) and not refused:
+                raise
             logger.debug("Cannot inspect Autoheal's own container %s: %s", own_id[:12], e)
             return None
         if _uses_host_networking(own):
@@ -662,17 +687,20 @@ class DockerClientWrapper:
 
         Docker reports no networks for a container on another's network
         (``network_mode: container:<id>``), so that owner is read instead. None when the owner
-        cannot be read.
+        no longer exists; any other Docker error is raised.
         """
         mode = container.attrs.get("HostConfig", {}).get("NetworkMode", "")
         if mode == "none":
             return SkipReason.NO_SHARED_NETWORK
         if not mode.startswith("container:"):
             return container
-        owner = self.get_container(mode.removeprefix("container:"))
-        if owner is not None and _uses_host_networking(owner):
-            return SkipReason.HOST_NETWORK
-        return owner
+        owner_id = mode.removeprefix("container:")
+        try:
+            owner = self._require_client().containers.get(owner_id)
+        except docker.errors.NotFound:
+            logger.warning("Container %s not found", owner_id)
+            return None
+        return SkipReason.HOST_NETWORK if _uses_host_networking(owner) else owner
 
     def _reachable_ip(self, container: Container) -> str | SkipReason | None:
         """The container's IPv4 address on a network Autoheal shares with it.
@@ -697,14 +725,32 @@ class DockerClientWrapper:
             return SkipReason.NO_SHARED_NETWORK
         return _first_ip(container.name, shared)
 
-    def _probe_ip(self, container: Container) -> str | SkipReason | Literal[False]:
-        """The address an http or tcp check connects to, or the check's result if it cannot run.
+    def _probe_target(
+        self, container: Container, endpoint: str | None = None
+    ) -> str | SkipReason | Literal[False]:
+        """What an http or tcp check probes, or the check's result if it cannot run.
 
-        The address is on a network Autoheal shares with the container (see
-        ``_reachable_ip``). False when the container has no usable address. Callers skip a
-        container on host networking first.
+        Makes every Docker call of the check, so a Docker error is never mistaken for a failed
+        probe. Returns the URL to request for ``endpoint``, or without one the address to
+        connect to, on a network Autoheal shares with the container (see ``_reachable_ip``).
+        False when the container has no usable address.
         """
-        return self._reachable_ip(container) or False
+        try:
+            container.reload()
+            # Before the endpoint is parsed, so a host-network container is always skipped
+            if _uses_host_networking(container):
+                return SkipReason.HOST_NETWORK
+            # Only a localhost endpoint is sent to the container's address. An explicit host
+            # is requested as written: it needs neither that address nor a shared network.
+            if endpoint is not None and not _is_loopback_endpoint(endpoint):
+                return endpoint
+            ip_address = self._reachable_ip(container) or False
+        except _DOCKER_ERRORS as e:
+            logger.warning("Health check for %s could not run, Docker error: %s", container.name, e)
+            return SkipReason.DOCKER_ERROR
+        if endpoint is None or ip_address is False or isinstance(ip_address, SkipReason):
+            return ip_address
+        return _rewrite_loopback_host(endpoint, ip_address)
 
     def check_http_health(
         self,
@@ -722,24 +768,16 @@ class DockerClientWrapper:
             timeout: Request timeout
         Returns:
             True if health check passes, False if it fails, or a SkipReason when Autoheal cannot
-            reach the container, so the check cannot run
+            reach the container or a Docker error occurs, so the check cannot run
         """
         try:
-            container.reload()
-            # Before the endpoint is parsed, so a host-network container is always skipped
-            if _uses_host_networking(container):
-                return SkipReason.HOST_NETWORK
-            # Only a localhost endpoint is sent to the container's address. An explicit host
-            # is requested as written: it needs neither that address nor a shared network.
-            if _is_loopback_endpoint(endpoint):
-                ip_address = self._probe_ip(container)
-                if ip_address is False or isinstance(ip_address, SkipReason):
-                    return ip_address
-                endpoint = _rewrite_loopback_host(endpoint, ip_address)
+            target = self._probe_target(container, endpoint)
+            if target is False or isinstance(target, SkipReason):
+                return target
 
             # Do not follow redirects: compare the configured endpoint's own status, and never
             # let a redirect send the request to a host the user did not configure.
-            response = requests.get(endpoint, timeout=timeout, allow_redirects=False)
+            response = requests.get(target, timeout=timeout, allow_redirects=False)
         except Exception as e:
             logger.warning("HTTP health check failed for %s: %s", container.name, e)
             return False
@@ -780,13 +818,10 @@ class DockerClientWrapper:
             timeout: Connection timeout
         Returns:
             True if the TCP connection succeeds, False if it fails, or a SkipReason when Autoheal
-            cannot reach the container, so the check cannot run
+            cannot reach the container or a Docker error occurs, so the check cannot run
         """
         try:
-            container.reload()
-            if _uses_host_networking(container):
-                return SkipReason.HOST_NETWORK
-            ip_address = self._probe_ip(container)
+            ip_address = self._probe_target(container)
             if ip_address is False or isinstance(ip_address, SkipReason):
                 return ip_address
 
@@ -801,7 +836,7 @@ class DockerClientWrapper:
 
     def check_exec_health(
         self, container: Container, command: list[str], timeout: int = 10
-    ) -> bool:
+    ) -> bool | SkipReason:
         """
         Perform exec-based health check on container
         Args:
@@ -809,7 +844,8 @@ class DockerClientWrapper:
             command: Command to execute
             timeout: Seconds to wait for the command before reporting it failed
         Returns:
-            True if command exits with 0 within the timeout, False otherwise
+            True if command exits with 0 within the timeout, SkipReason.DOCKER_ERROR when a
+            Docker error stopped the check from running, False otherwise
         Note:
             The Docker SDK cannot cancel a running exec, so on timeout the check stops
             waiting and fails, but the command may keep running inside the container.
@@ -817,7 +853,7 @@ class DockerClientWrapper:
             and command fail without starting another exec, so a hung command cannot pile up.
         """
         key = (container.id or "", tuple(command))
-        result: list[int] = []
+        result: list[int | SkipReason] = []
 
         def run() -> None:
             try:
@@ -848,6 +884,8 @@ class DockerClientWrapper:
                 "Exec health check for %s timed out after %s seconds", container.name, timeout
             )
             return False
+        if result and isinstance(result[0], SkipReason):
+            return result[0]
         return bool(result) and result[0] == 0
 
     def get_docker_native_health(self, container: Container) -> str | None:

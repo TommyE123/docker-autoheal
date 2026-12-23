@@ -357,7 +357,7 @@ class TestHealthCheckCounters:
 
         needs_restart, _ = await engine._evaluate_container_health(container, info)
 
-        assert needs_restart is False
+        assert needs_restart is (None if reason is SkipReason.DOCKER_ERROR else False)
         assert delta.checked() == 0
         assert delta.check_failures() == 0
 
