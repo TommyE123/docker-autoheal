@@ -81,8 +81,8 @@ Report the blocker to the user and stop, without requesting a review, in any of 
 1. Read inline comments with `gh api repos/<owner>/<repo>/pulls/<PR>/comments --paginate`;
    the reviews endpoint does not return them. This endpoint also returns older reviews and replies,
    so keep top-level comments (no `in_reply_to_id`) and skip only threads already handled
-   (resolved, or answered with the fix and its commit). The REST comments don't say whether a
-   thread is resolved.
+   (resolved, or answered with the fix and its commit or the reason it was left). The REST
+   comments don't say whether a thread is resolved.
    In Claude Code cloud sessions, where GraphQL returns a 403, read `resolved` from the
    session-provided route `gh api repos/<owner>/<repo>/pulls/<PR>/ccr/review_threads` (it is not
    part of GitHub's REST API). It returns one entry per thread with `comment_ids` (the REST comment

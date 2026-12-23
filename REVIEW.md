@@ -100,7 +100,8 @@ bug or proposing an issue for one, state:
 What happens next depends on where the bug came from:
 
 - **Introduced or worsened by the PR:** fix it in the PR. If it is rare, low harm, and needs more
-  than a few lines, it can be left with the reason stated.
+  than a few lines, it can be left with the reason stated. This exception applies wherever the
+  instructions say to fix a review finding, including one that isn't a bug, such as a refactor.
 - **Already there:** don't fix it in an unrelated PR. List it in the report to the user with the
   four points above, grouping bugs that share a cause, and let the user pick which become issues.
   Report serious harm straight away, with its likelihood. In a review, list these separately from
