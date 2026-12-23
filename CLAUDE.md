@@ -75,6 +75,8 @@ care.
 ## Issues and labels
 
 - Search existing issues before proposing a new one, and ask before creating a missing one.
+- Before fixing a bug or proposing an issue for one, including mid-review, apply "Worth Fixing" in
+  `REVIEW.md`.
 - Don't add, remove, or request GitHub issue labels. Classification and workflow labels belong to
   the automated triage workflow. PR labels are separate. This rule does not stop you applying the
   issue's `kind:*` and `area:*` labels to the PR you open (see "Branches, commits and PRs"), even
@@ -155,10 +157,9 @@ care.
   Python and tooling changes, and skips when nothing mutable changed; if it didn't run, say so. A
   check that is still pending, or skipped without a verified reason, is not green. Don't change
   workflows, thresholds, or Sonar settings to get these passing.
-- When a CodeRabbit review completes with requested changes, either make each change or disagree
-  with it, and reply in the finding's thread saying what you did. Fix nits where you agree the code
-  has the defect, in the lines the PR changed, rather than leaving them. Don't request another
-  review.
+- When a CodeRabbit review completes with requested changes, make each change, disagree with it, or
+  leave it if "Worth Fixing" in `REVIEW.md` allows, and reply in the finding's thread saying what
+  you did. This includes nits in the lines the PR changed. Don't request another review.
 - For a substantive PR, after local validation and before the first push, run
   `git fetch origin main`, then run the `surgical-reviewer` agent on the local diff against
   `origin/main`, without asking. If the fetch fails, stop and report that the review baseline
