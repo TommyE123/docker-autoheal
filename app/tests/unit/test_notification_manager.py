@@ -1027,6 +1027,7 @@ async def test_hung_service_does_not_delay_others_and_each_keeps_its_order(hung_
     await _wait_until(lambda: len(session.completed) == 3)
     assert session.completed == ["ok 1", "ok 2", "ok 3"]
     assert session.started == ["hung 1"]  # one send at a time
+    assert {task.get_name() for task in instance._lane_tasks} == {"notification-lane"}
 
     session.release.set()
     await _wait_until(lambda: not instance._lanes)
@@ -1107,7 +1108,8 @@ async def test_full_lane_drops_the_oldest_waiting_event(caplog, monkeypatch, hun
         await instance.send_event_notification(_named_event("4"))
         await _wait_until(lambda: len(session.completed) == 4)
 
-    assert caplog.text.count("Too many notifications waiting for 'hung'") == 1
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == ["Too many notifications waiting for 'hung'; dropped the oldest one"]
     session.release.set()
     await _wait_until(lambda: not instance._lanes)
     # "1" was already being sent, so "2" was the oldest one waiting
@@ -1272,6 +1274,47 @@ async def test_stop_drain_is_bounded_and_logs_dropped_count(
         == "Notification manager stopped with 3 undelivered notification(s) dropped"
         for r in caplog.records
     )
+
+
+@pytest.mark.asyncio
+async def test_stop_counts_and_discards_events_the_worker_has_not_handed_out(
+    caplog, monkeypatch, isolated_config_manager
+):
+    """Events can still be in the main queue when the worker is backing off after an error."""
+    instance = await _started_manager(monkeypatch, isolated_config_manager, _GatedSession())
+    monkeypatch.setattr(instance, "SHUTDOWN_DRAIN_TIMEOUT_SECONDS", 0.1)
+    fast_sleep = asyncio.sleep
+
+    async def sleep_holding_the_back_off(delay):
+        await (asyncio.Event().wait() if delay == 1 else fast_sleep(delay))
+
+    monkeypatch.setattr(asyncio, "sleep", sleep_holding_the_back_off)
+    dispatch = MagicMock(side_effect=RuntimeError("boom"))
+    monkeypatch.setattr(instance, "_dispatch", dispatch)
+    for name in ("fails", "waiting-1", "waiting-2"):
+        await instance.send_event_notification(_named_event(name))
+    await _wait_until(lambda: dispatch.called)
+
+    with caplog.at_level(logging.WARNING):
+        await asyncio.wait_for(instance.stop(), timeout=5)
+
+    assert dispatch.call_count == 1
+    assert "stopped with 2 undelivered notification(s) dropped" in caplog.text
+    assert instance._notification_queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_sends_time_out_after_30_seconds(monkeypatch):
+    """The limit on how long a hung service holds up its own next event."""
+    session_class = MagicMock(return_value=_FakeAiohttpSession())
+    monkeypatch.setattr(
+        "app.notifications.notification_manager.aiohttp.ClientSession", session_class
+    )
+    instance = NotificationManager()
+    await instance.start()
+    await instance.stop()
+
+    assert session_class.call_args.kwargs["timeout"].total == 30
 
 
 @pytest.mark.asyncio
