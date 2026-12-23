@@ -143,7 +143,11 @@ bypass the minimum release age so that vulnerability fixes are not delayed.
 The Python runtime group is the exception and has no minimum release age (see
 "Python runtime version updates"). Digest updates of the `python` and `node` images wait three
 days instead of seven, because each new push to a tag restarts the wait, and seven days can keep
-the pin from moving when the tag is pushed often.
+the pin from moving when the tag is pushed often. Semgrep's
+`renovate-missing-minimum-release-age` rule rejects any wait under seven days, so
+`.linter-rules/.mega-linter.yml` excludes it.
+`test_renovate_only_python_and_node_digests_wait_less_than_seven_days` in
+`app/tests/unit/test_dev_stack_files.py` fails if any other rule in `renovate.json` waits less.
 
 Docker digest refreshes of a tag already in use, such as a new digest for `node:26-alpine`, can
 also arrive without a release timestamp. Renovate's job log for the `node:26-alpine` digest bump

@@ -164,15 +164,33 @@ def test_renovate_digest_updates_skip_release_age_check():
     assert "minimumReleaseAge" not in rules[digest_rules[0]]
 
 
-def test_renovate_python_and_node_digests_wait_three_days():
-    """Frequent tag pushes restart the wait, so these digest updates use a shorter one."""
+def _release_age_days(value):
+    """Return the days in a Renovate minimumReleaseAge, or 0 for any other value."""
+    match = re.fullmatch(r"(\d+) days?", value) if isinstance(value, str) else None
+    return int(match.group(1)) if match else 0
+
+
+def test_renovate_only_python_and_node_digests_wait_less_than_seven_days():
+    """Frequent tag pushes restart the wait, so only these digest updates use a shorter one.
+
+    This replaces the Semgrep rule excluded in .linter-rules/.mega-linter.yml.
+    """
     rules = json.loads((REPO_ROOT / "renovate.json").read_text(encoding="utf-8"))["packageRules"]
     catch_all = next(i for i, r in enumerate(rules) if r.get("matchPackageNames") == ["*"])
-    index, rule = next(
-        (i, r) for i, r in enumerate(rules) if r.get("minimumReleaseAge") == "3 days"
-    )
+    # The Python runtime group and this project's own image are the rules with no wait.
+    shorter = [
+        (i, r)
+        for i, r in enumerate(rules)
+        if "minimumReleaseAge" in r
+        and _release_age_days(r["minimumReleaseAge"]) < 7
+        and r.get("groupName") != "Python runtime"
+        and r.get("matchPackageNames") != ["tommye123/docker-autoheal"]
+    ]
 
+    assert len(shorter) == 1, f"Unexpected release ages under seven days: {shorter}"
+    index, rule = shorter[0]
     assert index > catch_all
+    assert rule["minimumReleaseAge"] == "3 days"
     assert rule["matchDatasources"] == ["docker"]
     assert rule["matchPackageNames"] == ["python", "node"]
     # Version updates must keep the seven-day wait.
