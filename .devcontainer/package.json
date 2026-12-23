@@ -5,7 +5,6 @@
   "devDependencies": {
     "@ls-lint/ls-lint": "latest",
     "@prantlf/jsonlint": "latest",
-    "@secretlint/secretlint-rule-preset-recommend": "latest",
     "htmlhint": "latest",
     "markdown-table-formatter": "latest",
     "markdownlint-cli2": "latest",

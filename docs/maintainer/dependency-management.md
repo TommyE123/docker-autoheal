@@ -257,7 +257,7 @@ The Python version is set in five places, and Renovate updates all of them in on
 
 * `Dockerfile` — the `python` base image.
 * `.devcontainer/Dockerfile` — the `mcr.microsoft.com/devcontainers/python` image, tagged like
-  `3.14-bookworm`.
+  `<version>-bookworm`.
 * `.sonarcloud.properties` — `sonar.python.version`, used by SonarCloud.
 * `pyrightconfig.json` — `pythonVersion`, used by Pyright.
 * `.linter-rules/.ruff.toml` — `target-version`, written in the `py314` form.
