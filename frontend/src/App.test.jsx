@@ -13,6 +13,8 @@ vi.mock("./services/api", () => ({
   updateContainerSelection: vi.fn(),
   restartContainer: vi.fn(),
   unquarantineContainer: vi.fn(),
+  getQuarantine: vi.fn().mockResolvedValue({ data: [] }),
+  releaseQuarantineEntry: vi.fn(),
   getContainerDetails: vi.fn(),
 }));
 

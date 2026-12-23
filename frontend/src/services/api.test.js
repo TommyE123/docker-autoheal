@@ -198,6 +198,13 @@ describe("api endpoint wrappers", () => {
       "post",
       ["/containers/abc/unquarantine"],
     ],
+    ["getQuarantine", () => api.getQuarantine(), "get", ["/quarantine"]],
+    [
+      "releaseQuarantineEntry",
+      () => api.releaseQuarantineEntry("compose:stack:web#2"),
+      "post",
+      ["/quarantine/release", { key: "compose:stack:web#2" }],
+    ],
     ["getConfig", () => api.getConfig(), "get", ["/config"]],
     [
       "updateConfig",

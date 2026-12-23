@@ -117,12 +117,17 @@ ACTION_ZIZMOR_ARGUMENTS:
 
 REPOSITORY_TRIVY_CONFIG_FILE: .trivy.yaml
 
+# The excluded rule rejects a missing, malformed or under-seven-day Renovate release age, and
+# python and node digest updates wait three days. A unit test in app/tests/unit/test_dev_stack_files.py rejects any other
+# shorter wait in renovate.json.
 REPOSITORY_SEMGREP_ARGUMENTS:
   [
     "--exclude",
     ".github/workflows/issue-triage.lock.yml",
     "--exclude",
     "Dockerfile*",
+    "--exclude-rule",
+    "package_managers.renovate.renovate-missing-minimum-release-age.renovate-missing-minimum-release-age",
   ]
 REPOSITORY_SEMGREP_RULESETS:
   - p/command-injection
