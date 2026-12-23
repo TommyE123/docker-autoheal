@@ -164,6 +164,61 @@ def test_renovate_digest_updates_skip_release_age_check():
     assert "minimumReleaseAge" not in rules[digest_rules[0]]
 
 
+def _release_age_days(value):
+    """Return the days in a Renovate minimumReleaseAge, or 0 for any other value."""
+    match = re.fullmatch(r"(\d+) days?", value) if isinstance(value, str) else None
+    return int(match.group(1)) if match else 0
+
+
+def _is_allowed_no_wait_rule(rule):
+    """Say whether a rule with no wait is one of the two exceptions, with its safe selectors."""
+    if rule["minimumReleaseAge"] is not None:
+        return False
+    if rule.get("groupName") == "Python runtime":
+        # Digest updates must stay out, or this rule would remove their wait.
+        return (
+            rule.get("matchDatasources") == ["docker"]
+            and rule.get("matchPackageNames")
+            == ["python", "mcr.microsoft.com/devcontainers/python"]
+            and rule.get("matchUpdateTypes") == ["major", "minor"]
+        )
+    # This project's own image, which Renovate must not update at all.
+    return (
+        rule.get("matchPackageNames") == ["tommye123/docker-autoheal"]
+        and rule.get("enabled") is False
+    )
+
+
+def test_renovate_only_python_and_node_digests_wait_less_than_seven_days():
+    """Frequent tag pushes restart the wait, so only these digest updates use a shorter one.
+
+    This replaces the Semgrep rule excluded in .linter-rules/.mega-linter.yml.
+    """
+    rules = json.loads((REPO_ROOT / "renovate.json").read_text(encoding="utf-8"))["packageRules"]
+    catch_all = next(i for i, r in enumerate(rules) if r.get("matchPackageNames") == ["*"])
+    # Without this wait, every rule that sets none would have none.
+    assert rules[catch_all]["minimumReleaseAge"] == "7 days"
+    # Any other selector would leave some dependencies outside the default wait.
+    assert [key for key in rules[catch_all] if key.startswith("match")] == ["matchPackageNames"]
+
+    shorter = [
+        (i, r)
+        for i, r in enumerate(rules)
+        if "minimumReleaseAge" in r
+        and _release_age_days(r["minimumReleaseAge"]) < 7
+        and not _is_allowed_no_wait_rule(r)
+    ]
+
+    assert len(shorter) == 1, f"Unexpected release ages under seven days: {shorter}"
+    index, rule = shorter[0]
+    assert index > catch_all
+    assert rule["minimumReleaseAge"] == "3 days"
+    assert rule["matchDatasources"] == ["docker"]
+    assert rule["matchPackageNames"] == ["python", "node"]
+    # Version updates must keep the seven-day wait.
+    assert rule["matchUpdateTypes"] == ["digest"]
+
+
 def test_python_runtime_versions_are_aligned():
     """All Python runtime and tooling targets must use the same version."""
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
