@@ -9,12 +9,14 @@ from fastapi import APIRouter, HTTPException
 lazy from docker.models.containers import Container
 
 from app.api import state
-from app.api.errors import DockerClientDep  # noqa: TC001  (FastAPI resolves it at runtime)
+from app.api.errors import DockerClientDep, escape_for_log
 from app.api.models import (
     ActionResult,
     ContainerDetails,
     ContainerInfo,
     ContainerSelectionRequest,
+    QuarantineEntry,
+    QuarantineReleaseRequest,
 )
 from app.config.config_manager import (
     AutoHealEvent,
@@ -416,31 +418,155 @@ async def unquarantine_container(docker_client: DockerClientDep, container_id: s
         if config_manager.is_quarantined(key):
             config_manager.unquarantine_container(key)
 
-    # Clear restart history using recovery_id. The release is already saved, so a failed
-    # save here is logged and the rest of the release carries on, as in the engine; the
-    # cleared history is kept in memory.
+    await _finish_user_release(
+        recovery_id,
+        container_name,
+        AutoHealEvent(
+            timestamp=datetime.now(UTC),
+            container_name=f"{container_name} ({recovery_id})",
+            container_id=full_container_id,  # Store current ID for reference
+            event_type="unquarantine",
+            restart_count=0,
+            status="success",
+            message="Container un-quarantined by user request",
+        ),
+    )
+    return {
+        "status": "success",
+        "message": f"Container {container_name} removed from quarantine",
+    }
+
+
+async def _finish_user_release(recovery_id: str, label: str, event: AutoHealEvent) -> None:
+    """
+    The rest of a release the user asked for, once the quarantine entry is removed:
+    clear the restart history, record ``event`` and send its notification.
+
+    Args:
+        recovery_id: Key the restart history is stored under
+        label: Container name or quarantine key, for the log
+        event: The ``unquarantine`` event to record and notify
+    """
+    # The release is already saved, so a failed save below is logged and the rest of the
+    # release carries on, as in the engine; the change is kept in memory.
     try:
         config_manager.clear_restart_history(recovery_id)
     except PersistenceError:
         logger.error(  # noqa: TRY400 - traceback logged where the save failed
             "Could not save restart history clear for container %s; it is kept in memory only",
-            container_name,
+            escape_for_log(label),
         )
 
-    event = AutoHealEvent(
-        timestamp=datetime.now(UTC),
-        container_name=f"{container_name} ({recovery_id})",
-        container_id=full_container_id,  # Store current ID for reference
-        event_type="unquarantine",
-        restart_count=0,
-        status="success",
-        message="Container un-quarantined by user request",
-    )
-    config_manager.add_event(event)
+    try:
+        config_manager.add_event(event)
+    except PersistenceError:
+        logger.error(  # noqa: TRY400 - traceback logged where the save failed
+            "Could not save release event for container %s; it is kept in memory only",
+            escape_for_log(label),
+        )
 
     # Send notification for quarantine event
     await state.notification_manager.send_event_notification(event)
-    return {
-        "status": "success",
-        "message": f"Container {container_name} removed from quarantine",
-    }
+
+
+def _container_names_by_key(docker_client: DockerClientWrapper) -> tuple[dict[str, str], bool]:
+    """
+    Map every quarantine key a container, running or stopped, can be filed under to its
+    name (blocking: run in a worker thread).
+
+    Uses the same ``recovery_keys`` as the engine and the containers list, so a key maps
+    to a container exactly when that container would be treated as quarantined by it.
+
+    Returns:
+        The map, and whether every listed container could be inspected
+    """
+    names: dict[str, str] = {}
+    complete = True
+    for _container, info in _inspect_containers(docker_client, include_stopped=True):
+        if not info:
+            complete = False
+            continue
+        for key in recovery_keys(info.get("recovery_id"), info.get("name"), info.get("full_id")):
+            names.setdefault(key, info.get("name") or key)
+    return names, complete
+
+
+@router.get(
+    "/api/quarantine",
+    response_model=list[QuarantineEntry],
+    responses={503: {"description": "A container could not be inspected and may own a key"}},
+)
+async def list_quarantine(docker_client: DockerClientDep):
+    """
+    List every stored quarantine key with the name of the container it matches.
+
+    ``container_name`` is null when no container, running or stopped, matches the key:
+    its container was removed. If a container could not be inspected, an unmatched key may
+    be its own, so the listing is refused with 503. Nothing is pruned here, as a container
+    recreated with the same identity is still quarantined under its key.
+    """
+    keys = sorted(config_manager.get_quarantined_containers())
+    if not keys:
+        # The common case: skip listing and inspecting every container on each poll
+        return []
+    names, complete = await asyncio.to_thread(_container_names_by_key, docker_client)
+    if not complete and any(key not in names for key in keys):
+        raise HTTPException(status_code=503, detail="A container could not be inspected; try again")
+    return [{"key": key, "container_name": names.get(key)} for key in keys]
+
+
+@router.post(
+    "/api/quarantine/release",
+    response_model=ActionResult,
+    responses={
+        404: {"description": "No quarantine entry is stored under this key"},
+        409: {"description": "A container matches this key; release it as that container"},
+        503: {"description": "A container could not be inspected, so nothing was released"},
+    },
+)
+async def release_quarantine_entry(
+    docker_client: DockerClientDep, request: QuarantineReleaseRequest
+):
+    """
+    Release a quarantine entry that no container matches.
+
+    The key is sent in the body because it can contain ``#`` and ``:``. A key that any
+    container, running or stopped, still matches is refused with 409: a recreated
+    container keeps its quarantine until it is released as that container.
+    """
+    key = request.key
+    if not config_manager.is_quarantined(key):
+        raise HTTPException(status_code=404, detail="Quarantine entry not found")
+
+    names, complete = await asyncio.to_thread(_container_names_by_key, docker_client)
+    if key in names:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Container {names[key]} matches this quarantine entry; release it with"
+                f" POST /api/containers/{names[key]}/unquarantine"
+            ),
+        )
+    if not complete:
+        # The container that could not be inspected may be the one this key belongs to
+        raise HTTPException(status_code=503, detail="A container could not be inspected; try again")
+    # Released by another request or the engine while the containers were inspected
+    if not config_manager.is_quarantined(key):
+        raise HTTPException(status_code=404, detail="Quarantine entry not found")
+
+    config_manager.unquarantine_container(key)
+    await _finish_user_release(
+        key,
+        key,
+        AutoHealEvent(
+            timestamp=datetime.now(UTC),
+            container_name=key,
+            container_id=key,  # No container is left; the key is the only reference
+            event_type="unquarantine",
+            restart_count=0,
+            status="success",
+            message="Quarantine entry with no container released by user request",
+        ),
+    )
+    logger.info("Quarantine entry %s with no container released", escape_for_log(key))
+    return {"status": "success", "message": f"Quarantine entry {key} released"}

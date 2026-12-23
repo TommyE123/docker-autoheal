@@ -1,5 +1,10 @@
 import { queryOptions } from "@tanstack/react-query";
-import { getContainers, getEvents, getSystemStatus } from "./services/api";
+import {
+  getContainers,
+  getEvents,
+  getQuarantine,
+  getSystemStatus,
+} from "./services/api";
 
 // Log a failed request and rethrow so the query reports the error. An aborted
 // request (the query was cancelled or its component unmounted) is not a failure.
@@ -28,6 +33,15 @@ export const containersQuery = (includeStopped) =>
     queryFn: ({ signal }) =>
       load(signal, "Failed to load containers:", () =>
         getContainers(includeStopped, { signal }),
+      ),
+  });
+
+export const quarantineQuery = () =>
+  queryOptions({
+    queryKey: ["quarantine"],
+    queryFn: ({ signal }) =>
+      load(signal, "Failed to load quarantine entries:", () =>
+        getQuarantine({ signal }),
       ),
   });
 

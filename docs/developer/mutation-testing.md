@@ -11,13 +11,10 @@ has no score threshold, so a low score never fails the workflow. It is complemen
 the coverage reported to Codecov and is deliberately kept out of it.
 
 The maintainer still treats a drop in the mutation score as blocking. When the workflow
-runs a full suite on a pull request, compare its score with the baseline in
+runs on a pull request, compare its score with the baseline in
 `.github/badges/mutation.json` and strengthen the tests rather than merge a drop, unless
 the maintainer agrees. The baseline is a badge value refreshed by a separate workflow, so
-it can lag behind `main`. A focused run (see [CI run](#ci-run)) has no comparable score.
-Check each survivor it lists: one in code the pull request changed is its to fix. One in
-unchanged code is not automatically pre-existing, because a changed test may have lost an
-assertion that used to kill it, so read the test changes before dismissing it.
+it can lag behind `main`.
 
 ## Running it locally
 
@@ -69,52 +66,22 @@ function and the changed text, not by name.
 
 ## CI run
 
-`.github/workflows/mutation-testing.yml` runs the same `./mutation.sh`. It runs:
+`.github/workflows/mutation-testing.yml` runs the same `./mutation.sh`, always the full
+suite. It runs:
 
 - automatically on pull requests to `main` that change
   `app/**/*.py` (production code or tests), `requirements-dev.txt` (it pins Mutmut and
-  pytest), `pyproject.toml`, `mutation.sh`, the `Dockerfile` (which sets the Python
-  version) or the workflow itself; documentation-only and other unrelated changes, and
-  runtime dependency bumps in `requirements.txt`, do not run it. Release Please pull
-  requests (branches starting `release-please--`, which only bump the version in
+  pytest), `pyproject.toml`, `mutation.sh`, `pytest.ini`, `.coveragerc`, the `Dockerfile` (which
+  sets the Python version) or the workflow itself; documentation-only and other unrelated changes,
+  and runtime dependency bumps in `requirements.txt`, do not run it. Release Please pull requests
+  (branches starting `release-please--`, which only bump the version in
   `app/api/api.py`) are skipped, and pushes to `main` do not run it: the badge comes from
   the updater, not from a run on `main`;
 - manually, from the Actions tab (**Mutation Testing** -> **Run
   workflow**).
 
-A full run takes about 15 minutes on a GitHub-hosted runner (11.7-17.3 minutes per job over
-ten pull request runs, median 15.2). So on a pull request,
-`.github/scripts/mutation_targets.py` chooses what to run from the changed files:
-
-- **focused**: only the mutants of the production modules the pull request changes, plus the
-  `app` modules that its changed unit tests import or patch. This takes about a minute.
-  The comment lists the modules and the survivors (first 20) instead of a score, because the
-  percentage of a partial run is not comparable with the baseline;
-- **none**: nothing mutable is affected (for example only integration tests or
-  `__init__.py` files changed), so the run is skipped and the comment says so;
-- **full**: the whole suite, as before, whenever a focused run could miss a regression. That is
-  when `pyproject.toml`, `pytest.ini`, `.coveragerc`, `mutation.sh`, `requirements.txt` (when
-  another change starts the run), `requirements-dev.txt`, the `Dockerfile`, the workflow or the
-  selection script change, when shared test code (a `conftest.py` or a helper outside the unit
-  tests) changes, when a changed test names `app` code that no mutant can be selected
-  for (for example only the bare `app` package), when a changed `__init__.py` defines functions,
-  when a unit test is deleted, renamed or cannot be parsed, when more than eight modules are
-  affected, or when the changed files cannot be listed.
-
-A focused run follows imports and `app.x.y` string literals in changed tests. A changed test
-module that other tests import also selects the modules those tests reach, following importers
-transitively; if that makes more than eight modules the run is full, and so it is when
-`conftest.py` imports the changed test, any unit test uses a relative import, or the changed test
-used one at the base commit (the script does not resolve those). A test that
-imports from `conftest.py` or asks for one of its fixtures also selects the modules conftest
-imports (the engine, Docker client and notification code), which usually makes such a run
-large or full. References a test dropped since the base commit, including fixture requests,
-still select their module. It does not follow indirect reach (a test driving code through
-`app.main`) or names built at runtime, so it can miss a weakened assertion on code behind them;
-the full run on `main` still catches that.
-
-Manual runs are always full. The selection script has its own unit test,
-`app/tests/unit/test_mutation_targets.py`.
+A run takes about 15 minutes on a GitHub-hosted runner (11.7-17.3 minutes per job over ten pull
+request runs, median 15.2).
 
 The workflow:
 
@@ -187,7 +154,8 @@ filters, which do not include `.github/badges/mutation.json`. The updater workfl
 full mutation process itself against `main`, and its PR carries only the resulting JSON, so
 that PR does not trigger another full mutation run. That avoids running the full mutation
 job (about 15 minutes) again for a badge-only change. The frontend tests, Docker build and
-smoke tests, and MegaLinter also skip such a PR (a `changes` job calling `.github/workflows/badge-only-check.yml`,
+smoke tests, and MegaLinter also skip such a PR (a `changes` job calling
+`.github/workflows/badge-only-check.yml`,
 which reports it badge-only only when the badge file is the sole changed file). The required
 `unit-tests` check still runs but, instead of the test suite, only runs
 `.github/scripts/validate-badge.sh`, which fails on a missing or malformed badge file. It also
@@ -195,10 +163,8 @@ sends Codecov an `empty-upload` (with `force`), so the required `codecov/patch` 
 `codecov/project` statuses are posted as passing even though no coverage is uploaded. Any PR that
 changes another file, or where detection fails, runs everything.
 
-On a pull request from this repository, a short comment shows the result. A full run shows
-this PR's score next to the score tracked on `main`, with the change; a focused run shows the
-modules, the counts and up to 20 survivors; a skipped run says nothing was affected. It is one
-comment per PR, found by a hidden
+On a pull request from this repository, a short comment shows this PR's score next to the
+score tracked on `main`, with the change. It is one comment per PR, found by a hidden
 marker and edited in place on every run rather than added to. Only a separate job holds
 the write token for it; fork PRs get no comment (the job summary still has the numbers).
 It is informational and never blocks a merge.
@@ -206,10 +172,10 @@ It is informational and never blocks a merge.
 Find results on the workflow run page (for a pull request, the **Mutmut**
 check's details link):
 
-- the **job summary** shows the counts, and the score for a full run;
+- the **job summary** shows the counts and the score;
 - the **`mutation-results`** artifact contains `mutation-results.txt` (survivors, timeouts
-  and no-test mutants; for a focused run only the selected modules), `mutmut-cicd-stats.json`
-  (full runs only), and the `mutants/` tree with Mutmut's per-file `.meta` verdicts.
+  and no-test mutants), `mutmut-cicd-stats.json`, and the `mutants/` tree with Mutmut's
+  per-file `.meta` verdicts.
 
 To browse a CI run with `mutmut show` or `mutmut browse`, download the artifact into
 `mutants/` at the repository root (e.g. `gh run download <run-id> -n mutation-results -D mutants`)

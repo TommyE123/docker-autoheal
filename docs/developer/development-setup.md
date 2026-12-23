@@ -166,6 +166,9 @@ Docker here is separate from the host's:
 - `/var/run/docker.sock` inside the Dev Container is the inner daemon's socket, so
   `docker-compose.yml`'s socket mount, the integration tests and the Compose tasks all use it.
 
+The feature sets `"moby": false`, which installs Docker CE. Its default, the Moby packages, is not
+available on the base image's Debian 13 (Trixie), and the build fails without this setting.
+
 Host-side commands are unchanged: `docker`, `docker compose` and `python -m app.main` run
 on the host still use the host's (production) daemon. They are **not** made safe by this
 setup and are not part of the isolated workflow. The isolated workflow is the Dev Container

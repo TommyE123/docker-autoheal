@@ -7,6 +7,8 @@ vi.mock("../services/api", () => ({
   updateContainerSelection: vi.fn(),
   restartContainer: vi.fn(),
   unquarantineContainer: vi.fn(),
+  getQuarantine: vi.fn(),
+  releaseQuarantineEntry: vi.fn(),
   getContainerDetails: vi.fn(),
 }));
 
@@ -15,6 +17,8 @@ import {
   updateContainerSelection,
   restartContainer,
   unquarantineContainer,
+  getQuarantine,
+  releaseQuarantineEntry,
   getContainerDetails,
 } from "../services/api";
 import ContainersPage from "./ContainersPage";
@@ -39,6 +43,7 @@ beforeEach(() => {
   // Reset implementations too, so a persistent mockRejectedValue or a queued
   // "once" value from one test cannot reach the next
   vi.resetAllMocks();
+  getQuarantine.mockResolvedValue({ data: [] });
 });
 
 afterEach(() => {
@@ -720,6 +725,157 @@ describe("ContainersPage", () => {
       await user.click(screen.getAllByRole("checkbox")[1]);
 
       expect(getContainerDetails).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("quarantine entries with no container", () => {
+    const orphanKey = "compose:stack:web#2";
+    const entries = [
+      { key: orphanKey, container_name: null },
+      { key: "web-app", container_name: "web-app" },
+    ];
+    const heading = /quarantine entries with no container/i;
+
+    const renderWithEntries = async () => {
+      getContainers.mockResolvedValue({ data: containers });
+      getQuarantine.mockResolvedValue({ data: entries });
+      const rendered = renderWithQueryClient(<ContainersPage />);
+      await screen.findByText(heading);
+      return rendered;
+    };
+
+    const releaseOrphan = async (user) => {
+      await user.click(
+        screen.getByRole("button", { name: `Release ${orphanKey}` }),
+      );
+      expect(
+        screen.getByRole("dialog", { name: "Release Quarantine Entry" }),
+      ).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: /^confirm$/i }));
+    };
+
+    it("is hidden when every entry matches a container", async () => {
+      getContainers.mockResolvedValue({ data: containers });
+      getQuarantine.mockResolvedValue({
+        data: [{ key: "web-app", container_name: "web-app" }],
+      });
+
+      renderWithQueryClient(<ContainersPage />);
+      await screen.findByText("web-app");
+      await waitFor(() => expect(getQuarantine).toHaveBeenCalled());
+
+      expect(screen.queryByText(heading)).not.toBeInTheDocument();
+    });
+
+    it("warns when the entries cannot be checked, until a check succeeds", async () => {
+      const warning = /could not check for quarantine entries/i;
+      getContainers.mockResolvedValue({ data: containers });
+      getQuarantine.mockRejectedValue(new Error("503"));
+
+      const { queryClient } = renderWithQueryClient(<ContainersPage />);
+
+      expect(await screen.findByText(warning)).toBeInTheDocument();
+      expect(await screen.findByText("web-app")).toBeInTheDocument();
+
+      // A retry with no data loaded is pending again; the warning must not flicker.
+      let finishRetry;
+      getQuarantine.mockReturnValue(
+        new Promise((resolve) => {
+          finishRetry = resolve;
+        }),
+      );
+      const retry = queryClient.invalidateQueries({ queryKey: ["quarantine"] });
+      await waitFor(() =>
+        expect(queryClient.getQueryState(["quarantine"]).status).toBe(
+          "pending",
+        ),
+      );
+      expect(screen.getByText(warning)).toBeInTheDocument();
+      finishRetry({ data: [] });
+      await retry;
+
+      getQuarantine.mockResolvedValue({ data: entries });
+      await queryClient.invalidateQueries({ queryKey: ["quarantine"] });
+
+      expect(
+        await screen.findByRole("heading", { name: heading }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(warning)).not.toBeInTheDocument();
+    });
+
+    it("lists only the entries no container matches", async () => {
+      await renderWithEntries();
+
+      expect(screen.getByText(orphanKey)).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: `Release ${orphanKey}` }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Release web-app" }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("releases an entry after confirming and refreshes the counts", async () => {
+      const user = userEvent.setup();
+      releaseQuarantineEntry.mockResolvedValue({});
+      const { queryClient } = await renderWithEntries();
+      const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+
+      await releaseOrphan(user);
+
+      await waitFor(() =>
+        expect(releaseQuarantineEntry).toHaveBeenCalledWith(orphanKey),
+      );
+      expect(
+        await screen.findByText(`Quarantine entry "${orphanKey}" released`),
+      ).toBeInTheDocument();
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["quarantine"] });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["system-status"] });
+    });
+
+    it("does not release when the confirmation is cancelled", async () => {
+      const user = userEvent.setup();
+      await renderWithEntries();
+
+      await user.click(
+        screen.getByRole("button", { name: `Release ${orphanKey}` }),
+      );
+      await user.click(screen.getByRole("button", { name: /^cancel$/i }));
+
+      expect(releaseQuarantineEntry).not.toHaveBeenCalled();
+    });
+
+    it("shows why a release was refused and refreshes the entries", async () => {
+      const user = userEvent.setup();
+      const detail = "Container stack-web-2 matches this quarantine entry";
+      releaseQuarantineEntry.mockRejectedValue({
+        response: { status: 409, data: { detail } },
+      });
+      const { queryClient } = await renderWithEntries();
+      const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+
+      await releaseOrphan(user);
+
+      expect(await screen.findByText(detail)).toBeInTheDocument();
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["quarantine"] });
+    });
+
+    it.each([
+      ["a network error", new Error("offline")],
+      [
+        "a detail that is not text",
+        { response: { status: 422, data: { detail: [{ msg: "bad" }] } } },
+      ],
+    ])("shows a generic error for %s", async (_name, error) => {
+      const user = userEvent.setup();
+      releaseQuarantineEntry.mockRejectedValue(error);
+      await renderWithEntries();
+
+      await releaseOrphan(user);
+
+      expect(
+        await screen.findByText("Failed to release quarantine entry"),
+      ).toBeInTheDocument();
     });
   });
 

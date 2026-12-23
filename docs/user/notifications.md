@@ -73,6 +73,10 @@ Credentials are sent exactly as configured, so use an `https://` server URL when
 token (or password) crosses an untrusted network. Over plain `http://` they are sent
 unencrypted.
 
+A Gotify redirect is followed only when it is a 307 or 308 that keeps the same scheme, host, and
+port, or goes from `http` to `https` on the same hostname. Any other redirect is reported as a
+failure and the app token is not sent to its target, so set `server_url` to the final address.
+
 ### Masked credentials
 
 The notification endpoints return each set credential as `********`: `url`, `password`,

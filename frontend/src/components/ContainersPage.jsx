@@ -11,12 +11,13 @@ import {
   Alert,
 } from "react-bootstrap";
 import { useAlert } from "../hooks/useAlert";
-import { containersQuery } from "../queries";
+import { containersQuery, quarantineQuery } from "../queries";
 import { POLL_INTERVAL_MS } from "../queryClient";
 import {
   updateContainerSelection,
   restartContainer,
   unquarantineContainer,
+  releaseQuarantineEntry,
   getContainerDetails,
 } from "../services/api";
 
@@ -180,6 +181,17 @@ function ContainersPage() {
     refetchInterval: POLL_INTERVAL_MS,
   });
   const containers = containersResult.data ?? [];
+  // Quarantine entries whose container was removed: no row above can release them.
+  const quarantineResult = useQuery({
+    ...quarantineQuery(),
+    refetchInterval: POLL_INTERVAL_MS,
+  });
+  const orphanedEntries = (quarantineResult.data ?? []).filter(
+    (entry) => entry.container_name === null,
+  );
+  // Compared by time, as a retry with no data loaded clears isError on every poll.
+  const quarantineFailed =
+    quarantineResult.errorUpdatedAt > quarantineResult.dataUpdatedAt;
   // Derived on each render so the chosen sort follows polled and refreshed data.
   const sortedContainers = sortContainers(containers, sort);
   const errorUpdatedAt = containersResult.errorUpdatedAt;
@@ -311,6 +323,32 @@ function ContainersPage() {
           } catch {
             showAlert("danger", "Failed to unquarantine container");
           }
+        }),
+    );
+  };
+
+  const handleReleaseEntry = (key, startTransition) => {
+    showConfirm(
+      "Release Quarantine Entry",
+      `Are you sure you want to release the quarantine entry "${key}"? A container later created with this identity will not start out quarantined.`,
+      () =>
+        startTransition(async () => {
+          try {
+            await releaseQuarantineEntry(key);
+            showAlert("success", `Quarantine entry "${key}" released`);
+          } catch (error) {
+            // A 409 explains that a container matches the key again.
+            const detail = error.response?.data?.detail;
+            showAlert(
+              "danger",
+              typeof detail === "string"
+                ? detail
+                : "Failed to release quarantine entry",
+            );
+          }
+          // Refreshed either way: a refused entry may now match a container.
+          queryClient.invalidateQueries({ queryKey: ["quarantine"] });
+          queryClient.invalidateQueries({ queryKey: ["system-status"] });
         }),
     );
   };
@@ -555,6 +593,59 @@ function ContainersPage() {
           </Table>
         </Card.Body>
       </Card>
+
+      {quarantineFailed && (
+        <Alert variant="warning" className="mt-3">
+          Could not check for quarantine entries with no container
+        </Alert>
+      )}
+
+      {orphanedEntries.length > 0 && (
+        <Card className="mt-3">
+          <Card.Header>
+            <h5 className="mb-0">
+              <i className="bi bi-shield-exclamation me-2"></i>
+              Quarantine entries with no container
+            </h5>
+          </Card.Header>
+          <Card.Body>
+            <p className="text-muted small">
+              These containers were removed while quarantined. A container
+              recreated with the same identity starts out quarantined, and is
+              released automatically once it stays healthy. Release an entry if
+              its container is gone for good.
+            </p>
+            <Table responsive size="sm" className="mb-0">
+              <thead>
+                <tr>
+                  <th>Quarantine key</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {orphanedEntries.map((entry) => (
+                  <tr key={entry.key}>
+                    <td>
+                      <code>{entry.key}</code>
+                    </td>
+                    <td>
+                      <RowActionButton
+                        variant="success"
+                        icon="bi-unlock"
+                        onClick={(startTransition) =>
+                          handleReleaseEntry(entry.key, startTransition)
+                        }
+                        title="Release"
+                        aria-label={`Release ${entry.key}`}
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          </Card.Body>
+        </Card>
+      )}
 
       {/* Container Details Modal */}
       <Modal

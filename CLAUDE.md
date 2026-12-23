@@ -148,15 +148,11 @@ care.
   SonarCloud check summary, or the `/dashboard?id=TommyE123_docker-autoheal&pullRequest=<N>` page it
   links). Fix issues the PR introduced. Code coverage and mutation score must not drop unless the
   user agrees, even though the mutation workflow calls itself informational. When Mutation Testing
-  runs a full suite on the PR, compare its score with the baseline in
-  `.github/badges/mutation.json`. A drop is blocking: strengthen the tests rather than excuse it.
-  A focused run reports no comparable score: read every survivor and `no tests` mutant (the
-  comment lists the first 20 survivors; the rest are in `mutation-results.txt` in the run's
-  artifact), fix those in code the PR changed, and for survivors in unchanged code check whether a
-  changed test lost an assertion before calling them pre-existing. Mutation testing only runs for
-  Python and tooling changes, and skips when nothing mutable changed; if it didn't run, say so. A
-  check that is still pending, or skipped without a verified reason, is not green. Don't change
-  workflows, thresholds, or Sonar settings to get these passing.
+  runs on the PR, compare its score with the baseline in `.github/badges/mutation.json`. A drop is
+  blocking: strengthen the tests rather than excuse it. Mutation testing only runs for Python and
+  tooling changes; if it didn't run, say so. A check that is still pending, or skipped without a
+  verified reason, is not green. Don't change workflows, thresholds, or Sonar settings to get these
+  passing.
 - When a CodeRabbit review completes with requested changes, make each change, disagree with it, or
   leave it if "Worth Fixing" in `REVIEW.md` allows, and reply in the finding's thread saying what
   you did. This includes nits in the lines the PR changed. Don't request another review.
