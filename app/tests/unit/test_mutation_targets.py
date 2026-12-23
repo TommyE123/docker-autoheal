@@ -3,7 +3,8 @@
 The script decides whether a pull request's mutation run is focused on a few modules, skipped,
 or full. A change to production code selects only its modules. Otherwise, whenever a focused run
 could miss a regression (shared test code changed, a test removed) the answer is ``full``, as it
-always is for tooling files and too many modules. The script reads repo files, so this file is excluded from the mutation run's test selection in pyproject.toml.
+always is for tooling files and too many modules. The script reads repo files, so this file is
+excluded from the mutation run's test selection in pyproject.toml.
 """
 
 import importlib.util
