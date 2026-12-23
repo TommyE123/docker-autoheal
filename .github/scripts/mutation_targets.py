@@ -8,8 +8,8 @@ Prints ``key=value`` lines for ``$GITHUB_OUTPUT``:
     reason=<one line>
 
 ``focused`` names the changed production modules that define functions; only when there are none,
-the ``app`` modules the changed unit tests import or patch. ``full`` is chosen whenever a focused run
-cannot be trusted (for example tooling files changed or too many modules and, when the tests are
+the ``app`` modules the changed unit tests import or patch. ``full`` is chosen whenever a focused
+run cannot be trusted (for example tooling files changed or too many modules and, when the tests are
 selecting, shared test code changed or a test deleted or renamed).
 ``none`` means nothing mutable is affected. Used by .github/workflows/mutation-testing.yml.
 """
