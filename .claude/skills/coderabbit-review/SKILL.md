@@ -81,8 +81,8 @@ Report the blocker to the user and stop, without requesting a review, in any of 
 1. Read inline comments with `gh api repos/<owner>/<repo>/pulls/<PR>/comments --paginate`;
    the reviews endpoint does not return them. This endpoint also returns older reviews and replies,
    so keep top-level comments (no `in_reply_to_id`) and skip only threads already handled
-   (resolved, or answered with the fix and its commit). The REST comments don't say whether a
-   thread is resolved.
+   (resolved, or answered with the fix and its commit or the reason it was left). The REST
+   comments don't say whether a thread is resolved.
    In Claude Code cloud sessions, where GraphQL returns a 403, read `resolved` from the
    session-provided route `gh api repos/<owner>/<repo>/pulls/<PR>/ccr/review_threads` (it is not
    part of GitHub's REST API). It returns one entry per thread with `comment_ids` (the REST comment
@@ -99,16 +99,18 @@ Report the blocker to the user and stop, without requesting a review, in any of 
 3. Otherwise, fix every confirmed in-scope finding and validate. A finding is confirmed when you've
    checked it against the code and agree the code has the reported defect, whatever severity
    CodeRabbit gave it. This includes nits: fix a nit you agree with rather than leave something not
-   great in the code, but don't change code for a nit you don't agree with (see step 4). In scope
-   means lines this PR changed. Report a nit about unrelated code to the user instead of fixing it.
-   Make all fixes from one review in a single push.
+   great in the code, but don't change code for a nit you don't agree with (see step 4). The
+   exception is a finding that "Worth Fixing" in `REVIEW.md` lets you leave: reply once in its thread
+   that it is valid but left, with the reason, and list it in your report. In scope means lines this
+   PR changed. Report a nit about unrelated code to the user instead of fixing it. Make all fixes
+   from one review in a single push.
 4. For a disputed finding, don't change code just to satisfy CodeRabbit, and don't dismiss it
    silently. Reply once in its thread saying you disagree, with your assessment, the relevant code,
    and your evidence. Also list it in your report to the user.
 5. After pushing fixes, repeat the CI gate for the new head.
 6. Once green, reply once to each fixed finding in its thread with the fix and the pushed commit. If
    a finding has no thread, identify it in a PR comment. Every finding that gets changes requested
-   ends with a reply saying what you did, whether you fixed it or disagreed. Don't request another
+   ends with a reply saying whether you fixed it, left it, or disagreed. Don't request another
    review, and stop after replying.
 7. After replying, wait 60 seconds, then read CodeRabbit's replies in the threads you answered.
    Don't reply again; report any that disagree or raise a new point.

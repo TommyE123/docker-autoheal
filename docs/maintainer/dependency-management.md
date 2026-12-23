@@ -141,17 +141,24 @@ proposing it. `internalChecksFilter: "strict"` makes Renovate skip releases that
 cleared this window instead of selecting a newer, still-pending release. Security updates
 bypass the minimum release age so that vulnerability fixes are not delayed.
 The Python runtime group is the exception and has no minimum release age (see
-"Python runtime version updates").
+"Python runtime version updates"). Digest updates of the `python` and `node` images wait three
+days instead of seven, because each new push to a tag restarts the wait, and seven days can keep
+the pin from moving when the tag is pushed often. Semgrep's
+`renovate-missing-minimum-release-age` rule rejects any wait under seven days, so
+`.linter-rules/.mega-linter.yml` excludes it.
+`test_renovate_only_python_and_node_digests_wait_less_than_seven_days` in
+`app/tests/unit/test_dev_stack_files.py` fails if any other rule in `renovate.json` waits less.
 
-Docker digest refreshes of a tag already in use, such as a new digest for `node:26-alpine`, are
-the other exception. Renovate's job log for the `node:26-alpine` digest bump reported no release
-timestamp for it, and with the default `minimumReleaseAgeBehaviour: "timestamp-required"`
-Renovate holds an update without a timestamp for ever: the `renovate/stability-days` status stays
-pending and never clears. A package rule matching the `docker` datasource and the `digest` and
-`pinDigest` update types sets `minimumReleaseAgeBehaviour: "timestamp-optional"`, so a refresh
-with no timestamp is raised without an age check. Where Renovate does supply a timestamp, the
-seven-day wait still applies. Version updates keep the seven-day wait. Digest updates are never
-automerged, so each one still needs a manual merge.
+Docker digest refreshes of a tag already in use, such as a new digest for `node:26-alpine`, can
+also arrive without a release timestamp. Renovate's job log for the `node:26-alpine` digest bump
+reported no release timestamp for it, and with the default `minimumReleaseAgeBehaviour:
+"timestamp-required"` Renovate holds an update without a timestamp for ever: the
+`renovate/stability-days` status stays pending and never clears. A package rule matching the
+`docker` datasource and the `digest` and `pinDigest` update types sets
+`minimumReleaseAgeBehaviour: "timestamp-optional"`, so a refresh with no timestamp is raised
+without an age check. Where Renovate does supply a timestamp, the minimum release age still
+applies: three days for `python` and `node`, seven for other images. Version updates keep the
+seven-day wait. Digest updates are never automerged, so each one still needs a manual merge.
 `test_renovate_digest_updates_skip_release_age_check` in `app/tests/unit/test_dev_stack_files.py`
 fails if the rule is removed or placed before the general `minimumReleaseAge` rule.
 
@@ -257,7 +264,7 @@ The Python version is set in five places, and Renovate updates all of them in on
 
 * `Dockerfile` — the `python` base image.
 * `.devcontainer/Dockerfile` — the `mcr.microsoft.com/devcontainers/python` image, tagged like
-  `3.14-bookworm`.
+  `<version>-trixie`.
 * `.sonarcloud.properties` — `sonar.python.version`, used by SonarCloud.
 * `pyrightconfig.json` — `pythonVersion`, used by Pyright.
 * `.linter-rules/.ruff.toml` — `target-version`, written in the `py314` form.
@@ -280,7 +287,7 @@ The fourth manager reads the MegaLinter Cupcake image pin (tag and digest) in
 The group is only created once both have a version update; digest refreshes stay separate.
 
 A package rule groups all five updates into one "Python runtime" pull request, so a new Python
-version moves them together. The tag formats differ (`3.15-slim`, `3.15-bookworm` and plain `3.15`),
+version moves them together. The tag formats differ (`3.15-slim`, `3.15-trixie` and plain `3.15`),
 but Renovate resolves each to the same release. A new Python version is a minor or
 major update, so the grouped pull request needs manual review and merge like any other, and
 automerge stays disabled.
@@ -484,8 +491,9 @@ the repository and must be verified in the repository's settings:
 ### Limitations
 
 * Automerge only runs when Renovate next processes the PR, so a merge may lag a green check.
-* Most PRs wait for the seven-day minimum release age before Renovate proposes them. The Python
-  runtime group and security updates do not.
+* Most PRs wait for the seven-day minimum release age before Renovate proposes them. Digest
+  updates of `python` and `node` wait three days. The Python runtime group and security updates
+  do not wait.
 * Patch updates that fail CI or depend on an unmerged PR are not merged.
 
 This policy is intentionally narrow while the project's test coverage, integration testing and
