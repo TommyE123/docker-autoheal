@@ -53,6 +53,9 @@ _MAX_TCP_PORT = 65535
 class HealthCheckConfig(BaseModel):
     """Custom health check configuration for a container"""
 
+    # An endpoint or command can hold a credential; keep it out of ValidationError text.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     container_id: str
     check_type: str = Field(description="Type: http, tcp, exec, or docker")
     timeout_seconds: int = Field(default=10, ge=1)

@@ -230,6 +230,28 @@ def test_invalid_custom_health_check_is_skipped_without_dropping_valid_ones(
     assert "Skipping invalid custom health check for bad" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("invalid", "problem"),
+    [
+        ({"check_type": "exec", "exec_command": f"curl -u admin:{SECRET}"}, "exec_command"),
+        ({"check_type": "tcp", "http_endpoint": f"http://u:{SECRET}@web/"}, "requires: tcp_port"),
+        (SECRET, "must be a mapping"),
+    ],
+)
+def test_skipped_custom_health_check_warning_leaves_out_the_value(
+    isolated_config_manager, caplog, invalid, problem
+):
+    if isinstance(invalid, dict):
+        invalid = {"container_id": "bad", **invalid}
+    _write_config(isolated_config_manager, {"custom_health_checks": {"bad": invalid}})
+
+    isolated_config_manager._load_config()
+
+    assert "Skipping invalid custom health check for bad" in caplog.text
+    assert problem in caplog.text
+    assert SECRET not in caplog.text
+
+
 def test_non_mapping_custom_health_checks_block_defaults_to_empty(isolated_config_manager, caplog):
     payload = _valid_config_dict()
     payload["custom_health_checks"] = ["not", "a", "mapping"]
