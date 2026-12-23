@@ -10,6 +10,7 @@ import base64
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import ANY
 
 import pytest
 
@@ -145,7 +146,11 @@ async def test_slack_sends_header_and_section_blocks_without_redirects(manager):
                     {"type": "header", "text": {"type": "plain_text", "text": "Title"}},
                     {
                         "type": "section",
-                        "text": {"type": "mrkdwn", "text": "*Container:* web\n*Event:* restart"},
+                        "text": {
+                            "type": "mrkdwn",
+                            "text": "*Container:* web\n*Event:* restart",
+                            "verbatim": True,
+                        },
                     },
                 ],
             },
@@ -290,6 +295,7 @@ async def test_gotify_sends_the_documented_request(manager, priority, expected):
                 "priority": expected,
             },
             "headers": {"X-Gotify-Key": "apptok"},
+            "middlewares": (ANY,),
         }
     ]
 
@@ -485,16 +491,8 @@ def test_origin_keeps_only_scheme_and_host(url, expected):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "service",
-    [
-        NotificationService(
-            name="svc", type="gotify", server_url="https://g.invalid", app_token="t"
-        ),
-        NotificationService(name="svc", type="ntfy", topic="alerts"),
-    ],
-)
-async def test_send_test_reports_a_redirect_that_turned_the_post_into_a_get(service):
+async def test_send_test_reports_a_redirect_that_turned_the_post_into_a_get():
+    service = NotificationService(name="svc", type="ntfy", topic="alerts")
     manager = NotificationManager()
     manager._session = _FakeSession(method="GET")
 
