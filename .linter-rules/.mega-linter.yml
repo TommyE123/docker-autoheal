@@ -117,8 +117,8 @@ ACTION_ZIZMOR_ARGUMENTS:
 
 REPOSITORY_TRIVY_CONFIG_FILE: .trivy.yaml
 
-# The excluded rule rejects any Renovate release age under seven days, and python and node digest
-# updates wait three. A unit test in app/tests/unit/test_dev_stack_files.py rejects any other
+# The excluded rule rejects a missing, malformed or under-seven-day Renovate release age, and
+# python and node digest updates wait three days. A unit test in app/tests/unit/test_dev_stack_files.py rejects any other
 # shorter wait in renovate.json.
 REPOSITORY_SEMGREP_ARGUMENTS:
   [

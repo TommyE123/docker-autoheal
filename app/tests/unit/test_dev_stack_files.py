@@ -177,14 +177,22 @@ def test_renovate_only_python_and_node_digests_wait_less_than_seven_days():
     """
     rules = json.loads((REPO_ROOT / "renovate.json").read_text(encoding="utf-8"))["packageRules"]
     catch_all = next(i for i, r in enumerate(rules) if r.get("matchPackageNames") == ["*"])
+    # Without this wait, every rule that sets none would have none.
+    assert rules[catch_all]["minimumReleaseAge"] == "7 days"
+
     # The Python runtime group and this project's own image are the rules with no wait.
     shorter = [
         (i, r)
         for i, r in enumerate(rules)
         if "minimumReleaseAge" in r
         and _release_age_days(r["minimumReleaseAge"]) < 7
-        and r.get("groupName") != "Python runtime"
-        and r.get("matchPackageNames") != ["tommye123/docker-autoheal"]
+        and not (
+            r["minimumReleaseAge"] is None
+            and (
+                r.get("groupName") == "Python runtime"
+                or r.get("matchPackageNames") == ["tommye123/docker-autoheal"]
+            )
+        )
     ]
 
     assert len(shorter) == 1, f"Unexpected release ages under seven days: {shorter}"
