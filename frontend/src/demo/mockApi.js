@@ -272,6 +272,29 @@ const routes = [
       };
     },
   ],
+  // Every sample container still exists, so no entry is without a container.
+  [
+    "get",
+    "/api/quarantine",
+    (state) =>
+      state.containers
+        .filter((c) => c.quarantined)
+        .map((c) => ({ key: c.name, container_name: c.name })),
+  ],
+  [
+    "post",
+    "/api/quarantine/release",
+    (state, { body }) => {
+      const container = state.containers.find(
+        (c) => c.quarantined && c.name === body?.key,
+      );
+      if (!container) throw new ApiError(404, "Quarantine entry not found");
+      throw new ApiError(
+        409,
+        `Container ${container.name} matches this quarantine entry; release it with POST /api/containers/${container.name}/unquarantine`,
+      );
+    },
+  ],
   [
     "post",
     "/api/maintenance/enable",
