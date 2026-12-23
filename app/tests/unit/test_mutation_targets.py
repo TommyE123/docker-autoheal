@@ -1,9 +1,9 @@
 """Behaviour tests for .github/scripts/mutation_targets.py.
 
 The script decides whether a pull request's mutation run is focused on a few modules, skipped,
-or full. The invariant: whenever a focused run could miss a regression (shared test or tooling
-files changed, a test removed, too many modules) the answer is ``full``. The script reads repo
-files, so this file is excluded from the mutation run's test selection in pyproject.toml.
+or full. A change to production modules selects only those. Otherwise, whenever a focused run
+could miss a regression (shared test code changed, a test removed) the answer is ``full``, as it
+always is for tooling files and too many modules. The script reads repo files, so this file is excluded from the mutation run's test selection in pyproject.toml.
 """
 
 import importlib.util
@@ -69,13 +69,27 @@ def test_unit_test_maps_to_modules_it_imports_or_patches(repo):
     assert _plan(repo, "app/tests/unit/test_patch.py").modules == ("app.b.c",)
 
 
-def test_production_and_test_modules_are_merged_and_sorted(repo):
-    assert _plan(repo, "app/b/c.py", "app/tests/unit/test_a.py").modules == ("app.a", "app.b.c")
+@pytest.mark.parametrize(
+    "test_path",
+    [
+        "app/tests/unit/test_a.py",  # reaches app.a too
+        "app/tests/unit/conftest.py",
+        "app/tests/unit/test_gone.py",  # deleted or renamed
+    ],
+)
+def test_changed_tests_add_nothing_to_a_production_change(repo, test_path):
+    result = _plan(repo, test_path, "app/b/c.py")
+    assert (result.mode, result.modules) == ("focused", ("app.b.c",))
+
+
+@pytest.mark.parametrize("path", ["app/b/__init__.py", "app/deleted.py"])
+def test_production_change_with_nothing_to_mutate_leaves_the_tests_selecting(repo, path):
+    assert _plan(repo, path, "app/tests/unit/test_a.py").modules == ("app.a", "app.b.c")
 
 
 @pytest.mark.parametrize("path", sorted(mt.FULL_RUN_FILES))
 def test_tooling_files_force_a_full_run(repo, path):
-    assert _plan(repo, "app/a.py", path).mode == "full"
+    assert _plan(repo, "app/a.py", "app/tests/unit/test_a.py", path).mode == "full"
 
 
 @pytest.mark.parametrize(

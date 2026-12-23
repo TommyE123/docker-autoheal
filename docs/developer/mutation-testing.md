@@ -86,22 +86,27 @@ A full run takes about 15 minutes on a GitHub-hosted runner (11.7-17.3 minutes p
 ten pull request runs, median 15.2). So on a pull request,
 `.github/scripts/mutation_targets.py` chooses what to run from the changed files:
 
-- **focused**: only the mutants of the production modules the pull request changes, plus the
-  `app` modules that its changed unit tests import or patch. This takes about a minute.
+- **focused**: only the mutants of the production modules the pull request changes. Changed tests
+  add nothing to them. A pull request that changes no production module (only tests) instead
+  selects the `app` modules that its changed unit tests import or patch. This takes about a minute.
   The comment lists the modules and the survivors (first 20) instead of a score, because the
   percentage of a partial run is not comparable with the baseline;
 - **none**: nothing mutable is affected (for example only integration tests or
   `__init__.py` files changed), so the run is skipped and the comment says so;
-- **full**: the whole suite, as before, whenever a focused run could miss a regression. That is
-  when `pyproject.toml`, `pytest.ini`, `.coveragerc`, `mutation.sh`, `requirements.txt` (when
-  another change starts the run), `requirements-dev.txt`, the `Dockerfile`, the workflow or the
-  selection script change, when shared test code (a `conftest.py` or a helper outside the unit
-  tests) changes, when a changed test names `app` code that no mutant can be selected
-  for (for example only the bare `app` package), when a changed `__init__.py` defines functions,
-  when a unit test is deleted, renamed or cannot be parsed, when more than eight modules are
-  affected, or when the changed files cannot be listed.
+- **full**: the whole suite. That is when `pyproject.toml`, `pytest.ini`, `.coveragerc`,
+  `mutation.sh`, `requirements.txt` (when another change starts the run), `requirements-dev.txt`,
+  the `Dockerfile`, the workflow or the selection script change, when a changed `__init__.py`
+  defines functions, when more than eight modules are affected, or when the changed files cannot be
+  listed. A pull request that changes no production module also runs in full when shared test code
+  (a `conftest.py` or a helper outside the unit tests) changes, when a changed test names `app` code
+  that no mutant can be selected for (for example only the bare `app` package), or when a unit test
+  is deleted, renamed or cannot be parsed.
 
-A focused run follows imports and `app.x.y` string literals in changed tests. A changed test
+The trade-off: if a pull request changes production code and also weakens a test for a different
+module, its run does not show that. The full run on `main` still does, after the merge.
+
+The rest of this section applies to a pull request that changes only tests. Its focused run follows
+imports and `app.x.y` string literals in the changed tests. A changed test
 module that other tests import also selects the modules those tests reach, following importers
 transitively; if that makes more than eight modules the run is full, and so it is when
 `conftest.py` imports the changed test, any unit test uses a relative import, or the changed test

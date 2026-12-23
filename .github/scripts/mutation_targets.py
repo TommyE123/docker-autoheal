@@ -7,9 +7,10 @@ Prints ``key=value`` lines for ``$GITHUB_OUTPUT``:
     modules=app.a.b app.c.d      (space separated, no globs; empty unless focused)
     reason=<one line>
 
-``focused`` names the production modules the pull request changes, plus the ``app`` modules the
-changed unit tests import or patch. ``full`` is chosen whenever a focused run cannot be trusted
-(shared test or tooling files changed, a test was deleted or renamed, too many modules).
+``focused`` names the production modules the pull request changes; only when it changes none, the
+``app`` modules its changed unit tests import or patch. ``full`` is chosen whenever a focused run
+cannot be trusted (tooling files changed, too many modules and, for a test-only change, shared test
+code changed or a test deleted or renamed).
 ``none`` means nothing mutable is affected. Used by .github/workflows/mutation-testing.yml.
 """
 
@@ -333,27 +334,31 @@ def _has_code(path: Path) -> bool:
 def plan(changed: list[str], root: Path, base: str | None = None) -> Plan:
     """Decide the run from the pull request's changed paths (``--no-renames`` form)."""
     modules: set[str] = set()
+    tests: list[str] = []
     ignored = _mutmut_ignored_tests(root)
     for path in changed:
         if path in FULL_RUN_FILES:
             return Plan("full", (), f"{path} changed")
         if not (path.startswith("app/") and path.endswith(".py")):
             continue
-        if path.startswith("app/tests/integration/") or (
-            path in ignored and not _imported_by_other_tests(path, root)
-        ):
-            continue  # the mutation run does not collect these tests
         if path.startswith("app/tests/"):
-            found = _unit_test_modules(path, root, base)
-            if isinstance(found, str):
-                return Plan("full", (), found)
-            modules |= found
+            tests.append(path)
         elif not (root / path).is_file():
             continue  # deleted
         elif Path(path).name != "__init__.py":
             modules.add(_module_of(path))
         elif _has_code(root / path):
             return Plan("full", (), f"{path} defines functions")
+    # Changed tests select modules only when no production module changed (issue #561).
+    for path in [] if modules else tests:
+        if path.startswith("app/tests/integration/") or (
+            path in ignored and not _imported_by_other_tests(path, root)
+        ):
+            continue  # the mutation run does not collect these tests
+        found = _unit_test_modules(path, root, base)
+        if isinstance(found, str):
+            return Plan("full", (), found)
+        modules |= found
     if not modules:
         return Plan("none", (), "no production module or unit test is affected")
     if len(modules) > MAX_MODULES:
