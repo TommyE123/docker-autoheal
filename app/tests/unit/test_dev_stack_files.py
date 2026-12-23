@@ -164,6 +164,21 @@ def test_renovate_digest_updates_skip_release_age_check():
     assert "minimumReleaseAge" not in rules[digest_rules[0]]
 
 
+def test_renovate_python_and_node_digests_wait_three_days():
+    """Frequent tag pushes restart the wait, so these digest updates use a shorter one."""
+    rules = json.loads((REPO_ROOT / "renovate.json").read_text(encoding="utf-8"))["packageRules"]
+    catch_all = next(i for i, r in enumerate(rules) if r.get("matchPackageNames") == ["*"])
+    index, rule = next(
+        (i, r) for i, r in enumerate(rules) if r.get("minimumReleaseAge") == "3 days"
+    )
+
+    assert index > catch_all
+    assert rule["matchDatasources"] == ["docker"]
+    assert rule["matchPackageNames"] == ["python", "node"]
+    # Version updates must keep the seven-day wait.
+    assert rule["matchUpdateTypes"] == ["digest"]
+
+
 def test_python_runtime_versions_are_aligned():
     """All Python runtime and tooling targets must use the same version."""
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
