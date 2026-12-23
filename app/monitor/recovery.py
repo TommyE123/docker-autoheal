@@ -144,7 +144,7 @@ class RecoveryPolicy:
             del self.healthy_since[recovery_id]
 
     def note_unhealthy(self, recovery_id: str) -> None:
-        """End the healthy run of a container that needs restarting"""
+        """End the healthy run of a container that needs restarting, or whose health is unknown"""
         self.healthy_since.pop(recovery_id, None)
 
     def note_healthy(

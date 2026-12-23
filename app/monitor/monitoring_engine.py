@@ -82,7 +82,7 @@ class DockerClient(Protocol):
 
     def check_exec_health(
         self, container: Container, command: list[str], timeout: int = ...
-    ) -> bool: ...
+    ) -> bool | SkipReason: ...
 
     def get_docker_native_health(self, container: Container) -> str | None: ...
 
@@ -436,10 +436,14 @@ class MonitoringEngine:
         if needs_restart:
             self._recovery.note_unhealthy(recovery_id)
             await self._handle_container_restart(container, info, reason)
-            return
-
-        running = info.get("state", {}).get("Status", "").lower() == "running"
-        self._recovery.note_healthy(recovery_id, container_id, running, config.restart)
+        elif needs_restart is None:
+            # Not unhealthy, but the healthy run ends here: time without a check that ran must
+            # not count towards the backoff reset. The delay itself is kept.
+            self._recovery.note_unhealthy(recovery_id)
+            logger.debug("Health of container %s is unknown: %s", container_name, reason)
+        else:
+            running = info.get("state", {}).get("Status", "").lower() == "running"
+            self._recovery.note_healthy(recovery_id, container_id, running, config.restart)
 
     def _settle_stop_state(
         self, info: dict[str, Any], *, marked_before_inspect: bool = True
@@ -506,7 +510,8 @@ class MonitoringEngine:
         container_id = info["full_id"]
         if info.get("state", {}).get("Status", "").lower() == "running":
             needs_restart, _ = await self._evaluate_container_health(container, info)
-            if not needs_restart and self._quarantine_recovery_confirmed(container_id, info):
+            # None is unknown, which must not count towards the release
+            if needs_restart is False and self._quarantine_recovery_confirmed(container_id, info):
                 await self._auto_unquarantine_container(
                     quarantine_keys, recovery_id, info["name"], container_id
                 )
@@ -546,7 +551,7 @@ class MonitoringEngine:
 
     async def _evaluate_container_health(
         self, container: Container, info: dict[str, Any], *, stop_requested: bool = False
-    ) -> tuple[bool, str]:
+    ) -> tuple[bool | None, str]:
         """
         Evaluate if container needs restart based on health checks
         Args:
@@ -554,7 +559,7 @@ class MonitoringEngine:
             info: Container information dict
             stop_requested: Whether a user stopped the exited container (see ``_settle_stop_state``)
         Returns:
-            Tuple of (needs_restart: bool, reason: str)
+            Tuple of (needs_restart: bool | None, reason: str); None when the health is unknown
         """
         return await self._health_evaluator.evaluate(
             container, info, self.get_stable_identifier(info), stop_requested=stop_requested

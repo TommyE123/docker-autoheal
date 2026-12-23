@@ -401,7 +401,7 @@ class TestSkippedCustomHealthChecks:
             check = HealthCheckConfig(container_id="web", check_type="tcp", tcp_port=8080)
         config_manager.add_custom_health_check(check)
 
-    @pytest.mark.parametrize("reason", list(SkipReason))
+    @pytest.mark.parametrize("reason", [SkipReason.HOST_NETWORK, SkipReason.NO_SHARED_NETWORK])
     @pytest.mark.parametrize("check_type", ["http", "tcp"])
     async def test_unrunnable_check_does_not_trigger_restart(
         self, engine, docker_client, check_type, reason
@@ -413,12 +413,55 @@ class TestSkippedCustomHealthChecks:
 
         assert await engine._evaluate_container_health(container, info) == (False, "")
 
-    async def test_docker_unhealthy_still_restarts_when_check_is_skipped(
+    @pytest.mark.parametrize("check_type", ["http", "tcp", "exec"])
+    @pytest.mark.parametrize("health", [None, {"status": "healthy"}])
+    async def test_docker_error_leaves_health_unknown_and_is_reported_once(
+        self, engine, docker_client, check_type, health
+    ):
+        container, info = make_container(name="web", health=health)
+        docker_client.add_container(container, info)
+        docker_client.health_results["web"] = SkipReason.DOCKER_ERROR
+        if check_type == "exec":
+            config_manager.add_custom_health_check(
+                HealthCheckConfig(container_id="web", check_type="exec", exec_command=["true"])
+            )
+        else:
+            self._add_check(check_type)
+
+        for _ in range(2):
+            assert await engine._evaluate_container_health(container, info) == (
+                None,
+                "Custom health check could not run (Docker error)",
+            )
+
+        assert [e.message for e in self._skip_events()] == [
+            f"Custom {check_type} health check skipped: a Docker error stopped it from running, "
+            "so the container's health is unknown. See Autoheal's log for the error, and check "
+            "its access to Docker if this continues"
+        ]
+
+    async def test_uptime_kuma_down_still_restarts_after_a_docker_error(
         self, engine, docker_client
+    ):
+        engine.uptime_kuma_monitor = MagicMock()
+        engine.uptime_kuma_monitor.should_restart_from_uptime_kuma = AsyncMock(return_value=True)
+        container, info = make_container(name="web")
+        docker_client.add_container(container, info)
+        docker_client.health_results["web"] = SkipReason.DOCKER_ERROR
+        self._add_check("http")
+
+        assert await engine._evaluate_container_health(container, info) == (
+            True,
+            "Uptime-Kuma monitor reports DOWN",
+        )
+
+    @pytest.mark.parametrize("skip", list(SkipReason))
+    async def test_docker_unhealthy_still_restarts_when_check_is_skipped(
+        self, engine, docker_client, skip
     ):
         container, info = make_container(name="web", health={"status": "unhealthy"})
         docker_client.add_container(container, info)
-        docker_client.health_results["web"] = SkipReason.HOST_NETWORK
+        docker_client.health_results["web"] = skip
         self._add_check("http")
 
         needs_restart, reason = await engine._evaluate_container_health(container, info)
