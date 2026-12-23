@@ -165,8 +165,7 @@ async def update_observability_config(observability_config: dict[str, Any]):
     """Update observability configuration including log level"""
     config = config_manager.get_config()
 
-    # Validate the merged section as one model, so a bad value is rejected here instead of
-    # being saved and then reset the next time the config loads.
+    # Validate the merged section as one model, so a bad value is rejected here.
     updates = {
         key: observability_config[key]
         for key in ("log_level", "prometheus_enabled", "log_format")

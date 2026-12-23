@@ -3,7 +3,8 @@
 Docker Autoheal has **no environment-variable configuration** for its behaviour. All settings live in
 `/data/config.json` and can be changed through the web UI, the REST API, or by editing
 the file directly (the service reloads it on restart). Sensible defaults are written to
-`/data/config.json` the first time the service starts.
+`/data/config.json` the first time the service starts. If you edit the file directly, a mistake
+in it [stops the service from starting](#mistakes-in-configjson).
 
 > The only environment variables Docker Autoheal's own code reads are `AUTOHEAL_PUBLIC_PORT` and
 > `AUTOHEAL_PUBLIC_HOST`. They change only the UI URL printed in the startup logs (the host
@@ -85,9 +86,8 @@ other form field return HTTP 400.
 | `backoff.multiplier`          | `2.0`        | Multiplier applied to the delay after each restart                                             |
 | `backoff.max_seconds`         | `300`        | Upper limit on the backoff delay                                                               |
 
-Any other `mode` value is rejected: the API and config import return HTTP 422, and a saved
-`config.json` with one resets the whole `restart` section to its defaults when loaded (a
-warning is logged).
+Any other `mode` value is rejected: the API and config import return HTTP 422, and the service
+[does not start](#mistakes-in-configjson) with one in `config.json`.
 
 ### `filters`
 
@@ -230,27 +230,11 @@ An entry equal to the container's own stable identifier is always removed, so en
 container named `web`, or one labelled `monitoring.id: web`, also clears a `web` entry that other
 projects' `web` services match.
 
-If you edit these lists by hand, quote every name: `["db", "123"]`. When the service starts, it
-keeps every valid entry and logs a warning for each mistake:
-
-- An unquoted whole number, such as `123`, is read as the name `"123"`.
-- A single name without the list brackets, such as `"excluded": "db"`, is read as `["db"]`.
-- An entry that contains a space, comma or semicolon, such as `"db, web"`, is kept as one name.
-  To list two containers, use two entries. If the entry is a `monitoring.id` label that contains
-  one of these, it is correct and you can ignore the warning.
-- Any other invalid entry is skipped, and is removed from the file by the next save.
-- `null` in place of either list is treated as empty.
-- A `containers.selected` value that cannot be read as a list of names is treated as empty.
-
-If `containers.excluded` cannot be read as a list of names, for example `{"db": true}` or
-`"db, web"`, or if `containers` is not an object (`null` included), **the service does not
-start**. Otherwise it could restart containers you excluded. The container log (`docker logs`) says
-what to correct, and `config.json` is left unchanged. With a Docker restart policy such as
-`unless-stopped`, the container keeps restarting until you correct the file.
-
-These checks apply only if the file is valid JSON. If it isn't, for example because a name such as
-`web` has no quotes, the service logs a warning and starts with default settings, **without your
-exclusions**, and the next save overwrites the file. Check the file before you restart the service.
+If you edit these lists by hand, write each as a list of quoted names: `["db", "123"]`. Anything
+else, such as `"excluded": "db"`, an unquoted number or `null`, stops the service from starting
+(see [Mistakes in config.json](#mistakes-in-configjson)). Give each container its own entry:
+`"db, web"` is read as one name, because a `monitoring.id` label can contain a space, comma or
+semicolon.
 
 ### Restart state
 
@@ -264,6 +248,32 @@ Older versions kept them in `config.json` as `containers.restart_counts` and
 rolling restart window start from zero, and the old keys are ignored and drop out of `config.json`
 the next time it is saved. If `restart_state.json` is missing, Docker Autoheal recreates it empty.
 If it is unreadable, Docker Autoheal logs a warning and starts with no restart history.
+
+## Mistakes in config.json
+
+If `config.json` exists but cannot be read, is not valid JSON (an empty file included), or contains
+an invalid value, **the service does not start**. Starting without part of your configuration could
+restart containers you excluded. The file is left unchanged.
+
+The last line of the container log (`docker logs`) names the file and says where the mistake is: the
+line and column for a JSON syntax error, or the field for an invalid value. It never repeats the
+value, which could be a credential. For example:
+
+```text
+Autoheal will not start: /data/config.json cannot be used: Expecting ',' delimiter: line 12 column 5 (char 240). ...
+Autoheal will not start: /data/config.json cannot be used: containers.excluded: Input should be a valid list. ...
+```
+
+Correct the file in the mounted data directory, or restore a backup of it, and start the service
+again. Until then no container is monitored and the web UI is not available. With a Docker restart
+policy such as `unless-stopped`, the container keeps restarting until the file is corrected.
+
+There are three exceptions:
+
+- If the file is missing, it is created with the default settings.
+- Unknown keys are ignored, so a misspelled key has no effect. Check the spelling of `excluded` in
+  particular.
+- An invalid [custom health check](health-checks.md) is skipped with a warning.
 
 ## See also
 

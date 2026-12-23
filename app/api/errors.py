@@ -17,9 +17,9 @@ lazy from collections.abc import Generator
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
-lazy from pydantic_core import ErrorDetails
 
 from app.api import state
+from app.config.config_manager import InvalidConfigError, describe_validation_error
 from app.config.credentials import MaskedCredentialError
 from app.docker_client.docker_client_wrapper import DockerClientWrapper
 
@@ -54,15 +54,6 @@ def get_docker_client() -> DockerClientWrapper:
 
 
 DockerClientDep = Annotated[DockerClientWrapper, Depends(get_docker_client)]
-
-
-def _describe(error: ErrorDetails) -> str:
-    """Format one validation error as ``location: message``, or just the message.
-
-    Errors raised by a model-level validator have no field location.
-    """
-    location = ".".join(str(part) for part in error["loc"])
-    return f"{location}: {error['msg']}" if location else error["msg"]
 
 
 # ``openapi_extra`` for a route whose body is bound as ``Any`` (see ``require_json_object``):
@@ -102,8 +93,7 @@ def invalid_input_as_422() -> Generator[None]:
     try:
         yield
     except ValidationError as exc:
-        detail = "; ".join(_describe(err) for err in exc.errors(include_input=False))
-        raise HTTPException(status_code=422, detail=detail or "Validation error") from None
+        raise HTTPException(status_code=422, detail=describe_validation_error(exc)) from None
     except MaskedCredentialError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
 
@@ -122,6 +112,12 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
     return JSONResponse(status_code=500, content={"detail": INTERNAL_ERROR_DETAIL})
 
 
+async def invalid_config_handler(_request: Request, exc: Exception) -> JSONResponse:
+    """Return a 422 for a change that would leave a configuration Autoheal refuses to load."""
+    return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Register the shared exception handlers on ``app``."""
+    app.add_exception_handler(InvalidConfigError, invalid_config_handler)
     app.add_exception_handler(Exception, unhandled_exception_handler)

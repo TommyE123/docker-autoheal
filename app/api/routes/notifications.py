@@ -53,8 +53,7 @@ async def update_notifications_config(notifications_config: Annotated[Any, Body(
         for key in ("enabled", "event_filters", "services")
         if key in notifications_config
     }
-    # Validate the merged section as one model, so a bad value is rejected here instead of
-    # being saved and then reset (with every configured service) the next time the config loads.
+    # Validate the merged section as one model, so a bad value is rejected here.
     with invalid_input_as_422():
         notifications = NotificationsConfig.model_validate(
             {**config.notifications.model_dump(), **updates}

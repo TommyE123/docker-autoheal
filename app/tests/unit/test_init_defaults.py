@@ -217,12 +217,15 @@ class TestInitDataFile:
         assert target.read_text() == "{}"
 
     def test_write_failure_returns_false(self, tmp_path, monkeypatch):
-        def fail_dump(*args, **kwargs):
+        def fail_dump(_data, file, **_kwargs):
+            file.write('{"partial": ')
             raise OSError("disk full")
 
         monkeypatch.setattr(init_defaults.json, "dump", fail_dump)
 
         assert init_data_file(tmp_path / "new.json", {"a": 1}, "new") is False
+        # A partial file would stop the next start
+        assert list(tmp_path.iterdir()) == []
 
 
 class TestInitializeDefaultsFallback:

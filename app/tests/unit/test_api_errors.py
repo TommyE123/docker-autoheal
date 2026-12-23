@@ -128,6 +128,19 @@ class TestUnexpectedErrors:
         assert "x\\x1b[31mforged" in message
 
 
+@pytest.mark.asyncio
+async def test_config_the_save_refuses_is_a_422_without_the_value(isolated_config_manager):
+    """A backstop: the routes validate their own input before saving."""
+    isolated_config_manager._config.alerts.webhook = [SECRET]
+    isolated_config_manager._config.uptime_kuma.enabled = True
+
+    status, text = await _call("POST", "/api/uptime-kuma/disable")
+
+    assert status == 422
+    assert json.loads(text) == {"detail": "alerts.webhook: Input should be a valid string"}
+    assert isolated_config_manager.get_config().uptime_kuma.enabled is True
+
+
 def _break_file(monkeypatch, attribute: str) -> None:
     """Point one of the config manager's files into a missing directory, so saving it fails."""
     path = getattr(config_manager, attribute)

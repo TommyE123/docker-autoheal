@@ -316,8 +316,8 @@ restart every container on it, and is not safe beside a production deployment.
 An existing `./data-dev/config.json` is kept, so your own changes to the monitoring label
 survive restarts; delete `./data-dev` to re-seed it. The container refuses to start, and logs
 why, if the file is unreadable or its `monitor` section is invalid or still uses the production
-`autoheal=true` label, or if the seed can't be written. Without that check the app would fall
-back to its defaults and monitor `autoheal=true` containers.
+`autoheal=true` label, or if the seed can't be written. Without that check the app would
+monitor `autoheal=true` containers when the `monitor` section is missing or uses that label.
 
 ## Running tests
 

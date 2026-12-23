@@ -6,12 +6,9 @@ Handles in-memory configuration state with JSON export/import support
 import contextlib
 import json
 import logging
-import os
 import re
-import stat
 import threading
 import time
-import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -45,6 +42,7 @@ from app.config.config_models import (  # noqa: F401
 )
 from app.config.credentials import restore_config
 from app.config.init_defaults import initialize_defaults
+from app.utils.atomic_write import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -157,22 +155,6 @@ class LegacyAutoHealEvent(BaseModel):
 StoredAutoHealEvent = AutoHealEvent | LegacyAutoHealEvent
 
 
-# Top-level AutoHealConfig sections that are themselves a single model and can
-# be validated independently of one another. uptime_kuma_mappings is handled
-# separately below since it is a list rather than a single model, and containers
-# since losing its exclusions would make Autoheal act on more containers.
-_CONFIG_SECTION_MODELS: dict[str, type] = {
-    "monitor": MonitorConfig,
-    "restart": RestartConfig,
-    "filters": FiltersConfig,
-    "ui": UIConfig,
-    "alerts": AlertsConfig,
-    "observability": ObservabilityConfig,
-    "uptime_kuma": UptimeKumaConfig,
-    "notifications": NotificationsConfig,
-}
-
-
 def _merge_dicts(current: Any, update: Any) -> Any:
     """Recursively merge ``update`` into ``current`` when both are dicts.
 
@@ -182,65 +164,6 @@ def _merge_dicts(current: Any, update: Any) -> Any:
     if not (isinstance(current, dict) and isinstance(update, dict)):
         return update
     return {**current, **{k: _merge_dicts(current.get(k), v) for k, v in update.items()}}
-
-
-def _atomic_write_json(path: Path, data: Any, **dump_kwargs: Any) -> None:
-    """Write ``data`` as JSON to ``path`` without ever exposing a partial file.
-
-    The document is written to a uniquely named temporary file in the same
-    directory (so the final rename stays on one filesystem), flushed to disk,
-    then moved over ``path`` with ``os.replace``. If anything fails, the
-    previous ``path`` is left untouched and the temporary file is removed.
-    An existing file keeps its permission bits and, where the process is
-    allowed to restore it, its owner and group; a symlinked ``path`` is written
-    through to its target. This matches the previous truncate-in-place
-    behaviour. Restoring ownership is best effort: it needs privilege (or a
-    group the process belongs to), so without it the save still succeeds and
-    the file is simply owned by the process that wrote it. ACLs and extended
-    attributes are not carried over.
-    """
-    path = Path(os.path.realpath(path))
-    temp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    existing: os.stat_result | None = None
-    with contextlib.suppress(FileNotFoundError):
-        existing = path.stat()
-    try:
-        # Exclusive create. A new file keeps the umask default, like "w" did. An
-        # existing file may be stricter than that default (for example 0600,
-        # since it holds credentials), so its replacement starts owner-only and
-        # is widened to the existing mode before any data is written; it is
-        # never readable by anyone the original was not.
-        fd = os.open(
-            temp_path,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-            0o666 if existing is None else 0o600,
-        )
-        with os.fdopen(fd, "w") as f:
-            if existing is not None:
-                # Ownership first: chown can clear setuid/setgid bits, so the
-                # mode is applied after it. The file stays 0600 until then, so
-                # handing it to the original owner never makes it readable by
-                # anyone the original was not. Failing to chown (no privilege,
-                # or a filesystem that cannot) must not fail the save.
-                mode = stat.S_IMODE(existing.st_mode)
-                try:
-                    os.fchown(fd, existing.st_uid, existing.st_gid)
-                except OSError as error:
-                    logger.debug("Could not preserve ownership of %s: %s", path, error)
-                    # The file may now be in a different group (the process's, or
-                    # one inherited from a setgid directory). Giving that group
-                    # the original group's permissions would grant it access the
-                    # original never did, so drop them unless the groups match.
-                    if os.fstat(fd).st_gid != existing.st_gid:
-                        mode &= ~0o070
-                os.fchmod(fd, mode)
-            json.dump(data, f, **dump_kwargs)
-            f.flush()
-            os.fsync(f.fileno())
-        temp_path.replace(path)
-    except BaseException:
-        temp_path.unlink(missing_ok=True)
-        raise
 
 
 _CONFIG_FILENAME = "config.json"
@@ -276,10 +199,10 @@ class RestartState(BaseModel):
 
 
 def _remove_orphaned_temp_files(data_dir: Path) -> None:
-    """Delete temp files ``_atomic_write_json`` left behind after a hard kill.
+    """Delete temp files ``atomic_write_json`` left behind after a hard kill.
 
     A SIGKILL, OOM kill or power loss between creating the temp file and the
-    rename skips the cleanup in ``_atomic_write_json``, leaving a full copy of
+    rename skips the cleanup in ``atomic_write_json``, leaving a full copy of
     the document (config.json holds credentials) in the data directory. Only
     names matching the helper's exact pattern for the known files are touched,
     and only regular files. Every match is removed: the service is the only
@@ -311,12 +234,32 @@ class ConfigImportError(ValueError):
     """
 
 
-class UnreadableExclusionsError(RuntimeError):
-    """``containers.excluded`` in config.json cannot be read, so Autoheal must not start.
+class InvalidConfigError(ValueError):
+    """A configuration that Autoheal refuses to load or save.
 
-    Carrying on without the exclusions would let Autoheal restart containers the user
-    excluded, and the next save would erase them from the file.
+    The message says where the mistake is, never the rejected value (it can be a
+    credential), so it is safe to log and to return to the client.
     """
+
+
+def describe_validation_error(error: ValidationError) -> str:
+    """List each invalid field as ``location: message``, without the submitted values.
+
+    Errors raised by a model-level validator have no field location.
+    """
+    problems = []
+    for detail in error.errors(include_input=False):
+        location = ".".join(str(part) for part in detail["loc"])
+        problems.append(f"{location}: {detail['msg']}" if location else detail["msg"])
+    return "; ".join(problems)
+
+
+def _validate_config(data: Any) -> AutoHealConfig:
+    """Build the configuration from ``data``, or raise ``InvalidConfigError``."""
+    try:
+        return AutoHealConfig.model_validate(data)
+    except ValidationError as error:
+        raise InvalidConfigError(describe_validation_error(error)) from None
 
 
 class PersistenceError(OSError):
@@ -393,45 +336,29 @@ class ConfigManager:
         self.MAINTENANCE_FILE = self.DATA_DIR / _MAINTENANCE_FILENAME
 
     def _load_config(self) -> AutoHealConfig:
-        """Load configuration from file, containing failures to the section that caused them.
+        """Load configuration from file; a missing file gives the defaults.
 
-        Malformed JSON has nothing to selectively recover, so it falls back to
-        full defaults, same as before. Once the JSON parses, each top-level
-        AutoHealConfig section is validated independently: a section that
-        fails validation is reset to its own default and logged by name,
-        while every other section is kept exactly as loaded from disk. This
-        mirrors the per-record recovery _load_events() already does for the
-        events log. The exception is ``containers``: see _parse_containers().
+        A file that cannot be read or is not valid raises ``InvalidConfigError``, which
+        stops startup and leaves the file unchanged. Carrying on without part of it could
+        restart containers the user excluded, and the next save would overwrite the file.
         """
-        if not self.CONFIG_FILE.exists():
-            return AutoHealConfig()
-
         try:
             with self.CONFIG_FILE.open("r") as f:
                 data = json.load(f)
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
-            logger.warning(
-                "Config file %s is not valid JSON: %s, using defaults",
-                self.CONFIG_FILE,
-                e,
-            )
+            config = _validate_config(data)
+        except FileNotFoundError:
             return AutoHealConfig()
+        except (OSError, ValueError) as error:
+            # ValueError covers invalid JSON, undecodable bytes and InvalidConfigError
+            raise InvalidConfigError(
+                f"Autoheal will not start: {self.CONFIG_FILE} cannot be used: {error}. "
+                "Correct the file or restore a backup of it, then start Autoheal again. "
+                "The file has not been changed."
+            ) from None
 
-        if not isinstance(data, dict):
-            logger.warning(
-                "Config file %s did not contain a JSON object, using defaults",
-                self.CONFIG_FILE,
-            )
-            return AutoHealConfig()
-
-        # Extracting and parsing custom health checks is kept separate from
-        # AutoHealConfig section loading below, so a failure in one can never
-        # cascade into resetting the other.
         self._custom_health_checks = self._parse_custom_health_checks(
-            data.pop("custom_health_checks", {})
+            data.get("custom_health_checks", {})
         )
-
-        config = self._build_config_from_sections(data)
         logger.info("Configuration loaded from disk")
         return config
 
@@ -457,7 +384,7 @@ class ConfigManager:
     def _save_restart_state(self) -> None:
         """Save restart state to file; raise ``PersistenceError`` if it cannot be written."""
         try:
-            _atomic_write_json(self.RESTART_STATE_FILE, self._restart_state.model_dump(), indent=2)
+            atomic_write_json(self.RESTART_STATE_FILE, self._restart_state.model_dump(), indent=2)
             logger.debug("Restart state saved to disk")
         except Exception as e:
             logger.exception("Failed to save restart state to disk")
@@ -492,107 +419,6 @@ class ConfigManager:
                 )
         return checks
 
-    def _parse_containers(self, raw: Any) -> ContainersConfig:
-        """Parse the containers section, keeping every entry that can be read.
-
-        The two lists are read separately, so a mistake in one cannot empty the other.
-        An unreadable ``selected`` list defaults to empty, which only makes Autoheal act
-        on fewer containers. An unreadable ``excluded`` list, or a section that is not an
-        object, raises ``UnreadableExclusionsError`` and leaves config.json untouched.
-        """
-        excluded = (
-            self._parse_container_list("excluded", raw.get("excluded", []))
-            if isinstance(raw, dict)
-            else None
-        )
-        if excluded is None:
-            raise UnreadableExclusionsError(
-                f"Autoheal will not start: containers.excluded in {self.CONFIG_FILE} cannot be "
-                "read, so excluded containers could be restarted. Correct it to a list of names, "
-                'such as "containers": {"excluded": ["db"]}, and start Autoheal again. '
-                "The file has not been changed."
-            )
-        selected = self._parse_container_list("selected", raw.get("selected", []))
-        if selected is None:
-            logger.warning("Resetting containers.selected to empty: it is not a list of names")
-        return ContainersConfig(selected=selected or [], excluded=excluded)
-
-    @staticmethod
-    def _parse_container_list(name: str, raw: Any) -> list[str] | None:
-        """Read one containers list, skipping invalid entries; None if it cannot be read.
-
-        A whole number is read as the name it spells, since a container can be named
-        "123". A single name without the list brackets is read as a list of one, unless it
-        contains a separator: "db, web" was probably meant as two names, so it cannot be
-        read. Several names must be given as a list.
-        """
-        if raw is None:
-            logger.warning("containers.%s is null, treating it as empty", name)
-            return []
-        if isinstance(raw, str) and re.fullmatch(r"[^\s,;]+", raw):
-            logger.warning("containers.%s is not a list, reading it as a list of one name", name)
-            raw = [raw]
-        if not isinstance(raw, list):
-            return None
-        entries: list[str] = []
-        for index, entry in enumerate(raw):
-            if isinstance(entry, str):
-                if re.search(r"[\s,;]", entry):
-                    # Kept: a monitoring.id label, which Autoheal stores here, can contain these
-                    logger.warning(
-                        "containers.%s entry %d contains a space, comma or semicolon and is read "
-                        "as one name: if it is meant as several names, give each its own entry",
-                        name,
-                        index,
-                    )
-                entries.append(entry)
-            elif isinstance(entry, int) and not isinstance(entry, bool):
-                logger.warning(
-                    "Reading containers.%s entry %d as the name '%d': names must be quoted",
-                    name,
-                    index,
-                    entry,
-                )
-                entries.append(str(entry))
-            else:
-                logger.warning(
-                    "Skipping invalid containers.%s entry %d, not a name: %r", name, index, entry
-                )
-        return entries
-
-    def _build_config_from_sections(self, data: dict[str, Any]) -> AutoHealConfig:
-        """Build AutoHealConfig one top-level section at a time.
-
-        Each section is validated independently so a single bad section (a
-        wrong type, an unrecognized shape, a future field an older version
-        can't read) can't discard the rest of a working configuration.
-        """
-        sections: dict[str, Any] = {}
-
-        if "containers" in data:
-            sections["containers"] = self._parse_containers(data["containers"])
-
-        for name, model in _CONFIG_SECTION_MODELS.items():
-            if name not in data:
-                continue
-            try:
-                sections[name] = model(**data[name])
-            except (ValidationError, TypeError) as error:
-                logger.warning("Resetting config section '%s' to defaults: %s", name, error)
-
-        if "uptime_kuma_mappings" in data:
-            try:
-                sections["uptime_kuma_mappings"] = [
-                    UptimeKumaMapping(**item) for item in data["uptime_kuma_mappings"]
-                ]
-            except (ValidationError, TypeError) as error:
-                logger.warning(
-                    "Resetting config section 'uptime_kuma_mappings' to defaults: %s",
-                    error,
-                )
-
-        return AutoHealConfig(**sections)
-
     def _save_config(self) -> None:
         """Save configuration to file; raise ``PersistenceError`` if it cannot be written."""
         try:
@@ -600,7 +426,7 @@ class ConfigManager:
             config_dict["custom_health_checks"] = {
                 cid: hc.model_dump() for cid, hc in self._custom_health_checks.items()
             }
-            _atomic_write_json(self.CONFIG_FILE, config_dict, indent=2, default=str)
+            atomic_write_json(self.CONFIG_FILE, config_dict, indent=2, default=str)
             logger.debug("Configuration saved to disk")
         except Exception as e:
             logger.exception("Failed to save config to disk")
@@ -641,7 +467,7 @@ class ConfigManager:
         """Save events to file; raise ``PersistenceError`` if it cannot be written."""
         try:
             events_data = [event.model_dump(mode="json") for event in self._event_log]
-            _atomic_write_json(self.EVENTS_FILE, events_data, indent=2, default=str)
+            atomic_write_json(self.EVENTS_FILE, events_data, indent=2, default=str)
             logger.debug("Saved %s events to disk", len(self._event_log))
         except Exception as e:
             logger.exception("Failed to save events to disk")
@@ -667,7 +493,7 @@ class ConfigManager:
     def _save_quarantine(self) -> None:
         """Save quarantine list to file; raise ``PersistenceError`` if it cannot be written."""
         try:
-            _atomic_write_json(self.QUARANTINE_FILE, list(self._quarantined_containers), indent=2)
+            atomic_write_json(self.QUARANTINE_FILE, list(self._quarantined_containers), indent=2)
             logger.debug(
                 "Saved %s quarantined containers to disk",
                 len(self._quarantined_containers),
@@ -701,7 +527,7 @@ class ConfigManager:
                 if self._maintenance_start_time
                 else None,
             }
-            _atomic_write_json(self.MAINTENANCE_FILE, data, indent=2)
+            atomic_write_json(self.MAINTENANCE_FILE, data, indent=2)
             logger.debug("Saved maintenance mode state: %s", self._maintenance_mode)
         except Exception as e:
             logger.exception("Failed to save maintenance mode to disk")
@@ -719,19 +545,22 @@ class ConfigManager:
         writes can still overwrite another writer's change. Use ``mutate()`` for a
         read-modify-write. Restart state is kept separately and is not affected.
 
-        If the file cannot be written, the previous configuration is restored in memory
-        and ``PersistenceError`` is raised.
+        An invalid value raises ``InvalidConfigError`` and changes nothing. If the file
+        cannot be written, the previous configuration is restored in memory and
+        ``PersistenceError`` is raised.
         """
         with self._lock:
-            self._replace_config_and_save(config.model_copy(deep=True))
+            self._replace_config_and_save(config.model_dump(warnings=False))
 
-    def _replace_config_and_save(self, new_config: AutoHealConfig) -> None:
+    def _replace_config_and_save(self, new_config: dict[str, Any]) -> None:
         """Make ``new_config`` live and save it, restoring the previous one if the save fails.
 
-        Callers must hold ``self._lock``.
+        It is validated first, so a configuration that the next start would refuse is never
+        saved. Callers must hold ``self._lock``.
         """
+        validated = _validate_config(new_config)
         previous = self._config
-        self._config = new_config
+        self._config = validated
         try:
             self._save_config()
         except PersistenceError:
@@ -744,10 +573,9 @@ class ConfigManager:
 
         Holds the lock for the whole block and yields a deep copy of the live
         configuration. When the block exits normally a copy of it replaces the live
-        configuration and is saved; if it is unchanged nothing is written. Like
-        ``update_config`` it does not validate the copy, so one earlier invalid value
-        cannot block every later write. If the block raises, the copy is discarded and
-        the live configuration and file are left as they were. If the save fails, the
+        configuration and is saved; if it is unchanged nothing is written. If the block
+        raises, or leaves an invalid value (``InvalidConfigError``), the copy is discarded
+        and the live configuration and file are left as they were. If the save fails, the
         live configuration is restored and ``PersistenceError`` is raised.
 
         The block must not ``await``: the lock is a ``threading.RLock``, which cannot
@@ -760,7 +588,7 @@ class ConfigManager:
             yield working
             if working == self._config:
                 return
-            self._replace_config_and_save(working.model_copy(deep=True))
+            self._replace_config_and_save(working.model_dump(warnings=False))
 
     def update_partial_config(self, **kwargs: Any) -> None:
         """Update specific top-level configuration fields.
@@ -769,7 +597,7 @@ class ConfigManager:
         section recursively, so omitted fields keep their current values at every
         level; any other value replaces the section. The merged result is validated before it
         replaces the current config, so an invalid value raises
-        ``ValidationError`` and leaves the config and file untouched. If the file cannot
+        ``InvalidConfigError`` and leaves the config and file untouched. If the file cannot
         be written, the previous configuration is restored in memory and
         ``PersistenceError`` is raised.
         """
@@ -779,7 +607,7 @@ class ConfigManager:
                 if key not in config_dict:
                     continue
                 config_dict[key] = _merge_dicts(config_dict[key], value)
-            self._replace_config_and_save(AutoHealConfig.model_validate(config_dict))
+            self._replace_config_and_save(config_dict)
 
     def export_config(self) -> str:
         """Export configuration as JSON string"""

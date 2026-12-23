@@ -23,7 +23,6 @@ import pytest
 from pydantic import BaseModel
 
 from app.config.config_manager import (
-    _CONFIG_SECTION_MODELS,
     AutoHealConfig,
     ConfigManager,
     NotificationService,
@@ -136,13 +135,6 @@ def test_get_default_config_is_derived_from_autohealconfig():
     assert AutoHealConfig.model_validate(_valid_top_level_config()) == AutoHealConfig()
 
 
-def test_config_loader_registry_matches_autohealconfig_sections():
-    assert set(AutoHealConfig.model_fields) == set(_CONFIG_SECTION_MODELS) | {
-        "containers",
-        "uptime_kuma_mappings",
-    }
-
-
 def test_schema_parity_helper_detects_an_unknown_top_level_key():
     """Proves the guard above actually fires on drift, rather than
     vacuously passing: an extra, unrecognized top-level key must be
@@ -236,9 +228,7 @@ def test_first_boot_ignores_an_unknown_extra_top_level_section(monkeypatch, tmp_
     """The reverse of the missing-section case above: an on-disk config.json
     with a stray top-level section AutoHealConfig doesn't define (e.g. left
     over from a removed feature, or hand-edited) must be silently ignored
-    rather than raising - _build_config_from_sections() only ever reads keys
-    it recognizes out of the raw data, so an unrecognized key is never
-    passed to any model constructor in the first place."""
+    rather than raising."""
     _redirect_manager_paths(monkeypatch, tmp_path)
     tmp_path.mkdir(parents=True, exist_ok=True)
     new_config = get_default_config()
