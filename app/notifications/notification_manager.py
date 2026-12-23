@@ -80,6 +80,32 @@ def _origin(url: str | None) -> str:
     return f"{parts.scheme}://{parts.hostname}" if parts.scheme and parts.hostname else ""
 
 
+def _refuse_unsafe_redirects() -> aiohttp.ClientMiddlewareType:
+    """
+    Return aiohttp middleware, for one send, that stops an unsafe redirect before it is sent.
+
+    A redirect must stay a POST (307/308) and keep the same origin, or upgrade http to https on
+    the same hostname. aiohttp runs the middleware for the first request and every redirect.
+    """
+    previous: aiohttp.ClientRequest | None = None
+
+    async def check(
+        request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType
+    ) -> aiohttp.ClientResponse:
+        nonlocal previous
+        if previous is not None:
+            old, new = previous.url, request.url
+            upgraded = (old.scheme, new.scheme, new.host) == ("http", "https", old.host)
+            # Not origin(): it treats an explicit default port as a different origin.
+            same = (old.scheme, old.host, old.port) == (new.scheme, new.host, new.port)
+            if request.method != "POST" or not (upgraded or same):
+                raise aiohttp.RedirectClientError
+        previous = request
+        return await handler(request)
+
+    return check
+
+
 class _HttpResponse(Protocol):
     """The slice of ``aiohttp.ClientResponse`` that delivery relies on."""
 
@@ -104,7 +130,7 @@ class _HttpSession(Protocol):
     without it having to claim to be an ``aiohttp.ClientSession``.
     """
 
-    def post(
+    def post(  # noqa: PLR0913 - keyword-only options mirror aiohttp's
         self,
         url: str,
         *,
@@ -112,6 +138,7 @@ class _HttpSession(Protocol):
         data: Any = ...,
         headers: Any = ...,
         allow_redirects: bool = ...,
+        middlewares: Any = ...,
     ) -> AbstractAsyncContextManager[_HttpResponse]: ...
 
     async def close(self) -> None: ...
@@ -622,14 +649,18 @@ class NotificationManager:
             logger.warning("Slack webhook URL not configured")
             return self._fail(service, "unconfigured")
 
-        # Format message for Slack
-        slack_message = message.replace("**", "*")
+        # Slack reads &, < and > in mrkdwn as control characters (mentions and links).
+        # "verbatim" below also stops it auto-parsing bare @here, channel names and URLs.
+        slack_message = _BOLD_LABEL.sub(r"*\1*", html.escape(message, quote=False))
 
         payload = {
             "text": title,
             "blocks": [
                 {"type": "header", "text": {"type": "plain_text", "text": title}},
-                {"type": "section", "text": {"type": "mrkdwn", "text": slack_message}},
+                {
+                    "type": "section",
+                    "text": {"type": "mrkdwn", "text": slack_message, "verbatim": True},
+                },
             ],
         }
 
@@ -811,19 +842,20 @@ class NotificationManager:
             return self._fail(service, "no_session")
 
         try:
-            async with session.post(url, json=payload, headers=headers) as response:
-                # aiohttp turns a redirected 301/302/303 POST into a GET; 307/308 stay a POST.
-                if response.method != "POST":
-                    logger.error(
-                        "Gotify request was redirected and is no longer a POST (final method %s)",
-                        response.method,
-                    )
-                    return self._fail(service, "redirected")
+            # aiohttp doesn't know X-Gotify-Key is a credential and forwards it to any host.
+            async with session.post(
+                url, json=payload, headers=headers, middlewares=(_refuse_unsafe_redirects(),)
+            ) as response:
                 if response.status not in _HTTP_SUCCESS:
                     logger.error("Gotify failed with status %s", response.status)
                     return self._fail(service, "status", status=response.status)
                 logger.info("Gotify notification sent successfully to %s", service.name)
                 return True
+        except aiohttp.RedirectClientError:
+            logger.error(  # noqa: TRY400 - a traceback can carry the redirect target
+                "Gotify request was redirected to a destination that is not allowed", exc_info=False
+            )
+            return self._fail(service, "redirected")
         except Exception as e:
             logger.error(  # noqa: TRY400 - a traceback can carry the URL or token
                 "Failed to send Gotify notification: %s", type(e).__name__, exc_info=False

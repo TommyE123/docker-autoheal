@@ -65,6 +65,24 @@ describe("demo mock API", () => {
     });
   });
 
+  it("lists quarantine entries, none without a container", async () => {
+    expect((await api.get("/quarantine")).data).toEqual([
+      { key: "worker", container_name: "worker" },
+    ]);
+    const live = await failure(
+      api.post("/quarantine/release", { key: "worker" }),
+    );
+    expect(live.status).toBe(409);
+    expect(state.containers[2].quarantined).toBe(true);
+    const unknown = await failure(
+      api.post("/quarantine/release", { key: "gone" }),
+    );
+    expect(unknown).toMatchObject({
+      status: 404,
+      data: { detail: "Quarantine entry not found" },
+    });
+  });
+
   it("toggles maintenance mode", async () => {
     await api.post("/maintenance/enable");
     expect((await api.get("/status")).data.maintenance_mode).toBe(true);

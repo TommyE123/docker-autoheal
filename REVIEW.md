@@ -86,6 +86,32 @@ over a weak, speculative, or low-confidence finding.
 
 ---
 
+## Worth Fixing
+
+A test that forces a failure shows that a bug is possible, not that it is likely. Before fixing a
+bug or proposing an issue for one, state:
+
+- **Trigger:** what a real user would have to do or hit, and whether anyone has reported it.
+- **Likelihood:** common, plausible, uncommon, or rare.
+- **Harm:** for example the wrong container restarted, data or credentials lost, or a nuisance.
+- **Verdict:** fix, smallest fix only, or leave, weighing likelihood and harm against the fix's
+  size. If the verdict on an issue the user asked for is to leave it, ask them before going further.
+
+What happens next depends on where the bug came from:
+
+- **Introduced or worsened by the PR:** fix it in the PR. If it is rare, low harm, and needs more
+  than a few lines, it can be left with the reason stated. This exception applies wherever the
+  instructions say to fix a review finding, including one that isn't a bug, such as a refactor.
+- **Already there:** don't fix it in an unrelated PR. List it in the report to the user with the
+  four points above, grouping bugs that share a cause, and let the user pick which become issues.
+  Report serious harm straight away, with its likelihood. In a review, list these separately from
+  the findings; they don't affect the status or verdict.
+
+This does not excuse anything the CI, linter, SonarCloud, coverage, or mutation rules require, even
+when the check itself passes.
+
+---
+
 ## Docker and Container Behaviour
 
 `docker-autoheal` directly interacts with Docker and may restart or stop production containers.

@@ -1,7 +1,8 @@
 # Notifications
 
 Docker Autoheal can send a notification whenever it restarts, quarantines, or
-auto-unquarantines a container, or a health check fails. Notifications are **disabled by
+auto-unquarantines a container. A failed health check has no notification of its own: you are
+notified of the restart or quarantine that follows it. Notifications are **disabled by
 default** and delivered asynchronously (via a background queue), so a slow or unreachable
 notification endpoint never blocks monitoring.
 
@@ -72,6 +73,10 @@ Credentials are sent exactly as configured, so use an `https://` server URL when
 token (or password) crosses an untrusted network. Over plain `http://` they are sent
 unencrypted.
 
+A Gotify redirect is followed only when it is a 307 or 308 that keeps the same scheme, host, and
+port, or goes from `http` to `https` on the same hostname. Any other redirect is reported as a
+failure and the app token is not sent to its target, so set `server_url` to the final address.
+
 ### Masked credentials
 
 The notification endpoints return each set credential as `********`: `url`, `password`,
@@ -128,6 +133,11 @@ action) is not notified by default.
 started with the `autoheal=true` label. An empty event filter list means "notify on every
 event type", including `unquarantine`. Adjust the filter from the Notifications tab or
 via `PUT /api/notifications/config`.
+
+A saved filter list can hold a value that is never sent, such as `health_check_failed`, which
+older versions offered. The Notifications tab shows it as **(never sent)**; click it to remove
+it. While only such values are selected, no notifications are sent. Removing them all without
+selecting another event leaves the list empty, which notifies on every event type.
 
 ## Multiple services
 

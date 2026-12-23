@@ -88,6 +88,15 @@ export const restartContainer = (containerId) =>
 export const unquarantineContainer = (containerId) =>
   api.post(`/containers/${containerId}/unquarantine`);
 
+// Every stored quarantine key, with the name of the container it matches or null.
+export const getQuarantine = ({ signal } = {}) =>
+  api.get("/quarantine", { signal });
+
+// Release a quarantine key no container matches. The key goes in the body
+// because it can contain "#" and ":".
+export const releaseQuarantineEntry = (key) =>
+  api.post("/quarantine/release", { key });
+
 // Configuration
 export const getConfig = () => api.get("/config");
 export const updateConfig = (config) => api.put("/config", config);
