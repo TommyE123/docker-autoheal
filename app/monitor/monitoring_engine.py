@@ -437,7 +437,9 @@ class MonitoringEngine:
             self._recovery.note_unhealthy(recovery_id)
             await self._handle_container_restart(container, info, reason)
         elif needs_restart is None:
-            # As when inspection fails: the recovery state is left as it is
+            # Not unhealthy, but the healthy run ends here: time without a check that ran must
+            # not count towards the backoff reset. The delay itself is kept.
+            self._recovery.note_unhealthy(recovery_id)
             logger.debug("Health of container %s is unknown: %s", container_name, reason)
         else:
             running = info.get("state", {}).get("Status", "").lower() == "running"

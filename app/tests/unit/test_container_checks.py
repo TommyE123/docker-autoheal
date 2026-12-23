@@ -684,23 +684,21 @@ class TestCheckStoppedByDockerError:
 
         assert config_manager.is_quarantined("web") is still_quarantined
 
-    async def test_does_not_start_a_healthy_run_or_reset_the_backoff(
+    async def test_ends_the_healthy_run_and_keeps_the_backoff(
         self, engine, docker_client, container
     ):
+        """Time without a check that ran must not count towards the backoff reset."""
         engine._recovery.backoff_delays["web"] = 320
+        long_ago = datetime.now(UTC) - timedelta(hours=1)
+        engine._recovery.healthy_since["web"] = (container.id, long_ago)
 
         await self.cycle(engine, docker_client, SkipReason.DOCKER_ERROR)
         assert engine._recovery.healthy_since == {}
 
-        # A run that was already long enough is only acted on by a check that ran.
-        long_ago = (container.id, datetime.now(UTC) - timedelta(hours=1))
-        engine._recovery.healthy_since["web"] = long_ago
-        await self.cycle(engine, docker_client, SkipReason.DOCKER_ERROR)
-        assert engine._recovery.backoff_delays["web"] == 320
-        assert engine._recovery.healthy_since == {"web": long_ago}
-
+        # The next good check starts a new run instead of continuing the old one.
         await self.cycle(engine, docker_client, True)
-        assert engine._recovery.backoff_delays["web"] == 10
+        assert engine._recovery.healthy_since["web"][1] > long_ago
+        assert engine._recovery.backoff_delays["web"] == 320
 
     @pytest.mark.usefixtures("container")
     async def test_failure_after_it_starts_a_new_restart_wait(self, engine, docker_client):
