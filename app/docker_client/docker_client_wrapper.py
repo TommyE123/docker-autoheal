@@ -646,12 +646,14 @@ class DockerClientWrapper:
                 "Failed to execute command in container %s: %s", container.name, e
             )
             # Docker answers 409 when the container is stopped, paused or restarting: that is the
-            # container's state, and a crashed container must still be restarted. A command it
-            # cannot start gives a non-zero exit code instead of an error.
-            conflict = (
-                isinstance(e, docker.errors.APIError) and e.status_code == HTTPStatus.CONFLICT
+            # container's state, and a crashed container must still be restarted. Podman answers
+            # 500 for one that is not running. A command that cannot start gives a non-zero exit
+            # code instead of an error.
+            not_running = isinstance(e, docker.errors.APIError) and (
+                e.status_code == HTTPStatus.CONFLICT
+                or (e.is_server_error() and container.status in ("exited", "stopped", "dead"))
             )
-            if isinstance(e, _DOCKER_ERRORS) and not conflict:
+            if isinstance(e, _DOCKER_ERRORS) and not not_running:
                 return SkipReason.DOCKER_ERROR, str(e)
             return -1, str(e)
 

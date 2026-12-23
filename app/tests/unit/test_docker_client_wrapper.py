@@ -883,6 +883,27 @@ class TestContainerActions:
         assert wrapper.check_exec_health(container, ["true"]) is False
         assert wrapper.execute_command(container, ["true"])[0] == -1
 
+    @pytest.mark.parametrize(
+        ("status", "error", "expected"),
+        [
+            ("exited", api_error(500), False),
+            ("stopped", api_error(500), False),
+            ("dead", api_error(500), False),
+            ("running", api_error(500), SkipReason.DOCKER_ERROR),
+            ("exited", api_error(403), SkipReason.DOCKER_ERROR),
+            ("exited", requests.ConnectionError("daemon gone"), SkipReason.DOCKER_ERROR),
+        ],
+    )
+    def test_exec_server_error_fails_only_for_an_exited_container(
+        self, wrapper, status, error, expected
+    ):
+        """Podman answers 500, not 409, for a crashed container, which must be restarted."""
+        container = make_sdk_container()
+        container.status = status
+        container.exec_run.side_effect = error
+
+        assert wrapper.check_exec_health(container, ["true"]) is expected
+
     def test_execute_command_returns_exit_code_and_decoded_output(self, wrapper):
         container = make_sdk_container()
         container.exec_run.return_value = MagicMock(exit_code=3, output="é".encode())
