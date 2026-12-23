@@ -800,7 +800,7 @@ def test_quarantine_file_with_non_iterable_json_falls_back_to_empty_set(
 def test_update_partial_config_applies_valid_values_and_ignores_unknown_keys(
     isolated_config_manager,
 ):
-    isolated_config_manager.update_partial_config(monitor={"interval_seconds": 42}, not_a_section=1)
+    isolated_config_manager.update_partial_config(not_a_section=1, monitor={"interval_seconds": 42})
 
     assert isolated_config_manager.get_config().monitor.interval_seconds == 42
 

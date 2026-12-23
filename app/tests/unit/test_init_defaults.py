@@ -216,7 +216,16 @@ class TestInitDataFile:
         assert init_data_file(target, {"a": 1}, "existing") is False
         assert target.read_text() == "{}"
 
-    def test_write_failure_returns_false(self, tmp_path, monkeypatch):
+    def test_missing_file_is_created_and_logged(self, tmp_path, caplog):
+        target = tmp_path / "nested" / "path" / "new.json"
+
+        with caplog.at_level("INFO"):
+            assert init_data_file(target, {"a": 1}, "new") is True
+
+        assert target.read_text() == '{\n  "a": 1\n}'
+        assert caplog.messages == [f"Created default new at {target}"]
+
+    def test_write_failure_returns_false(self, tmp_path, monkeypatch, caplog):
         def fail_dump(_data, file, **_kwargs):
             file.write('{"partial": ')
             raise OSError("disk full")
@@ -224,6 +233,7 @@ class TestInitDataFile:
         monkeypatch.setattr(init_defaults.json, "dump", fail_dump)
 
         assert init_data_file(tmp_path / "new.json", {"a": 1}, "new") is False
+        assert caplog.messages == [f"Failed to create new at {tmp_path / 'new.json'}: disk full"]
         # A partial file would stop the next start
         assert list(tmp_path.iterdir()) == []
 

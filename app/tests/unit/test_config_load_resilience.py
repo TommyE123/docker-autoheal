@@ -91,14 +91,17 @@ def _write_config(manager, payload) -> None:
     manager.CONFIG_FILE.write_text(json.dumps(payload))
 
 
-def test_valid_config_survives_a_load_save_and_reload(isolated_config_manager):
+def test_valid_config_survives_a_load_save_and_reload(isolated_config_manager, caplog):
     payload = _valid_config_dict()
     # A monitoring.id label, which Autoheal stores here, can contain a separator
     payload["containers"]["excluded"].append("my database")
     _write_config(isolated_config_manager, payload)
 
-    config = isolated_config_manager._load_config()
+    with caplog.at_level("INFO"):
+        config = isolated_config_manager._load_config()
 
+    # In particular, no warning about the missing custom_health_checks
+    assert caplog.messages == ["Configuration loaded from disk"]
     # max_seconds is left out of the payload and takes its default
     payload["restart"]["backoff"]["max_seconds"] = 300
     service = payload["notifications"]["services"][0]
@@ -247,8 +250,9 @@ def test_skipped_custom_health_check_warning_leaves_out_the_value(
 
     isolated_config_manager._load_config()
 
-    assert "Skipping invalid custom health check for bad" in caplog.text
-    assert problem in caplog.text
+    message = caplog.messages[0]
+    assert message.startswith("Skipping invalid custom health check for bad: ")
+    assert problem in message
     assert SECRET not in caplog.text
 
 
@@ -261,4 +265,7 @@ def test_non_mapping_custom_health_checks_block_defaults_to_empty(isolated_confi
 
     assert isolated_config_manager._custom_health_checks == {}
     assert config.monitor.interval_seconds == 45
-    assert "Failed to load custom_health_checks from disk" in caplog.text
+    assert (
+        "Failed to load custom_health_checks from disk: 'list' object has no attribute 'items', "
+        "using defaults"
+    ) in caplog.messages
