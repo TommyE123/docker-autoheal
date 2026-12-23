@@ -357,6 +357,33 @@ async def test_send_slack_builds_blocks_payload(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("<!channel>", "&lt;!channel&gt;"),
+        ("<@U012AB3CD>", "&lt;@U012AB3CD&gt;"),
+        ("<https://example.com|click here>", "&lt;https://example.com|click here&gt;"),
+        ("R&D", "R&amp;D"),
+        ("&lt;", "&amp;lt;"),
+        ("\"quoted\" 'text' **kept:**", "\"quoted\" 'text' **kept:**"),
+    ],
+)
+async def test_send_slack_sends_event_text_as_written(
+    manager: NotificationManager, text: str, expected: str
+):
+    event = _make_event("auto_monitor").model_copy(
+        update={"container_name": f"web ({text})", "message": text}
+    )
+    title, message, priority = manager._format_notification(event)
+
+    assert await manager._send_slack(_service_slack(), title, message, event, priority)
+
+    section_text = fake_session(manager).calls[0]["json"]["blocks"][1]["text"]["text"]
+    assert f"*Container:* web ({expected})\n" in section_text
+    assert section_text.endswith(f"*Message:* {expected}")
+
+
+@pytest.mark.asyncio
 async def test_send_telegram_builds_message_and_url(
     isolated_config_manager, manager: NotificationManager
 ):
