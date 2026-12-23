@@ -1,7 +1,7 @@
 """Behaviour tests for .github/scripts/mutation_targets.py.
 
 The script decides whether a pull request's mutation run is focused on a few modules, skipped,
-or full. A change to production modules selects only those. Otherwise, whenever a focused run
+or full. A change to production code selects only its modules. Otherwise, whenever a focused run
 could miss a regression (shared test code changed, a test removed) the answer is ``full``, as it
 always is for tooling files and too many modules. The script reads repo files, so this file is excluded from the mutation run's test selection in pyproject.toml.
 """
@@ -20,13 +20,16 @@ mt = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mt)
 
 
+CODE = "x = 1\n\n\ndef f():\n    return x\n"
+
+
 @pytest.fixture
 def repo(tmp_path):
     """A tiny checkout with app/a.py, app/b/c.py and unit tests importing them."""
     for rel in ("app/a.py", "app/b/c.py", "app/b/__init__.py"):
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("x = 1\n")
+        path.write_text("x = 1\n" if path.name == "__init__.py" else CODE)
     tests = tmp_path / "app/tests/unit"
     tests.mkdir(parents=True, exist_ok=True)
     (tests / "conftest.py").write_text(
@@ -82,8 +85,9 @@ def test_changed_tests_add_nothing_to_a_production_change(repo, test_path):
     assert (result.mode, result.modules) == ("focused", ("app.b.c",))
 
 
-@pytest.mark.parametrize("path", ["app/b/__init__.py", "app/deleted.py"])
+@pytest.mark.parametrize("path", ["app/b/__init__.py", "app/models.py", "app/deleted.py"])
 def test_production_change_with_nothing_to_mutate_leaves_the_tests_selecting(repo, path):
+    (repo / "app/models.py").write_text("class Model:\n    x: int = 1\n")
     assert _plan(repo, path, "app/tests/unit/test_a.py").modules == ("app.a", "app.b.c")
 
 
@@ -235,7 +239,7 @@ def test_helper_importers_still_obey_the_module_limit(tmp_path):
     tests.mkdir(parents=True)
     (tests / "test_helper.py").write_text("def fake():\n    pass\n")
     for i in range(mt.MAX_MODULES + 1):
-        (tmp_path / f"app/m{i}.py").write_text("x = 1\n")
+        (tmp_path / f"app/m{i}.py").write_text(CODE)
         (tests / f"test_use{i}.py").write_text(
             f"from app.tests.unit.test_helper import fake\nimport app.m{i}\n"
         )
@@ -350,7 +354,7 @@ def test_limit_is_inclusive_and_beyond_it_runs_full(tmp_path):
     names = [f"m{i}" for i in range(mt.MAX_MODULES + 1)]
     (tmp_path / "app").mkdir()
     for name in names:
-        (tmp_path / f"app/{name}.py").write_text("x = 1\n")
+        (tmp_path / f"app/{name}.py").write_text(CODE)
     at_limit = mt.plan([f"app/{n}.py" for n in names[:-1]], tmp_path)
     over = mt.plan([f"app/{n}.py" for n in names], tmp_path)
     assert at_limit.mode == "focused"
