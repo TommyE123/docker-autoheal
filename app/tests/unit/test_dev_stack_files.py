@@ -170,6 +170,25 @@ def _release_age_days(value):
     return int(match.group(1)) if match else 0
 
 
+def _is_allowed_no_wait_rule(rule):
+    """Say whether a rule with no wait is one of the two exceptions, with its safe selectors."""
+    if rule["minimumReleaseAge"] is not None:
+        return False
+    if rule.get("groupName") == "Python runtime":
+        # Digest updates must stay out, or this rule would remove their wait.
+        return (
+            rule.get("matchDatasources") == ["docker"]
+            and rule.get("matchPackageNames")
+            == ["python", "mcr.microsoft.com/devcontainers/python"]
+            and rule.get("matchUpdateTypes") == ["major", "minor"]
+        )
+    # This project's own image, which Renovate must not update at all.
+    return (
+        rule.get("matchPackageNames") == ["tommye123/docker-autoheal"]
+        and rule.get("enabled") is False
+    )
+
+
 def test_renovate_only_python_and_node_digests_wait_less_than_seven_days():
     """Frequent tag pushes restart the wait, so only these digest updates use a shorter one.
 
@@ -179,20 +198,15 @@ def test_renovate_only_python_and_node_digests_wait_less_than_seven_days():
     catch_all = next(i for i, r in enumerate(rules) if r.get("matchPackageNames") == ["*"])
     # Without this wait, every rule that sets none would have none.
     assert rules[catch_all]["minimumReleaseAge"] == "7 days"
+    # Any other selector would leave some dependencies outside the default wait.
+    assert [key for key in rules[catch_all] if key.startswith("match")] == ["matchPackageNames"]
 
-    # The Python runtime group and this project's own image are the rules with no wait.
     shorter = [
         (i, r)
         for i, r in enumerate(rules)
         if "minimumReleaseAge" in r
         and _release_age_days(r["minimumReleaseAge"]) < 7
-        and not (
-            r["minimumReleaseAge"] is None
-            and (
-                r.get("groupName") == "Python runtime"
-                or r.get("matchPackageNames") == ["tommye123/docker-autoheal"]
-            )
-        )
+        and not _is_allowed_no_wait_rule(r)
     ]
 
     assert len(shorter) == 1, f"Unexpected release ages under seven days: {shorter}"
