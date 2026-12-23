@@ -264,7 +264,7 @@ The Python version is set in five places, and Renovate updates all of them in on
 
 * `Dockerfile` — the `python` base image.
 * `.devcontainer/Dockerfile` — the `mcr.microsoft.com/devcontainers/python` image, tagged like
-  `3.14-bookworm`.
+  `<version>-trixie`.
 * `.sonarcloud.properties` — `sonar.python.version`, used by SonarCloud.
 * `pyrightconfig.json` — `pythonVersion`, used by Pyright.
 * `.linter-rules/.ruff.toml` — `target-version`, written in the `py314` form.
@@ -287,7 +287,7 @@ The fourth manager reads the MegaLinter Cupcake image pin (tag and digest) in
 The group is only created once both have a version update; digest refreshes stay separate.
 
 A package rule groups all five updates into one "Python runtime" pull request, so a new Python
-version moves them together. The tag formats differ (`3.15-slim`, `3.15-bookworm` and plain `3.15`),
+version moves them together. The tag formats differ (`3.15-slim`, `3.15-trixie` and plain `3.15`),
 but Renovate resolves each to the same release. A new Python version is a minor or
 major update, so the grouped pull request needs manual review and merge like any other, and
 automerge stays disabled.

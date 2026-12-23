@@ -234,7 +234,7 @@ def test_python_runtime_versions_are_aligned():
     )
     devcontainer_version = re.search(
         r"^FROM mcr\.microsoft\.com/devcontainers/python:"
-        r"(\d+\.\d+)-bookworm(?:@|\s|$)",
+        r"(\d+\.\d+)-trixie(?:@|\s|$)",
         devcontainer,
         re.MULTILINE,
     )
