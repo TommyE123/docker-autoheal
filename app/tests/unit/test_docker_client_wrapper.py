@@ -539,10 +539,15 @@ class TestListingAndLookup:
         assert wrapper.get_container("web") is None
         assert wrapper.get_events() is None
 
-    def test_get_container_returns_none_when_not_found(self, wrapper, sdk_client):
+    def test_get_container_looks_up_the_given_id(self, wrapper, sdk_client):
+        assert wrapper.get_container("web") is sdk_client.containers.get.return_value
+        sdk_client.containers.get.assert_called_once_with("web")
+
+    def test_get_container_returns_none_when_not_found(self, wrapper, sdk_client, caplog):
         sdk_client.containers.get.side_effect = docker.errors.NotFound("no such container")
 
         assert wrapper.get_container("missing") is None
+        assert "Container missing not found" in caplog.messages
 
     def test_get_container_returns_none_on_api_error(self, wrapper, sdk_client):
         sdk_client.containers.get.side_effect = docker.errors.APIError("boom")
