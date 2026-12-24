@@ -19,8 +19,9 @@ class TestPrometheusStart:
     @pytest.fixture(autouse=True)
     def setup_mocks(self):
         """Set up common mocks for all tests"""
+        # Not autospec: under mutmut it walks every mutant of each class, seconds per test
         self.patchers = [
-            patch(f"app.main.{name}", autospec=True)
+            patch(f"app.main.{name}", spec=True)
             for name in (
                 "DockerClientWrapper",
                 "MonitoringEngine",
@@ -30,7 +31,8 @@ class TestPrometheusStart:
                 "start_http_server",
             )
         ]
-        self.mock_http_server = [patcher.start() for patcher in self.patchers][-1]
+        mocks = [patcher.start() for patcher in self.patchers]
+        self.mock_engine, self.mock_http_server = mocks[1], mocks[-1]
 
         yield
 
@@ -66,6 +68,7 @@ class TestPrometheusStart:
 
             await AutoHealService().start()
 
+        self.mock_engine.return_value.start.assert_awaited_once_with()
         if started_on is None:
             self.mock_http_server.assert_not_called()
         else:

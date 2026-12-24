@@ -498,12 +498,12 @@ class TestAutoHealServiceStartFailure:
 
         with (
             patch("app.main.config_manager") as mock_cm,
-            patch("app.main.DockerClientWrapper", autospec=True) as mock_docker_cls,
-            patch("app.main.MonitoringEngine", autospec=True) as mock_engine_cls,
-            patch("app.main.UptimeKumaMonitor", autospec=True) as mock_kuma_cls,
-            patch("app.main.init_api", autospec=True) as mock_init_api,
-            patch("app.main.start_http_server", autospec=True) as mock_http,
-            patch("app.main.notification_manager", autospec=True) as mock_notif,
+            patch("app.main.DockerClientWrapper", spec=True) as mock_docker_cls,
+            patch("app.main.MonitoringEngine", spec=True) as mock_engine_cls,
+            patch("app.main.UptimeKumaMonitor", spec=True) as mock_kuma_cls,
+            patch("app.main.init_api", spec=True) as mock_init_api,
+            patch("app.main.start_http_server", spec=True) as mock_http,
+            patch("app.main.notification_manager", spec=True) as mock_notif,
         ):
             mock_cm.get_config.return_value = config
             {
@@ -533,12 +533,12 @@ class TestAutoHealServiceStartFailure:
 
         with (
             patch("app.main.config_manager") as mock_cm,
-            patch("app.main.DockerClientWrapper", autospec=True),
-            patch("app.main.MonitoringEngine", autospec=True),
-            patch("app.main.UptimeKumaMonitor", autospec=True),
-            patch("app.main.init_api", autospec=True),
-            patch("app.main.start_http_server", autospec=True, return_value=(server, MagicMock())),
-            patch("app.main.notification_manager", autospec=True) as mock_notif,
+            patch("app.main.DockerClientWrapper", spec=True),
+            patch("app.main.MonitoringEngine", spec=True),
+            patch("app.main.UptimeKumaMonitor", spec=True),
+            patch("app.main.init_api", spec=True),
+            patch("app.main.start_http_server", spec=True, return_value=(server, MagicMock())),
+            patch("app.main.notification_manager", spec=True) as mock_notif,
         ):
             mock_cm.get_config.return_value = config
             mock_notif.start.side_effect = RuntimeError("notify broke")
@@ -560,12 +560,12 @@ class TestAutoHealServiceStartFailure:
 
         with (
             patch("app.main.config_manager") as mock_cm,
-            patch("app.main.DockerClientWrapper", autospec=True) as mock_docker_cls,
-            patch("app.main.MonitoringEngine", autospec=True),
-            patch("app.main.UptimeKumaMonitor", autospec=True),
-            patch("app.main.init_api", autospec=True),
-            patch("app.main.start_http_server", autospec=True, return_value=(server, MagicMock())),
-            patch("app.main.notification_manager", autospec=True) as mock_notif,
+            patch("app.main.DockerClientWrapper", spec=True) as mock_docker_cls,
+            patch("app.main.MonitoringEngine", spec=True),
+            patch("app.main.UptimeKumaMonitor", spec=True),
+            patch("app.main.init_api", spec=True),
+            patch("app.main.start_http_server", spec=True, return_value=(server, MagicMock())),
+            patch("app.main.notification_manager", spec=True) as mock_notif,
         ):
             mock_cm.get_config.return_value = config
             mock_notif.start.side_effect = asyncio.CancelledError()
@@ -588,7 +588,7 @@ class TestAutoHealServiceStartFailure:
         server.shutdown.side_effect = RuntimeError("shutdown boom")
         service.metrics_server = server
 
-        with patch("app.main.notification_manager", autospec=True):
+        with patch("app.main.notification_manager", spec=True):
             await service.stop()
 
         server.server_close.assert_called_once()
@@ -600,13 +600,13 @@ class TestAutoHealServiceStartFailure:
         # the startup log) must stop both and close the Docker client, not leave them running.
         with (
             patch("app.main.config_manager") as mock_cm,
-            patch("app.main.DockerClientWrapper", autospec=True) as mock_docker_cls,
-            patch("app.main.MonitoringEngine", autospec=True) as mock_engine_cls,
-            patch("app.main.UptimeKumaMonitor", autospec=True) as mock_kuma_cls,
-            patch("app.main.init_api", autospec=True),
-            patch("app.main.start_http_server", autospec=True),
+            patch("app.main.DockerClientWrapper", spec=True) as mock_docker_cls,
+            patch("app.main.MonitoringEngine", spec=True) as mock_engine_cls,
+            patch("app.main.UptimeKumaMonitor", spec=True) as mock_kuma_cls,
+            patch("app.main.init_api", spec=True),
+            patch("app.main.start_http_server", spec=True),
             patch("app.main.get_ui_url", side_effect=RuntimeError("late failure")),
-            patch("app.main.notification_manager", autospec=True) as mock_notif,
+            patch("app.main.notification_manager", spec=True) as mock_notif,
         ):
             mock_cm.get_config.return_value = self._make_config(uptime_kuma_enabled=True)
             engine = mock_engine_cls.return_value
@@ -617,8 +617,8 @@ class TestAutoHealServiceStartFailure:
             with pytest.raises(RuntimeError, match="late failure"):
                 await service.start()
 
-            engine.start.assert_awaited_once()
-            kuma.start.assert_awaited_once()
+            engine.start.assert_awaited_once_with()
+            kuma.start.assert_awaited_once_with()
             kuma.stop.assert_awaited_once()
             engine.stop.assert_awaited_once()
             mock_docker_cls.return_value.close.assert_called_once()
@@ -629,11 +629,9 @@ class TestAutoHealServiceStartFailure:
     async def test_cleanup_error_does_not_mask_the_startup_error(self):
         with (
             patch("app.main.config_manager") as mock_cm,
-            patch("app.main.DockerClientWrapper", autospec=True) as mock_docker_cls,
-            patch(
-                "app.main.MonitoringEngine", autospec=True, side_effect=RuntimeError("engine broke")
-            ),
-            patch("app.main.notification_manager", autospec=True) as mock_notif,
+            patch("app.main.DockerClientWrapper", spec=True) as mock_docker_cls,
+            patch("app.main.MonitoringEngine", spec=True, side_effect=RuntimeError("engine broke")),
+            patch("app.main.notification_manager", spec=True) as mock_notif,
         ):
             mock_cm.get_config.return_value = self._make_config()
             mock_docker_cls.return_value.close.side_effect = RuntimeError("close boom")
@@ -651,9 +649,9 @@ class TestAutoHealServiceStartFailure:
         startup_error = RuntimeError("engine broke")
         with (
             patch("app.main.config_manager") as mock_cm,
-            patch("app.main.DockerClientWrapper", autospec=True) as mock_docker_cls,
-            patch("app.main.MonitoringEngine", autospec=True, side_effect=startup_error),
-            patch("app.main.notification_manager", autospec=True) as mock_notif,
+            patch("app.main.DockerClientWrapper", spec=True) as mock_docker_cls,
+            patch("app.main.MonitoringEngine", spec=True, side_effect=startup_error),
+            patch("app.main.notification_manager", spec=True) as mock_notif,
         ):
             mock_cm.get_config.return_value = self._make_config()
             mock_notif.stop.side_effect = RuntimeError("notify boom")
@@ -674,8 +672,8 @@ class TestAutoHealServiceStartFailure:
     async def test_config_load_failure_reraises_before_any_component_created(self):
         with (
             patch("app.main.config_manager") as mock_cm,
-            patch("app.main.DockerClientWrapper", autospec=True) as mock_docker_cls,
-            patch("app.main.notification_manager", autospec=True) as mock_notif,
+            patch("app.main.DockerClientWrapper", spec=True) as mock_docker_cls,
+            patch("app.main.notification_manager", spec=True) as mock_notif,
         ):
             mock_cm.get_config.side_effect = RuntimeError("config broke")
 
@@ -697,10 +695,10 @@ class TestAutoHealServiceStartFailure:
         try:
             with (
                 patch("app.main.config_manager") as mock_cm,
-                patch("app.main.notification_manager", autospec=True),
+                patch("app.main.notification_manager", spec=True),
                 patch(
                     "app.main.DockerClientWrapper",
-                    autospec=True,
+                    spec=True,
                     side_effect=RuntimeError("no docker"),
                 ),
             ):
@@ -722,7 +720,7 @@ class TestAutoHealServiceStartFailure:
         # not a literal in main.py that can go stale.
         with (
             patch("app.main.config_manager") as mock_cm,
-            patch("app.main.notification_manager", autospec=True),
+            patch("app.main.notification_manager", spec=True),
             caplog.at_level("INFO", logger="app.main"),
         ):
             mock_cm.get_config.side_effect = RuntimeError("config broke")
@@ -736,12 +734,12 @@ class TestAutoHealServiceStartFailure:
     async def test_uptime_kuma_start_failure_does_not_abort_startup(self):
         with (
             patch("app.main.config_manager") as mock_cm,
-            patch("app.main.DockerClientWrapper", autospec=True),
-            patch("app.main.MonitoringEngine", autospec=True),
-            patch("app.main.UptimeKumaMonitor", autospec=True) as mock_kuma_cls,
-            patch("app.main.init_api", autospec=True),
-            patch("app.main.notification_manager", autospec=True) as mock_notif,
-            patch("app.main.start_http_server", autospec=True),
+            patch("app.main.DockerClientWrapper", spec=True),
+            patch("app.main.MonitoringEngine", spec=True),
+            patch("app.main.UptimeKumaMonitor", spec=True) as mock_kuma_cls,
+            patch("app.main.init_api", spec=True),
+            patch("app.main.notification_manager", spec=True) as mock_notif,
+            patch("app.main.start_http_server", spec=True),
         ):
             mock_cm.get_config.return_value = self._make_config(uptime_kuma_enabled=True)
             mock_kuma_cls.return_value.start.side_effect = RuntimeError("kuma down")
@@ -765,12 +763,12 @@ class TestAutoHealServiceStartFailure:
 
         with (
             patch("app.main.config_manager") as mock_cm,
-            patch("app.main.DockerClientWrapper", autospec=True) as mock_docker_cls,
-            patch("app.main.MonitoringEngine", autospec=True) as mock_engine_cls,
-            patch("app.main.UptimeKumaMonitor", autospec=True) as mock_kuma_cls,
-            patch("app.main.init_api", autospec=True),
-            patch("app.main.notification_manager", autospec=True) as mock_notif,
-            patch("app.main.start_http_server", autospec=True),
+            patch("app.main.DockerClientWrapper", spec=True) as mock_docker_cls,
+            patch("app.main.MonitoringEngine", spec=True) as mock_engine_cls,
+            patch("app.main.UptimeKumaMonitor", spec=True) as mock_kuma_cls,
+            patch("app.main.init_api", spec=True),
+            patch("app.main.notification_manager", spec=True) as mock_notif,
+            patch("app.main.start_http_server", spec=True),
         ):
             mock_cm.get_config.return_value = self._make_config(uptime_kuma_enabled=True)
             engine = mock_engine_cls.return_value
@@ -1150,11 +1148,11 @@ class TestUiUrl:
     async def _start_and_capture_log(config, caplog):
         with (
             patch("app.main.config_manager") as mock_cm,
-            patch("app.main.DockerClientWrapper", autospec=True),
-            patch("app.main.MonitoringEngine", autospec=True),
-            patch("app.main.UptimeKumaMonitor", autospec=True),
-            patch("app.main.init_api", autospec=True),
-            patch("app.main.notification_manager", autospec=True),
+            patch("app.main.DockerClientWrapper", spec=True),
+            patch("app.main.MonitoringEngine", spec=True),
+            patch("app.main.UptimeKumaMonitor", spec=True),
+            patch("app.main.init_api", spec=True),
+            patch("app.main.notification_manager", spec=True),
             caplog.at_level("INFO", logger="app.main"),
         ):
             mock_cm.get_config.return_value = config
