@@ -27,7 +27,7 @@ from app.api.routes.uptime_kuma import (
 from app.api.routes.uptime_kuma import (
     test_uptime_kuma_connection as api_test_uptime_kuma_connection,
 )
-from app.config.config_manager import UptimeKumaMapping, config_manager
+from app.config.config_manager import UptimeKumaConfig, UptimeKumaMapping, config_manager
 from app.docker_client.docker_client_wrapper import DockerClientWrapper
 from app.tests.unit.conftest import FakeDockerClient, FakeUptimeKumaClient, make_container
 
@@ -397,6 +397,22 @@ class TestUptimeKumaIntegration:
         assert saved.username == "user"
         assert captured == [("http://kuma.example", "token", "user")]
 
+    @pytest.mark.parametrize(
+        ("sent", "saved"), [({"auto_restart_on_down": False}, False), ({}, True)]
+    )
+    async def test_enable_saves_the_auto_restart_choice(
+        self, wired_api, monkeypatch, update_config, sent, saved
+    ):
+        update_config(lambda c: setattr(c.uptime_kuma, "auto_restart_on_down", not saved))
+        monkeypatch.setattr(
+            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
+            lambda *_args: FakeUptimeKumaClient(),
+        )
+
+        await enable_uptime_kuma_integration(get_docker_client(), {**ENABLE_BODY, **sent})
+
+        assert config_manager.get_config().uptime_kuma.auto_restart_on_down is saved
+
     async def test_enable_auto_maps_compose_containers_by_service_name(
         self, wired_api, monkeypatch
     ):
@@ -702,6 +718,13 @@ class TestUptimeKumaIntegration:
         assert deleted["success"] is True
         assert (await get_uptime_kuma_mappings())["mappings"] == []
 
+    async def test_delete_mapping_keeps_the_other_mappings(self):
+        _web, db = _seed_mappings()
+
+        await delete_uptime_kuma_mapping("web")
+
+        assert config_manager.get_config().uptime_kuma_mappings == [db]
+
     async def test_delete_mapping_log_line_cannot_be_forged(self, caplog):
         with caplog.at_level("INFO", logger="app.api.routes.uptime_kuma"):
             await delete_uptime_kuma_mapping("web\nFORGED log line")
@@ -849,15 +872,26 @@ class TestUptimeKumaIntegration:
         with pytest.raises(RuntimeError, match="disk error"):
             await delete_uptime_kuma_mapping("web")
 
-    async def test_disable_turns_off_integration_flag(self):
+    async def test_disable_only_turns_off_the_integration_flag(self):
+        """The connection settings and mappings stay, ready for the integration to be re-enabled."""
         config = config_manager.get_config()
-        config.uptime_kuma.enabled = True
+        config.uptime_kuma = UptimeKumaConfig(
+            enabled=True,
+            server_url="http://kuma.example",
+            username="user",
+            api_token="token",
+            auto_restart_on_down=False,
+        )
+        config.uptime_kuma_mappings = [
+            UptimeKumaMapping(container_id="web", monitor_friendly_name="web")
+        ]
         config_manager.update_config(config)
 
         result = await disable_uptime_kuma_integration()
 
         assert result["success"] is True
-        assert config_manager.get_config().uptime_kuma.enabled is False
+        config.uptime_kuma.enabled = False
+        assert config_manager.get_config() == config
 
     async def test_disable_stops_initialized_monitor(self, wired_api):
         _docker_client, engine = wired_api

@@ -26,10 +26,10 @@ def _make_config() -> MagicMock:
 
 
 @pytest.mark.asyncio
-class TestUptimeKumaWiring:
-    """The engine receives the Uptime Kuma monitor the service built, at construction."""
+class TestComponentWiring:
+    """The engine and the API receive the components the service built."""
 
-    async def test_engine_is_built_with_the_services_uptime_kuma_monitor(self):
+    async def test_engine_and_api_receive_the_services_components(self):
         built = []
 
         def build_kuma() -> MagicMock:
@@ -45,7 +45,7 @@ class TestUptimeKumaWiring:
             patch("app.main.DockerClientWrapper") as mock_docker_cls,
             patch("app.main.UptimeKumaMonitor") as mock_kuma_cls,
             patch("app.main.MonitoringEngine") as mock_engine_cls,
-            patch("app.main.init_api"),
+            patch("app.main.init_api") as mock_init_api,
             patch("app.main.notification_manager") as mock_notif,
         ):
             mock_cm.get_config.return_value = _make_config()
@@ -62,4 +62,7 @@ class TestUptimeKumaWiring:
             mock_docker_cls.return_value, uptime_kuma_monitor=service.uptime_kuma_monitor
         )
         assert service.monitoring_engine is not None
+        mock_init_api.assert_called_once_with(
+            mock_docker_cls.return_value, service.monitoring_engine
+        )
         assert service.running is True

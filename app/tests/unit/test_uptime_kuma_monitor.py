@@ -907,16 +907,25 @@ class TestShouldRestartFromUptimeKuma:
 
         assert await monitor.should_restart_from_uptime_kuma("web") is False
 
-    async def test_true_when_mapped_monitor_is_down(self):
+    @pytest.mark.parametrize(
+        ("status", "restart"),
+        [
+            pytest.param(0, True, id="down"),
+            pytest.param(1, False, id="up"),
+            pytest.param(2, False, id="pending"),
+            pytest.param(3, False, id="maintenance"),
+        ],
+    )
+    async def test_only_a_down_monitor_requests_a_restart(self, status, restart):
         _enable_uptime_kuma(auto_restart_on_down=True)
         _add_mapping("web", "Web Monitor")
         monitor = UptimeKumaMonitor()
         _install_client(
             monitor,
-            FakeUptimeKumaClient(monitors=[{"friendly_name": "Web Monitor", "status": 0}]),
+            FakeUptimeKumaClient(monitors=[{"friendly_name": "Web Monitor", "status": status}]),
         )
 
-        assert await monitor.should_restart_from_uptime_kuma("web") is True
+        assert await monitor.should_restart_from_uptime_kuma("web") is restart
 
     async def test_remapped_container_does_not_restart_from_stale_down_status_during_outage(
         self,
@@ -938,17 +947,6 @@ class TestShouldRestartFromUptimeKuma:
 
         assert await monitor.should_restart_from_uptime_kuma("web") is False
         assert monitor.get_container_status("web") is None
-
-    async def test_false_when_mapped_monitor_is_up(self):
-        _enable_uptime_kuma(auto_restart_on_down=True)
-        _add_mapping("web", "Web Monitor")
-        monitor = UptimeKumaMonitor()
-        _install_client(
-            monitor,
-            FakeUptimeKumaClient(monitors=[{"friendly_name": "Web Monitor", "status": 1}]),
-        )
-
-        assert await monitor.should_restart_from_uptime_kuma("web") is False
 
     async def test_false_when_monitor_vanished_after_being_down(self):
         _enable_uptime_kuma(auto_restart_on_down=True)
