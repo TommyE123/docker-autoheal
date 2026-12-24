@@ -12,6 +12,7 @@ ever touched.
 """
 
 import logging
+import time
 from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock
 
@@ -272,6 +273,28 @@ class TestGetContainerDetails:
 
         assert details["monitored"] is False
 
+    async def test_reports_unmonitored_container_and_locally_tracked_restart_counts(
+        self, wired_api, monkeypatch
+    ):
+        docker_client, _engine = wired_api
+        container, info = make_container(name="web", container_id="a" * 64, labels={})
+        info["restart_count"] = 7  # Docker's own count, which the details replace
+        docker_client.add_container(container, info)
+        window = config_manager.get_config().restart.max_restarts_window_seconds
+        with monkeypatch.context() as past:
+            an_old_time = time.time() - window - 1
+            past.setattr("app.config.config_manager.time.time", lambda: an_old_time)
+            config_manager.record_restart("web")
+        config_manager.record_restart("web")
+        config_manager.record_restart("web")
+
+        details = await get_container_details(get_docker_client(), "a" * 64)
+
+        assert details["monitored"] is False
+        assert details["recent_restart_count"] == 2
+        assert details["total_restart_count"] == 3
+        assert details["restart_count"] == 3
+
     @pytest.mark.parametrize("key", ["web", "a" * 64])
     async def test_custom_health_check_is_found_by_name_or_full_id(self, wired_api, key):
         docker_client, _engine = wired_api
@@ -327,10 +350,11 @@ class TestGetContainerDetails:
 
         assert exc_info.value.status_code == 500
 
-    async def test_container_info_missing_identifier_returns_500(self, wired_api):
+    @pytest.mark.parametrize("key", ["full_id", "name", "stable_id", "recovery_id"])
+    async def test_container_info_missing_identifier_returns_500(self, wired_api, key):
         docker_client, _engine = wired_api
         container, info = make_container(name="web", container_id="a" * 64)
-        del info["recovery_id"]
+        del info[key]
         docker_client.add_container(container, info)
 
         with pytest.raises(HTTPException) as exc_info:
@@ -690,7 +714,21 @@ class TestUnquarantineContainer:
         assert config_manager.get_total_restart_count("web") == 0
         events = config_manager.get_events()
         event = events[-1]
-        assert event.event_type == "unquarantine"
+        assert (
+            event.event_type,
+            event.container_id,
+            event.container_name,
+            event.restart_count,
+            event.status,
+            event.message,
+        ) == (
+            "unquarantine",
+            "a" * 64,
+            "web (web)",
+            0,
+            "success",
+            "Container un-quarantined by user request",
+        )
         # Current events carry a UTC-aware datetime; LegacyAutoHealEvent keeps str.
         assert isinstance(event, AutoHealEvent)
         assert event.timestamp.tzinfo is not None
@@ -706,12 +744,13 @@ class TestUnquarantineContainer:
 
         assert exc_info.value.status_code == 500
 
+    @pytest.mark.parametrize("key", ["full_id", "name", "recovery_id"])
     async def test_container_info_missing_identifier_returns_500_and_keeps_quarantine(
-        self, wired_api
+        self, wired_api, key
     ):
         docker_client, _engine = wired_api
         container, info = make_container(name="web", container_id="a" * 64)
-        del info["full_id"]
+        del info[key]
         docker_client.add_container(container, info)
         config_manager.quarantine_container("web")
 
