@@ -57,7 +57,8 @@ class TestMaintenanceMode:
 
         status = await get_maintenance_status()
         assert status["maintenance_mode"] is True
-        assert status["maintenance_start_time"] is not None
+        start_time = config_manager.get_maintenance_start_time()
+        assert status["maintenance_start_time"] == start_time.isoformat()
 
 
 @pytest.mark.asyncio
