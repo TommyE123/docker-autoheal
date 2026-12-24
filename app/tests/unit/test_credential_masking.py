@@ -12,7 +12,6 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from pydantic import BaseModel
 
 from app.config.config_manager import (
     AlertsConfig,
@@ -159,7 +158,7 @@ def test_mask_config_leaves_unset_credentials_as_they_are():
     assert masked == AutoHealConfig()
 
 
-def _marked(model: type[BaseModel]) -> Any:
+def _marked(model: Any) -> Any:
     """``model`` with a marker in every string field and header value."""
     values: dict[str, Any] = {}
     for name, field in model.model_fields.items():

@@ -136,5 +136,5 @@ def test_second_start_on_the_fallback_data_dir_keeps_state(monkeypatch, tmp_path
 
     restarted = ConfigManager()
 
-    assert restarted.DATA_DIR == Path("./data")
+    assert restarted.CONFIG_FILE.parent == Path("data")
     assert restarted.is_quarantined("web")
