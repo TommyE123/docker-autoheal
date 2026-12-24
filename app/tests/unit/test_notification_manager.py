@@ -530,9 +530,15 @@ async def test_process_notification_dispatches_each_type_to_its_sender(
     ]
     isolated_config_manager.update_config(config)
 
-    await manager._process_notification(_make_event("restart"))
+    # Quarantine is not the default priority, so a sender given the default is noticed
+    event = _make_event("quarantine")
+    title, message, priority = manager._format_notification(event)
 
-    senders[service_type].assert_awaited_once()
+    await manager._process_notification(event)
+
+    senders[service_type].assert_awaited_once_with(
+        config.notifications.services[0], title, message, event, priority
+    )
     for t, mock in senders.items():
         if t != service_type:
             mock.assert_not_awaited()
