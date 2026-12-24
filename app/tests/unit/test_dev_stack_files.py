@@ -32,6 +32,15 @@ def test_run_docker_stack_task_does_not_detect_an_ip():
     assert "hostname" not in task["command"]
 
 
+def test_dev_override_replaces_the_production_data_volume_with_its_own():
+    # The base file mounts ./data (production config and labels). The override must replace that
+    # list with ./data-dev (`!override`), not extend it, so the dev container never sees ./data.
+    text = COMPOSE_DEV.read_text(encoding="utf-8")
+    volumes = re.search(r"^    volumes: !override\n((?:      - .*\n)+)", text, re.MULTILINE)
+    assert volumes
+    assert "      - ./data-dev:/data\n" in volumes.group(1)
+
+
 def _bootstrap_script() -> str:
     """The shell script the dev override runs before starting the app (its ``command``)."""
     text = COMPOSE_DEV.read_text(encoding="utf-8")
