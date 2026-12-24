@@ -598,27 +598,6 @@ describe("NotificationsPage", () => {
     expect(addButton).toBeEnabled();
   });
 
-  it.each([
-    ["gotify", "Server URL *", "https://gotify.local", "App Token *"],
-    ["pushover", "User Key *", "user-key", "API Token *"],
-  ])(
-    "requires the token of a %s service",
-    async (type, otherLabel, otherValue, tokenLabel) => {
-      const user = userEvent.setup();
-      renderPage(config);
-      await screen.findByText(/notifications are disabled/i);
-      await user.click(screen.getByRole("button", { name: /add service/i }));
-      await user.type(screen.getByLabelText("Service Name *"), "No token");
-      await user.selectOptions(screen.getByLabelText("Service Type *"), type);
-      await user.type(screen.getByLabelText(otherLabel), otherValue);
-
-      const addButton = screen.getByRole("button", { name: /^add service$/i });
-      expect(addButton).toBeDisabled();
-      await user.type(screen.getByLabelText(tokenLabel), "token");
-      expect(addButton).toBeEnabled();
-    },
-  );
-
   // Guards against a new entry in the service type dropdown being added without a
   // matching REQUIRED_FIELDS_BY_TYPE entry, which would silently fall back to
   // validating the name only.
@@ -1276,6 +1255,24 @@ describe("NotificationsPage", () => {
       );
       return addNotificationService.mock.calls[0][0];
     }
+
+    it.each([
+      ["gotify", "Server URL *", "https://gotify.local", "App Token *"],
+      ["pushover", "User Key *", "user-key", "API Token *"],
+    ])(
+      "requires the token of a %s service",
+      async (type, otherLabel, otherValue, tokenLabel) => {
+        const user = await openAddModal(type, "No token");
+        await user.type(screen.getByLabelText(otherLabel), otherValue);
+
+        const addButton = screen.getByRole("button", {
+          name: /^add service$/i,
+        });
+        expect(addButton).toBeDisabled();
+        await user.type(screen.getByLabelText(tokenLabel), "token");
+        expect(addButton).toBeEnabled();
+      },
+    );
 
     it("sends the url and optional username for a discord service", async () => {
       const user = await openAddModal("discord", "Discord");
