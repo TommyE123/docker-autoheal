@@ -120,6 +120,23 @@ class TestConnection:
         ):
             DockerClientWrapper()
 
+    def test_docker_cli_context_is_ignored(self):
+        """An active CLI context must not point Autoheal at another host's containers."""
+        other_host = "tcp://other-host.invalid:2375"
+
+        # The real from_env runs; only the context lookup and the API client are replaced.
+        with (
+            patch(
+                "docker.client.ContextAPI.kwargs_from_context",
+                return_value={"base_url": other_host},
+            ),
+            patch("docker.client.APIClient") as api_client,
+        ):
+            DockerClientWrapper()
+
+        api_client.assert_called_once()
+        assert api_client.call_args.kwargs.get("base_url") != other_host
+
     def test_is_connected_is_false_when_ping_fails(self, wrapper, sdk_client):
         sdk_client.ping.side_effect = docker.errors.APIError("daemon gone")
 
@@ -858,11 +875,12 @@ class TestContainerActions:
 
         assert wrapper.stop_container(container) is False
 
-    def test_exec_health_check_passes_on_exit_code_zero(self, wrapper):
+    def test_exec_health_check_runs_the_command_and_passes_on_exit_code_zero(self, wrapper):
         container = make_sdk_container()
         container.exec_run.return_value = MagicMock(exit_code=0, output=b"ok")
 
-        assert wrapper.check_exec_health(container, ["true"]) is True
+        assert wrapper.check_exec_health(container, ["pg_isready", "-q"]) is True
+        container.exec_run.assert_called_once_with(["pg_isready", "-q"])
 
     def test_exec_health_check_fails_on_non_zero_exit(self, wrapper):
         container = make_sdk_container()
