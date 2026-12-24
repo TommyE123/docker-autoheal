@@ -129,6 +129,147 @@ class TestStartStop:
         }
 
 
+@pytest.fixture(params=["scan", "event"])
+def discover(request, engine, docker_client):
+    """Run auto-discovery on every fake container, by the startup scan or by start events."""
+
+    async def by_event():
+        for container in docker_client.list_containers():
+            event = start_event(container.id, container.name)
+            await engine._auto_discovery.process_start_event(event)
+
+    if request.param == "scan":
+        return engine._auto_discovery.scan_existing_containers
+    return by_event
+
+
+COMPOSE_LABELS = {"com.docker.compose.project": "stack", "com.docker.compose.service": "web"}
+
+
+@pytest.mark.asyncio
+class TestAutoMonitoring:
+    """Selection rules shared by the startup scan and container start events."""
+
+    @pytest.mark.parametrize(
+        ("discover", "when"), [("scan", " on startup"), ("event", "")], indirect=["discover"]
+    )
+    @pytest.mark.parametrize("label", ["autoheal=true", "heal=yes"])
+    async def test_labelled_container_is_added_to_monitoring(
+        self, docker_client, update_config, discover, when, label
+    ):
+        key, _, value = label.partition("=")
+        if key != "autoheal":  # the default label needs no configuration
+            update_config(monitor_label(key, value))
+        docker_client.add_container(*make_container(name="web", labels={key: value}))
+
+        await discover()
+
+        assert config_manager.get_config().containers.selected == ["web"]
+        (event,) = config_manager.get_events()
+        assert event.event_type == "auto_monitor"
+        assert event.container_name == "web (web)"
+        assert event.message == (
+            f"Automatically added to monitoring{when} due to {label} label (stable_id: web)"
+        )
+
+    @pytest.mark.parametrize(
+        ("configured", "labels"),
+        [
+            pytest.param(None, {}, id="unlabelled"),
+            pytest.param(None, {"autoheal": "false"}, id="wrong-value"),
+            pytest.param(("heal", "yes"), {"autoheal": "true"}, id="default-label-when-custom"),
+            pytest.param(("heal", "yes"), {"heal": "no"}, id="custom-label-wrong-value"),
+            pytest.param(("heal", ""), {}, id="empty-value-needs-the-label"),
+        ],
+    )
+    async def test_container_without_the_configured_label_is_ignored(
+        self, docker_client, update_config, discover, configured, labels
+    ):
+        if configured:
+            update_config(monitor_label(*configured))
+        docker_client.add_container(*make_container(name="web", labels=labels))
+
+        await discover()
+
+        assert config_manager.get_config().containers.selected == []
+        assert config_manager.get_events() == []
+
+    async def test_empty_custom_label_value_matches_only_an_empty_label_value(
+        self, docker_client, update_config, discover
+    ):
+        update_config(monitor_label("heal", ""))
+        docker_client.add_container(
+            *make_container(name="empty", container_id="e" * 64, labels={"heal": ""})
+        )
+        docker_client.add_container(
+            *make_container(name="other", container_id="f" * 64, labels={"heal": "yes"})
+        )
+
+        await discover()
+
+        assert config_manager.get_config().containers.selected == ["empty"]
+
+    @pytest.mark.parametrize(
+        ("name", "labels", "stable_id"),
+        [
+            pytest.param("web", {"monitoring.id": "my-service"}, "my-service", id="monitoring-id"),
+            pytest.param("stack-web-1", COMPOSE_LABELS, "stack_web", id="compose"),
+            pytest.param("web", {"monitoring.id": ""}, "web", id="empty-id-uses-name"),
+            pytest.param(
+                "stack-web-1",
+                {"monitoring.id": "", **COMPOSE_LABELS},
+                "stack_web",
+                id="empty-id-uses-compose",
+            ),
+        ],
+    )
+    async def test_container_is_added_under_its_stable_id(
+        self, docker_client, discover, name, labels, stable_id
+    ):
+        docker_client.add_container(
+            *make_container(name=name, labels={"autoheal": "true", **labels})
+        )
+
+        await discover()
+
+        assert config_manager.get_config().containers.selected == [stable_id]
+
+    async def test_excluded_container_is_not_added(self, docker_client, update_config, discover):
+        update_config(lambda c: c.containers.excluded.append("web"))
+        docker_client.add_container(*make_container(name="web"))
+
+        await discover()
+
+        assert config_manager.get_config().containers.selected == []
+
+    async def test_selection_is_kept_when_recording_the_event_fails(
+        self, docker_client, monkeypatch, discover
+    ):
+        docker_client.add_container(*make_container(name="web"))
+        add_event = MagicMock(side_effect=RuntimeError("event store unavailable"))
+        monkeypatch.setattr(config_manager, "add_event", add_event)
+
+        await discover()
+
+        assert config_manager.get_config().containers.selected == ["web"]
+
+    async def test_notification_failure_does_not_prevent_container_from_being_added(
+        self, docker_client, mock_notification_manager, discover
+    ):
+        mock_notification_manager.send_event_notification.side_effect = RuntimeError(
+            "notification transport unavailable"
+        )
+        docker_client.add_container(*make_container(name="web"))
+
+        await discover()
+
+        assert config_manager.get_config().containers.selected == ["web"]
+        assert [e.event_type for e in config_manager.get_events()] == ["auto_monitor"]
+        mock_notification_manager.send_event_notification.assert_awaited_once()
+        (notified_event,) = mock_notification_manager.send_event_notification.await_args.args
+        assert notified_event.event_type == "auto_monitor"
+
+
 @pytest.mark.asyncio
 class TestScanExistingContainers:
     """Startup discovery of containers already running with ``autoheal=true``."""
@@ -163,232 +304,6 @@ class TestScanExistingContainers:
 
         assert "web" in config_manager.get_config().containers.selected
 
-    async def test_labelled_container_is_added_to_monitoring(self, engine, docker_client):
-        container, info = make_container(name="web", labels={"autoheal": "true"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_config().containers.selected == ["web"]
-        assert [e.event_type for e in config_manager.get_events()] == ["auto_monitor"]
-        assert "autoheal=true" in config_manager.get_events()[0].message
-        assert config_manager.get_events()[0].container_name == "web (web)"
-
-    async def test_custom_label_container_is_added_to_monitoring(
-        self, engine, docker_client, update_config
-    ):
-        update_config(
-            lambda c: (
-                setattr(c.monitor, "label_key", "heal"),
-                setattr(c.monitor, "label_value", "yes"),
-            )
-        )
-        container, info = make_container(name="web", labels={"heal": "yes"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_config().containers.selected == ["web"]
-
-    async def test_default_label_is_ignored_when_a_custom_label_is_configured(
-        self, engine, docker_client, update_config
-    ):
-        update_config(
-            lambda c: (
-                setattr(c.monitor, "label_key", "heal"),
-                setattr(c.monitor, "label_value", "yes"),
-            )
-        )
-        container, info = make_container(name="web", labels={"autoheal": "true"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_config().containers.selected == []
-
-    async def test_custom_label_with_wrong_value_is_ignored(
-        self, engine, docker_client, update_config
-    ):
-        update_config(
-            lambda c: (
-                setattr(c.monitor, "label_key", "heal"),
-                setattr(c.monitor, "label_value", "yes"),
-            )
-        )
-        container, info = make_container(name="web", labels={"heal": "no"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_config().containers.selected == []
-
-    async def test_empty_custom_label_value_requires_the_label_to_be_present(
-        self, engine, docker_client, update_config
-    ):
-        update_config(
-            lambda c: (
-                setattr(c.monitor, "label_key", "heal"),
-                setattr(c.monitor, "label_value", ""),
-            )
-        )
-        container, info = make_container(name="web", labels={})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_config().containers.selected == []
-
-    async def test_empty_custom_label_value_matches_only_an_empty_label_value(
-        self, engine, docker_client, update_config
-    ):
-        update_config(monitor_label("heal", ""))
-        empty_value, empty_info = make_container(
-            name="empty", container_id="e" * 64, labels={"heal": ""}
-        )
-        other_value, other_info = make_container(
-            name="other", container_id="f" * 64, labels={"heal": "yes"}
-        )
-        docker_client.add_container(empty_value, empty_info)
-        docker_client.add_container(other_value, other_info)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_config().containers.selected == ["empty"]
-
-    async def test_event_message_names_the_default_label(self, engine, docker_client):
-        container, info = make_container(name="web", labels={"autoheal": "true"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_events()[0].message == (
-            "Automatically added to monitoring on startup due to autoheal=true label (stable_id: web)"
-        )
-
-    async def test_event_message_names_the_configured_label(
-        self, engine, docker_client, update_config
-    ):
-        update_config(
-            lambda c: (
-                setattr(c.monitor, "label_key", "heal"),
-                setattr(c.monitor, "label_value", "yes"),
-            )
-        )
-        container, info = make_container(name="web", labels={"heal": "yes"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_events()[0].message == (
-            "Automatically added to monitoring on startup due to heal=yes label (stable_id: web)"
-        )
-
-    async def test_empty_monitoring_id_falls_back_to_the_container_name(
-        self, engine, docker_client
-    ):
-        container, info = make_container(
-            name="web", labels={"autoheal": "true", "monitoring.id": ""}
-        )
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_config().containers.selected == ["web"]
-
-    async def test_empty_monitoring_id_falls_back_to_the_compose_identity(
-        self, engine, docker_client
-    ):
-        container, info = make_container(
-            name="stack-web-1",
-            labels={
-                "autoheal": "true",
-                "monitoring.id": "",
-                "com.docker.compose.project": "stack",
-                "com.docker.compose.service": "web",
-            },
-        )
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_config().containers.selected == ["stack_web"]
-
-    async def test_selection_is_kept_when_recording_the_event_fails(
-        self, engine, docker_client, monkeypatch
-    ):
-        container, info = make_container(name="web", labels={"autoheal": "true"})
-        docker_client.add_container(container, info)
-
-        def failing_add_event(_event):
-            raise RuntimeError("event store unavailable")
-
-        monkeypatch.setattr(config_manager, "add_event", failing_add_event)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_config().containers.selected == ["web"]
-
-    async def test_compose_container_is_added_under_its_stable_id(self, engine, docker_client):
-        container, info = make_container(
-            name="stack-web-1",
-            labels={
-                "autoheal": "true",
-                "com.docker.compose.project": "stack",
-                "com.docker.compose.service": "web",
-            },
-        )
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_config().containers.selected == ["stack_web"]
-
-    async def test_monitoring_id_label_wins(self, engine, docker_client):
-        container, info = make_container(
-            name="web",
-            labels={"autoheal": "true", "monitoring.id": "my-service"},
-        )
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_config().containers.selected == ["my-service"]
-
-    async def test_unlabelled_container_is_ignored(self, engine, docker_client):
-        container, info = make_container(name="web", labels={})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_config().containers.selected == []
-        assert config_manager.get_events() == []
-
-    async def test_container_with_non_true_autoheal_value_is_ignored(self, engine, docker_client):
-        container, info = make_container(name="web", labels={"autoheal": "false"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_config().containers.selected == []
-        assert config_manager.get_events() == []
-
-    async def test_notification_failure_does_not_prevent_container_from_being_added(
-        self, engine, docker_client, mock_notification_manager
-    ):
-        mock_notification_manager.send_event_notification.side_effect = RuntimeError(
-            "notification transport unavailable"
-        )
-        container, info = make_container(name="web", labels={"autoheal": "true"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_config().containers.selected == ["web"]
-        assert [e.event_type for e in config_manager.get_events()] == ["auto_monitor"]
-        mock_notification_manager.send_event_notification.assert_awaited_once()
-        (notified_event,) = mock_notification_manager.send_event_notification.await_args.args
-        assert notified_event.event_type == "auto_monitor"
-
     async def test_already_selected_container_is_not_added_twice(
         self, engine, docker_client, update_config
     ):
@@ -400,15 +315,6 @@ class TestScanExistingContainers:
 
         assert config_manager.get_config().containers.selected == ["web"]
         assert config_manager.get_events() == []
-
-    async def test_excluded_container_is_not_added(self, engine, docker_client, update_config):
-        update_config(lambda c: c.containers.excluded.append("web"))
-        container, info = make_container(name="web", labels={"autoheal": "true"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.scan_existing_containers()
-
-        assert config_manager.get_config().containers.selected == []
 
     async def test_change_made_during_the_scan_survives_alongside_its_additions(
         self, engine, docker_client, mock_notification_manager, update_config
@@ -539,185 +445,6 @@ class TestScanExistingContainers:
 class TestProcessContainerStartEvent:
     """Auto-monitoring of containers started after the engine is running."""
 
-    async def test_labelled_container_is_added_on_start_event(self, engine, docker_client):
-        container, info = make_container(name="web", labels={"autoheal": "true"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
-
-        assert config_manager.get_config().containers.selected == ["web"]
-        assert [e.event_type for e in config_manager.get_events()] == ["auto_monitor"]
-
-    async def test_empty_monitoring_id_falls_back_to_the_container_name(
-        self, engine, docker_client
-    ):
-        container, info = make_container(
-            name="web", labels={"autoheal": "true", "monitoring.id": ""}
-        )
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
-
-        assert config_manager.get_config().containers.selected == ["web"]
-
-    async def test_custom_label_container_is_added_to_monitoring(
-        self, engine, docker_client, update_config
-    ):
-        update_config(
-            lambda c: (
-                setattr(c.monitor, "label_key", "heal"),
-                setattr(c.monitor, "label_value", "yes"),
-            )
-        )
-        container, info = make_container(name="web", labels={"heal": "yes"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
-
-        assert config_manager.get_config().containers.selected == ["web"]
-
-    async def test_empty_monitoring_id_falls_back_to_the_compose_identity(
-        self, engine, docker_client
-    ):
-        container, info = make_container(
-            name="stack-web-1",
-            labels={
-                "autoheal": "true",
-                "monitoring.id": "",
-                "com.docker.compose.project": "stack",
-                "com.docker.compose.service": "web",
-            },
-        )
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.process_start_event(start_event(container.id, "stack-web-1"))
-
-        assert config_manager.get_config().containers.selected == ["stack_web"]
-
-    async def test_selection_is_kept_when_recording_the_event_fails(
-        self, engine, docker_client, monkeypatch
-    ):
-        container, info = make_container(name="web", labels={"autoheal": "true"})
-        docker_client.add_container(container, info)
-
-        def failing_add_event(_event):
-            raise RuntimeError("event store unavailable")
-
-        monkeypatch.setattr(config_manager, "add_event", failing_add_event)
-
-        await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
-
-        assert config_manager.get_config().containers.selected == ["web"]
-
-    async def test_default_label_is_ignored_when_a_custom_label_is_configured(
-        self, engine, docker_client, update_config
-    ):
-        update_config(
-            lambda c: (
-                setattr(c.monitor, "label_key", "heal"),
-                setattr(c.monitor, "label_value", "yes"),
-            )
-        )
-        container, info = make_container(name="web", labels={"autoheal": "true"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
-
-        assert config_manager.get_config().containers.selected == []
-
-    async def test_custom_label_with_wrong_value_is_ignored(
-        self, engine, docker_client, update_config
-    ):
-        update_config(
-            lambda c: (
-                setattr(c.monitor, "label_key", "heal"),
-                setattr(c.monitor, "label_value", "yes"),
-            )
-        )
-        container, info = make_container(name="web", labels={"heal": "no"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
-
-        assert config_manager.get_config().containers.selected == []
-
-    async def test_empty_custom_label_value_requires_the_label_to_be_present(
-        self, engine, docker_client, update_config
-    ):
-        update_config(
-            lambda c: (
-                setattr(c.monitor, "label_key", "heal"),
-                setattr(c.monitor, "label_value", ""),
-            )
-        )
-        container, info = make_container(name="web", labels={})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
-
-        assert config_manager.get_config().containers.selected == []
-
-    async def test_empty_custom_label_value_matches_only_an_empty_label_value(
-        self, engine, docker_client, update_config
-    ):
-        update_config(monitor_label("heal", ""))
-        empty_value, empty_info = make_container(
-            name="empty", container_id="e" * 64, labels={"heal": ""}
-        )
-        other_value, other_info = make_container(
-            name="other", container_id="f" * 64, labels={"heal": "yes"}
-        )
-        docker_client.add_container(empty_value, empty_info)
-        docker_client.add_container(other_value, other_info)
-
-        await engine._auto_discovery.process_start_event(start_event(empty_value.id, "empty"))
-        await engine._auto_discovery.process_start_event(start_event(other_value.id, "other"))
-
-        assert config_manager.get_config().containers.selected == ["empty"]
-
-    async def test_event_message_names_the_default_label(self, engine, docker_client):
-        container, info = make_container(name="web", labels={"autoheal": "true"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
-
-        assert config_manager.get_events()[0].message == (
-            "Automatically added to monitoring due to autoheal=true label (stable_id: web)"
-        )
-
-    async def test_event_message_names_the_configured_label(
-        self, engine, docker_client, update_config
-    ):
-        update_config(
-            lambda c: (
-                setattr(c.monitor, "label_key", "heal"),
-                setattr(c.monitor, "label_value", "yes"),
-            )
-        )
-        container, info = make_container(name="web", labels={"heal": "yes"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
-
-        assert config_manager.get_events()[0].message == (
-            "Automatically added to monitoring due to heal=yes label (stable_id: web)"
-        )
-
-    async def test_compose_container_is_added_under_its_stable_id(self, engine, docker_client):
-        container, info = make_container(
-            name="stack-web-1",
-            labels={
-                "autoheal": "true",
-                "com.docker.compose.project": "stack",
-                "com.docker.compose.service": "web",
-            },
-        )
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.process_start_event(start_event(container.id, "stack-web-1"))
-
-        assert config_manager.get_config().containers.selected == ["stack_web"]
-
     async def test_real_docker_daemon_event_shape_is_handled(self, engine, docker_client):
         """
         Regression test for #78.
@@ -748,17 +475,6 @@ class TestProcessContainerStartEvent:
         await engine._auto_discovery.process_start_event(real_daemon_event)
 
         assert config_manager.get_config().containers.selected == ["web"]
-
-    async def test_monitoring_id_label_wins(self, engine, docker_client):
-        container, info = make_container(
-            name="web",
-            labels={"autoheal": "true", "monitoring.id": "my-service"},
-        )
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
-
-        assert config_manager.get_config().containers.selected == ["my-service"]
 
     async def test_recreated_container_is_not_added_twice(self, engine, docker_client):
         """The stable ID keeps monitoring identity stable across recreation."""
@@ -826,18 +542,14 @@ class TestProcessContainerStartEvent:
         assert config_manager.get_events() == []
         mock_notification_manager.send_event_notification.assert_not_awaited()
 
-    @pytest.mark.parametrize("trigger", ["event", "scan"])
     async def test_config_the_save_refuses_is_logged_without_the_value(
-        self, engine, docker_client, monkeypatch, caplog, trigger
+        self, docker_client, monkeypatch, caplog, discover
     ):
         container, info = make_container(name="web", labels={"autoheal": "true"})
         docker_client.add_container(container, info)
         monkeypatch.setattr(config_manager._config.alerts, "webhook", ["tk_leak_check"])
 
-        if trigger == "scan":
-            await engine._auto_discovery.scan_existing_containers()
-        else:
-            await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
+        await discover()
 
         assert "InvalidConfigError: alerts.webhook: Input should be a valid string" in caplog.text
         assert "tk_leak_check" not in caplog.text
@@ -874,23 +586,6 @@ class TestProcessContainerStartEvent:
 
         assert config_manager.get_config().containers.selected == []
 
-    async def test_unlabelled_container_is_ignored(self, engine, docker_client):
-        container, info = make_container(name="web", labels={})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
-
-        assert config_manager.get_config().containers.selected == []
-
-    async def test_excluded_container_is_ignored(self, engine, docker_client, update_config):
-        update_config(lambda c: c.containers.excluded.append("web"))
-        container, info = make_container(name="web", labels={"autoheal": "true"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
-
-        assert config_manager.get_config().containers.selected == []
-
     async def test_malformed_event_does_not_raise(self, engine, docker_client):
         container, info = make_container(name="web", labels={"autoheal": "true"})
         docker_client.add_container(container, info)
@@ -899,31 +594,6 @@ class TestProcessContainerStartEvent:
         await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
 
         assert config_manager.get_config().containers.selected == []
-
-    async def test_container_with_non_true_autoheal_value_is_ignored(self, engine, docker_client):
-        container, info = make_container(name="web", labels={"autoheal": "false"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
-
-        assert config_manager.get_config().containers.selected == []
-
-    async def test_notification_failure_does_not_prevent_container_from_being_added(
-        self, engine, docker_client, mock_notification_manager
-    ):
-        mock_notification_manager.send_event_notification.side_effect = RuntimeError(
-            "notification transport unavailable"
-        )
-        container, info = make_container(name="web", labels={"autoheal": "true"})
-        docker_client.add_container(container, info)
-
-        await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
-
-        assert config_manager.get_config().containers.selected == ["web"]
-        assert [e.event_type for e in config_manager.get_events()] == ["auto_monitor"]
-        mock_notification_manager.send_event_notification.assert_awaited_once()
-        (notified_event,) = mock_notification_manager.send_event_notification.await_args.args
-        assert notified_event.event_type == "auto_monitor"
 
 
 @pytest.mark.asyncio
