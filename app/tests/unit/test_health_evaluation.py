@@ -696,6 +696,16 @@ class TestSkippedCustomHealthChecks:
 class TestUptimeKumaEvaluation:
     """Optional Uptime-Kuma integration."""
 
+    async def test_down_monitor_restarts_in_health_mode(self, engine, update_config):
+        update_config(lambda c: setattr(c.restart, "mode", "health"))
+        engine.uptime_kuma_monitor = MagicMock()
+        engine.uptime_kuma_monitor.should_restart_from_uptime_kuma = AsyncMock(return_value=True)
+        container, info = make_container(name="web")
+
+        result = await engine._evaluate_container_health(container, info)
+
+        assert result == (True, "Uptime-Kuma monitor reports DOWN")
+
     async def test_down_monitor_does_not_restart_cleanly_stopped_container_in_health_mode(
         self, engine, update_config
     ):
