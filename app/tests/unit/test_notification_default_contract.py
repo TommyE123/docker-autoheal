@@ -97,7 +97,7 @@ def enable_notifications_with_default_filters():
 async def emit_one_event_of_each_type(engine, docker_client) -> None:
     """
     Drive the real producers to emit exactly one event of every type the
-    codebase actually emits.
+    codebase sends for notification.
 
     A separate container per event type keeps the engine's per-``stable_id``
     cooldown and backoff state from interfering between steps.

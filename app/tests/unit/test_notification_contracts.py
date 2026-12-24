@@ -356,24 +356,29 @@ async def test_telegram_keeps_quotes_unescaped_and_bolds_labels(manager):
 # Half-configured services must not send, and say why
 # ---------------------------------------------------------------------------
 
-_HALF_CONFIGURED = [
-    ("_send_telegram", {"type": "telegram", "bot_token": "tok"}),
-    ("_send_telegram", {"type": "telegram", "chat_id": "42"}),
-    ("_send_gotify", {"type": "gotify", "server_url": "https://g.invalid"}),
-    ("_send_gotify", {"type": "gotify", "app_token": "tok"}),
-    ("_send_pushover", {"type": "pushover", "user_key": "uk"}),
-    ("_send_pushover", {"type": "pushover", "api_token": "at"}),
-    ("_send_webhook", {"type": "webhook"}),
-    ("_send_discord", {"type": "discord"}),
-    ("_send_slack", {"type": "slack"}),
-    ("_send_ntfy", {"type": "ntfy"}),
-]
+_TELEGRAM_WARNING = "Telegram bot token or chat ID not configured"
+_GOTIFY_WARNING = "Gotify server URL or app token not configured"
+_PUSHOVER_WARNING = "Pushover user key or API token not configured"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("sender", "fields"), _HALF_CONFIGURED)
+@pytest.mark.parametrize(
+    ("fields", "warning"),
+    [
+        ({"type": "telegram", "bot_token": "tok"}, _TELEGRAM_WARNING),
+        ({"type": "telegram", "chat_id": "42"}, _TELEGRAM_WARNING),
+        ({"type": "gotify", "server_url": "https://g.invalid"}, _GOTIFY_WARNING),
+        ({"type": "gotify", "app_token": "tok"}, _GOTIFY_WARNING),
+        ({"type": "pushover", "user_key": "uk"}, _PUSHOVER_WARNING),
+        ({"type": "pushover", "api_token": "at"}, _PUSHOVER_WARNING),
+        ({"type": "webhook"}, "Webhook URL not configured"),
+        ({"type": "discord"}, "Discord webhook URL not configured"),
+        ({"type": "slack"}, "Slack webhook URL not configured"),
+        ({"type": "ntfy"}, "Ntfy topic not configured"),
+    ],
+)
 async def test_half_configured_service_does_not_send_and_reports_incomplete_settings(
-    manager, sender, fields
+    manager, caplog, fields, warning
 ):
     service = NotificationService(name="svc", **fields)
 
@@ -382,6 +387,7 @@ async def test_half_configured_service_does_not_send_and_reports_incomplete_sett
     assert fake_session(manager).calls == []
     assert result["success"] is False
     assert "incomplete" in result["message"]
+    assert warning in caplog.messages
 
 
 # ---------------------------------------------------------------------------

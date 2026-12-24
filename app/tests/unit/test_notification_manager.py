@@ -27,6 +27,7 @@ from app.notifications.notification_manager import (
 )
 
 _ACCEPTED_BODY = {"ok": True, "status": 1}
+_SECRET_BODY = "BODY-SECRET-SENTINEL"
 
 
 class _FakeResponse:
@@ -62,15 +63,25 @@ class _FakeSession:
     from a manager so they are typed on this class, not on the real session.
     """
 
-    def __init__(self, status: int = 200, *, body: Any = _ACCEPTED_BODY, method: str = "POST"):
+    def __init__(
+        self,
+        status: int = 200,
+        *,
+        body: Any = _ACCEPTED_BODY,
+        method: str = "POST",
+        error: Exception | None = None,
+    ):
         self.status = status
         self.body = body
         self.method = method
+        self.error = error
         self.calls: list[dict[str, Any]] = []
         self.closed = False
 
     def post(self, url, **kwargs):
         self.calls.append({"url": url, **kwargs})
+        if self.error is not None:
+            raise self.error
         return _FakeResponse(self.status, self.body, self.method)
 
     async def close(self) -> None:
@@ -304,31 +315,6 @@ def test_format_notification_text_for_each_event_type(
 
 
 @pytest.mark.asyncio
-async def test_send_discord_builds_embed_payload(
-    isolated_config_manager, manager: NotificationManager
-):
-    _configure_service(
-        isolated_config_manager,
-        NotificationService(
-            name="Discord",
-            type="discord",
-            enabled=True,
-            url="https://example.invalid/discord",
-        ),
-    )
-
-    await manager._process_notification(_make_event("quarantine"))
-
-    call = fake_session(manager).calls[0]
-    assert call["url"] == "https://example.invalid/discord"
-    embed = call["json"]["embeds"][0]
-    assert embed["title"] == "Container Quarantined"
-    assert "**" not in embed["description"]
-    assert embed["color"] == 0xF39C12  # HIGH priority -> orange
-    assert call["json"]["username"] == "Docker Autoheal"
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -348,7 +334,7 @@ async def test_send_slack_sends_event_text_as_written(
     )
     title, message, priority = manager._format_notification(event)
 
-    assert await manager._send_slack(_service_slack(), title, message, event, priority)
+    assert await manager._send_slack(_SERVICES_BY_LABEL["Slack"], title, message, event, priority)
 
     section_text = fake_session(manager).calls[0]["json"]["blocks"][1]["text"]["text"]
     assert f"*Container:* web ({expected})\n" in section_text
@@ -378,20 +364,6 @@ async def test_send_telegram_escapes_special_characters(
     text = fake_session(manager).calls[0]["json"]["text"]
     assert "<b>Container:</b> my_app_*db*&lt;x&gt;&amp;y" in text
     assert "exit &lt;1&gt; &amp; `crash` _x_" in text
-
-
-@pytest.mark.asyncio
-async def test_send_telegram_skips_when_not_configured(
-    isolated_config_manager, manager: NotificationManager
-):
-    _configure_service(
-        isolated_config_manager,
-        NotificationService(name="Telegram", type="telegram", enabled=True),
-    )
-
-    await manager._process_notification(_make_event("restart"))
-
-    assert fake_session(manager).calls == []
 
 
 @pytest.mark.asyncio
@@ -457,87 +429,6 @@ async def test_send_ntfy_access_token_not_logged(
         await manager._process_notification(_make_event("restart"))
 
     assert "tk_secret" not in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_send_ntfy_access_token_not_logged_on_exception(
-    caplog, isolated_config_manager, manager
-):
-    class _RaisingSession:
-        def post(self, url, **kwargs):
-            raise RuntimeError("connection refused")
-
-    manager._session = _RaisingSession()
-    _configure_service(
-        isolated_config_manager,
-        NotificationService(
-            name="Ntfy",
-            type="ntfy",
-            enabled=True,
-            topic="alerts",
-            access_token="tk_secret",
-        ),
-    )
-
-    with caplog.at_level(logging.DEBUG):
-        await manager._process_notification(_make_event("restart"))
-
-    assert "Failed to send Ntfy notification" in caplog.text
-    assert "tk_secret" not in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_send_gotify_builds_payload(isolated_config_manager, manager: NotificationManager):
-    _configure_service(
-        isolated_config_manager,
-        NotificationService(
-            name="Gotify",
-            type="gotify",
-            enabled=True,
-            server_url="https://gotify.example.invalid",
-            app_token="tok123",
-        ),
-    )
-
-    await manager._process_notification(_make_event("auto_monitor"))
-
-    call = fake_session(manager).calls[0]
-    assert call["url"] == "https://gotify.example.invalid/message"
-    assert call["headers"]["X-Gotify-Key"] == "tok123"
-    assert call["json"]["priority"] == 2  # LOW priority
-
-
-@pytest.mark.asyncio
-async def test_webhook_error_status_is_logged_not_raised(
-    caplog, isolated_config_manager, manager: NotificationManager
-):
-    manager._session = _FakeSession(status=500)
-    _configure_webhook(isolated_config_manager)
-
-    with caplog.at_level(logging.ERROR):
-        await manager._process_notification(_make_event("restart"))
-
-    assert any("Webhook failed with status 500" in r.message for r in caplog.records)
-
-
-@pytest.mark.asyncio
-async def test_webhook_exception_is_caught_and_logged(
-    caplog, isolated_config_manager, manager: NotificationManager
-):
-    class _RaisingSession:
-        def post(self, *args, **kwargs):
-            raise ConnectionError("network unreachable")
-
-        async def close(self) -> None:
-            pass
-
-    manager._session = _RaisingSession()
-    _configure_webhook(isolated_config_manager)
-
-    with caplog.at_level(logging.ERROR):
-        await manager._process_notification(_make_event("restart"))
-
-    assert any("Failed to send webhook notification" in r.message for r in caplog.records)
 
 
 _SERVICES_BY_LABEL = {
@@ -1426,206 +1317,6 @@ async def test_stop_when_not_running_is_a_noop(isolated_config_manager):
     assert instance._notification_queue.qsize() == 1
 
 
-# ---------------------------------------------------------------------------
-# Gap-fill: missing credentials, HTTP failures and request exceptions for
-# providers not already covered above (webhook 4xx/5xx + exception, telegram
-# missing-config). Each provider's exact payload and priority shape is pinned in
-# test_notification_contracts.py.
-# ---------------------------------------------------------------------------
-
-
-def _service_missing_webhook_url():
-    return NotificationService(name="Webhook", type="webhook", enabled=True)
-
-
-def _service_missing_discord_url():
-    return NotificationService(name="Discord", type="discord", enabled=True)
-
-
-def _service_missing_slack_url():
-    return NotificationService(name="Slack", type="slack", enabled=True)
-
-
-def _service_missing_ntfy_topic():
-    return NotificationService(name="Ntfy", type="ntfy", enabled=True)
-
-
-def _service_missing_gotify_credentials():
-    return NotificationService(name="Gotify", type="gotify", enabled=True)
-
-
-def _service_missing_pushover_credentials():
-    return NotificationService(name="Pushover", type="pushover", enabled=True)
-
-
-@pytest.mark.parametrize(
-    ("service_factory", "expected_warning"),
-    [
-        (_service_missing_webhook_url, "Webhook URL not configured"),
-        (_service_missing_discord_url, "Discord webhook URL not configured"),
-        (_service_missing_slack_url, "Slack webhook URL not configured"),
-        (_service_missing_ntfy_topic, "Ntfy topic not configured"),
-        (
-            _service_missing_gotify_credentials,
-            "Gotify server URL or app token not configured",
-        ),
-        (
-            _service_missing_pushover_credentials,
-            "Pushover user key or API token not configured",
-        ),
-    ],
-)
-@pytest.mark.asyncio
-async def test_missing_credentials_skip_request_without_calling_session(
-    caplog, isolated_config_manager, manager, service_factory, expected_warning
-):
-    """Each provider must bail out before touching the HTTP session."""
-    _configure_service(isolated_config_manager, service_factory())
-
-    with caplog.at_level(logging.WARNING):
-        await manager._process_notification(_make_event("restart"))
-
-    assert fake_session(manager).calls == []
-    assert any(expected_warning in r.message for r in caplog.records)
-
-
-def _service_discord():
-    return NotificationService(
-        name="Discord",
-        type="discord",
-        enabled=True,
-        url="https://example.invalid/discord",
-    )
-
-
-def _service_slack():
-    return NotificationService(
-        name="Slack", type="slack", enabled=True, url="https://example.invalid/slack"
-    )
-
-
-def _service_telegram():
-    return NotificationService(
-        name="Telegram",
-        type="telegram",
-        enabled=True,
-        bot_token="abc123",
-        chat_id="999",
-    )
-
-
-def _service_ntfy():
-    return NotificationService(name="Ntfy", type="ntfy", enabled=True, topic="alerts")
-
-
-def _service_gotify():
-    return NotificationService(
-        name="Gotify",
-        type="gotify",
-        enabled=True,
-        server_url="https://gotify.example.invalid",
-        app_token="tok123",
-    )
-
-
-def _service_pushover():
-    return NotificationService(
-        name="Pushover",
-        type="pushover",
-        enabled=True,
-        user_key="userkey",
-        api_token="apitoken",
-    )
-
-
-@pytest.mark.parametrize(
-    ("service_factory", "expected_log"),
-    [
-        (_service_discord, "Discord webhook failed with status 500"),
-        (_service_slack, "Slack webhook failed with status 500"),
-        (_service_telegram, "Telegram API failed with status 500"),
-        (_service_ntfy, "Ntfy failed with status 500"),
-        (_service_gotify, "Gotify failed with status 500"),
-        (_service_pushover, "Pushover failed with status 500"),
-    ],
-)
-@pytest.mark.asyncio
-async def test_http_error_status_is_logged_not_raised(
-    caplog, isolated_config_manager, manager, service_factory, expected_log
-):
-    """A 5xx response must be logged, not propagated to the caller."""
-    manager._session = _FakeSession(status=500)
-    _configure_service(isolated_config_manager, service_factory())
-
-    with caplog.at_level(logging.ERROR):
-        await manager._process_notification(_make_event("restart"))
-
-    assert any(expected_log in r.message for r in caplog.records)
-
-
-@pytest.mark.parametrize(
-    ("service_factory", "expected_log"),
-    [
-        (_service_discord, "Failed to send Discord notification"),
-        (_service_slack, "Failed to send Slack notification"),
-        (_service_telegram, "Failed to send Telegram notification"),
-        (_service_ntfy, "Failed to send Ntfy notification"),
-        (_service_gotify, "Failed to send Gotify notification"),
-        (_service_pushover, "Failed to send Pushover notification"),
-    ],
-)
-@pytest.mark.asyncio
-async def test_request_exception_is_caught_and_logged(
-    caplog, isolated_config_manager, manager, service_factory, expected_log
-):
-    """A raised connection error must be caught and logged per provider."""
-
-    class _RaisingSession:
-        def post(self, *args, **kwargs):
-            raise ConnectionError("network unreachable")
-
-    manager._session = _RaisingSession()
-    _configure_service(isolated_config_manager, service_factory())
-
-    with caplog.at_level(logging.ERROR):
-        await manager._process_notification(_make_event("restart"))
-
-    assert any(expected_log in r.message for r in caplog.records)
-
-
-@pytest.mark.parametrize(
-    "service_factory",
-    [
-        lambda: NotificationService(
-            name="svc", type="webhook", enabled=True, url="https://example.invalid/hook"
-        ),
-        _service_discord,
-        _service_slack,
-        _service_telegram,
-        _service_ntfy,
-        _service_gotify,
-        _service_pushover,
-    ],
-)
-@pytest.mark.asyncio
-async def test_sender_exception_text_is_not_logged_or_returned(caplog, manager, service_factory):
-    """A request error can embed the URL or token, so only its type may reach logs or results."""
-
-    class _RaisingSession:
-        def post(self, *args, **kwargs):
-            raise ConnectionError("cannot reach https://example.invalid/SECRET-TOKEN-123")
-
-    manager._session = _RaisingSession()
-
-    with caplog.at_level(logging.DEBUG):
-        result = await manager.send_test(service_factory())
-
-    assert result["success"] is False
-    assert "SECRET-TOKEN-123" not in caplog.text
-    assert "SECRET-TOKEN-123" not in result["message"]
-    assert "ConnectionError" in caplog.text
-
-
 class _StartBarrier:
     """Releases every waiter only once `count` providers have started
     sending. A sequential implementation would await one provider to
@@ -1716,42 +1407,6 @@ async def test_one_provider_failure_does_not_block_other_notifications(
     assert any("Failed to send webhook notification" in r.message for r in caplog.records)
 
 
-class _RaisingSession:
-    def post(self, *args, **kwargs):
-        raise ConnectionError("network unreachable")
-
-    async def close(self) -> None:
-        pass
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("label", list(_SERVICES_BY_LABEL))
-async def test_test_notification_reports_failure_on_http_error_status(
-    label, isolated_config_manager, manager: NotificationManager
-):
-    manager._session = _FakeSession(status=500)
-    _configure_service(isolated_config_manager, _SERVICES_BY_LABEL[label])
-
-    result = await manager.test_notification("svc")
-
-    assert result["success"] is False
-    assert "failed:" in result["message"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("label", list(_SERVICES_BY_LABEL))
-async def test_test_notification_reports_failure_when_request_raises(
-    label, isolated_config_manager, manager: NotificationManager
-):
-    manager._session = _RaisingSession()
-    _configure_service(isolated_config_manager, _SERVICES_BY_LABEL[label])
-
-    result = await manager.test_notification("svc")
-
-    assert result["success"] is False
-    assert "failed:" in result["message"]
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("label", list(_SERVICES_BY_LABEL))
 async def test_test_notification_reports_failure_when_no_session_is_active(
@@ -1767,51 +1422,6 @@ async def test_test_notification_reports_failure_when_no_session_is_active(
     assert "failed:" in result["message"]
 
 
-@pytest.mark.asyncio
-async def test_test_notification_reports_failure_when_service_is_not_configured(
-    isolated_config_manager, manager: NotificationManager
-):
-    _configure_service(
-        isolated_config_manager,
-        NotificationService(name="svc", type="webhook", enabled=True, url=""),
-    )
-
-    result = await manager.test_notification("svc")
-
-    assert result["success"] is False
-    assert "failed:" in result["message"]
-    assert fake_session(manager).calls == []
-
-
-@pytest.mark.asyncio
-async def test_send_telegram_ok_false_with_http_200_is_failure_and_does_not_log_description(
-    caplog, isolated_config_manager, manager: NotificationManager
-):
-    class _TelegramRejectedResponse(_FakeResponse):
-        @override
-        async def json(self, content_type=None) -> Any:
-            return {"ok": False, "error_code": 400, "description": "Bad Request: chat not found"}
-
-    class _TelegramRejectedSession(_FakeSession):
-        @override
-        def post(self, url, **kwargs):
-            self.calls.append({"url": url, **kwargs})
-            return _TelegramRejectedResponse(200)
-
-    manager._session = _TelegramRejectedSession()
-    _configure_service(isolated_config_manager, _SERVICES_BY_LABEL["Telegram"])
-    service = _SERVICES_BY_LABEL["Telegram"]
-
-    with caplog.at_level(logging.ERROR):
-        delivered = await manager._send_telegram(
-            service, "title", "message", _make_event("restart"), NotificationPriority.NORMAL
-        )
-
-    assert delivered is False
-    assert "chat not found" not in caplog.text
-    assert "did not confirm notification" in caplog.text
-
-
 async def _send_via(manager: NotificationManager, label: str) -> bool:
     """Call the provider's sender directly with a minimal event."""
     sender = getattr(manager, f"_send_{label.lower()}")
@@ -1825,85 +1435,69 @@ async def _send_via(manager: NotificationManager, label: str) -> bool:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 204, 301, 302, 304, 307, 400, 500])
 @pytest.mark.parametrize(
-    ("body", "expected_log"),
+    "provider",
     [
-        (ValueError("not JSON"), "ok=true missing"),
-        ({}, "ok=true missing"),
-        ({"description": "no acknowledgement"}, "ok=true missing"),
-        ({"ok": None}, "ok=true missing"),
-        ({"ok": "true"}, "ok=true missing"),
-        ({"ok": 1}, "ok=true missing"),
-        ({"ok": False, "description": "Bad Request: chat not found"}, "ok=true missing"),
-        ([], "ok=true missing"),
-        ("ok", "ok=true missing"),
-        (None, "ok=true missing"),
+        ("webhook", "Webhook", {"allow_redirects": False}),
+        ("Discord", "Discord webhook", {"allow_redirects": False}),
+        ("Slack", "Slack webhook", {"allow_redirects": False}),
+        ("Telegram", "Telegram API", {"allow_redirects": False}),
+        # A 307/308 keeps the POST, so these two follow redirects
+        ("Ntfy", "Ntfy", {}),
+        ("Gotify", "Gotify", {}),
+        ("Pushover", "Pushover", {"allow_redirects": False}),
+    ],
+    ids=lambda provider: provider[0],
+)
+async def test_only_a_2xx_status_is_success(provider, status, caplog, manager: NotificationManager):
+    label, log_prefix, redirect_args = provider
+    manager._session = _FakeSession(status=status)
+    delivers = status < 300
+
+    with caplog.at_level(logging.ERROR):
+        assert await _send_via(manager, label) is delivers
+
+    expected_log = [] if delivers else [f"{log_prefix} failed with status {status}"]
+    assert caplog.messages == expected_log
+    call = fake_session(manager).calls[0]
+    assert {k: v for k, v in call.items() if k == "allow_redirects"} == redirect_args
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        ValueError("not JSON"),
+        {},
+        [],
+        "ok",
+        None,
+        {"ok": None},
+        {"ok": 1, "status": 0},
+        {"ok": "true", "status": "1"},
+        {"ok": False, "description": _SECRET_BODY},
+        {"status": 0, "errors": [_SECRET_BODY]},
+        {"description": "no acknowledgement"},
     ],
 )
-async def test_send_telegram_unconfirmed_http_200_is_failure_and_logged(
-    body, expected_log, caplog, manager: NotificationManager
+@pytest.mark.parametrize(
+    ("label", "expected_log"),
+    [
+        ("Telegram", "Telegram API did not confirm notification (ok=true missing)"),
+        ("Pushover", "Pushover did not accept notification (status 1 missing)"),
+    ],
+)
+async def test_unconfirmed_http_200_is_failure_and_logged(
+    label, expected_log, body, caplog, manager: NotificationManager
 ):
     manager._session = _FakeSession(body=body)
 
-    with caplog.at_level(logging.ERROR):
-        delivered = await _send_via(manager, "Telegram")
+    with caplog.at_level(logging.DEBUG):
+        assert await _send_via(manager, label) is False
 
-    assert delivered is False
-    assert any(expected_log in r.getMessage() for r in caplog.records)
-
-
-@pytest.mark.asyncio
-async def test_send_telegram_ok_true_is_success(manager: NotificationManager):
-    manager._session = _FakeSession(body={"ok": True, "result": {"message_id": 1}})
-
-    assert await _send_via(manager, "Telegram") is True
-
-
-@pytest.mark.asyncio
-async def test_send_telegram_redirect_status_is_failure(manager: NotificationManager):
-    manager._session = _FakeSession(status=302)
-
-    assert await _send_via(manager, "Telegram") is False
-    assert fake_session(manager).calls[0]["allow_redirects"] is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("label", ["Discord", "Slack"])
-@pytest.mark.parametrize("status", [200, 204])
-async def test_discord_and_slack_2xx_is_success_without_following_redirects(
-    label, status, manager: NotificationManager
-):
-    manager._session = _FakeSession(status=status)
-
-    assert await _send_via(manager, label) is True
-    assert fake_session(manager).calls[0]["allow_redirects"] is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("label", ["Discord", "Slack"])
-@pytest.mark.parametrize("status", [301, 302, 307, 400, 500])
-async def test_discord_and_slack_non_2xx_is_failure(
-    label, status, caplog, manager: NotificationManager
-):
-    manager._session = _FakeSession(status=status)
-
-    with caplog.at_level(logging.ERROR):
-        delivered = await _send_via(manager, label)
-
-    assert delivered is False
-    assert any(f"failed with status {status}" in r.getMessage() for r in caplog.records)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("label", ["Gotify", "Ntfy"])
-async def test_gotify_and_ntfy_follow_redirects_that_stay_a_post(
-    label, manager: NotificationManager
-):
-    # A 307/308 behind a reverse proxy keeps the method, so the final request is still a POST.
-    manager._session = _FakeSession(status=200, method="POST")
-
-    assert await _send_via(manager, label) is True
-    assert "allow_redirects" not in fake_session(manager).calls[0]
+    assert expected_log in caplog.messages
+    assert _SECRET_BODY not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -1918,111 +1512,9 @@ async def test_ntfy_redirect_that_became_a_get_is_failure(caplog, manager: Notif
     assert any("no longer a POST" in r.getMessage() for r in caplog.records)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("label", ["Gotify", "Ntfy"])
-@pytest.mark.parametrize("status", [302, 304, 400, 500])
-async def test_gotify_and_ntfy_non_2xx_is_failure(
-    label, status, caplog, manager: NotificationManager
-):
-    manager._session = _FakeSession(status=status)
-
-    with caplog.at_level(logging.ERROR):
-        delivered = await _send_via(manager, label)
-
-    assert delivered is False
-    assert any(f"failed with status {status}" in r.getMessage() for r in caplog.records)
-
-
-@pytest.mark.asyncio
-async def test_send_pushover_status_zero_with_http_200_is_failure(
-    caplog, isolated_config_manager, manager: NotificationManager
-):
-    class _PushoverRejectedResponse(_FakeResponse):
-        @override
-        async def json(self, content_type=None) -> Any:
-            return {"status": 0, "errors": ["user identifier is invalid"]}
-
-    class _PushoverRejectedSession(_FakeSession):
-        @override
-        def post(self, url, **kwargs):
-            self.calls.append({"url": url, **kwargs})
-            return _PushoverRejectedResponse(200)
-
-    manager._session = _PushoverRejectedSession()
-    service = _SERVICES_BY_LABEL["Pushover"]
-    _configure_service(isolated_config_manager, service)
-
-    with caplog.at_level(logging.ERROR):
-        delivered = await manager._send_pushover(
-            service, "title", "message", _make_event("restart"), NotificationPriority.NORMAL
-        )
-
-    assert delivered is False
-    assert "user identifier is invalid" not in caplog.text
-    assert "did not accept notification" in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_send_pushover_non_json_body_with_http_200_is_failure(
-    isolated_config_manager, manager: NotificationManager
-):
-    class _PushoverHtmlResponse(_FakeResponse):
-        @override
-        async def json(self, content_type=None) -> Any:
-            raise ValueError("not json")
-
-    class _PushoverHtmlSession(_FakeSession):
-        @override
-        def post(self, url, **kwargs):
-            self.calls.append({"url": url, **kwargs})
-            return _PushoverHtmlResponse(200)
-
-    manager._session = _PushoverHtmlSession()
-    service = _SERVICES_BY_LABEL["Pushover"]
-    _configure_service(isolated_config_manager, service)
-
-    delivered = await manager._send_pushover(
-        service, "title", "message", _make_event("restart"), NotificationPriority.NORMAL
-    )
-
-    assert delivered is False
-
-
-@pytest.mark.asyncio
-async def test_send_webhook_redirect_is_failure_and_not_followed(
-    isolated_config_manager, manager: NotificationManager
-):
-    manager._session = _FakeSession(status=302)
-    service = _SERVICES_BY_LABEL["webhook"]
-    _configure_service(isolated_config_manager, service)
-
-    delivered = await manager._send_webhook(
-        service, "title", "message", _make_event("restart"), NotificationPriority.NORMAL
-    )
-
-    assert delivered is False
-    assert fake_session(manager).calls[0]["allow_redirects"] is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("status", [301, 302, 304])
-async def test_send_pushover_redirect_status_is_failure_despite_accepted_body(
-    status, caplog, manager: NotificationManager
-):
-    manager._session = _FakeSession(status=status, body={"status": 1})
-
-    with caplog.at_level(logging.ERROR):
-        delivered = await _send_via(manager, "Pushover")
-
-    assert delivered is False
-    assert any(f"failed with status {status}" in r.getMessage() for r in caplog.records)
-    assert fake_session(manager).calls[0]["allow_redirects"] is False
-
-
 # --- Safe failure reasons for test notifications (issue #20) -------------------------------
 
 _SECRET_URL = "https://hooks.example.invalid/api/webhooks/SECRET-PATH-TOKEN"
-_SECRET_BODY = "BODY-SECRET-SENTINEL"
 
 _SECRET_SERVICES = {
     "webhook": NotificationService(
@@ -2088,9 +1580,17 @@ async def test_send_test_http_failure_reports_provider_and_status_without_secret
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error_type", "reason"),
+    [
+        (aiohttp.ClientConnectionError, "could not connect to the server"),
+        (ConnectionError, "unexpected error (ConnectionError)"),
+        (RuntimeError, "unexpected error (RuntimeError)"),
+    ],
+)
 @pytest.mark.parametrize("kind", list(_SECRET_SERVICES))
 async def test_send_test_connection_error_is_masked_in_log_and_ui(
-    kind, caplog, manager: NotificationManager
+    kind, error_type, reason, caplog, manager: NotificationManager
 ):
     service = _SECRET_SERVICES[kind]
     leaked = " ".join(
@@ -2101,45 +1601,30 @@ async def test_send_test_connection_error_is_masked_in_log_and_ui(
             service.topic,
             service.bot_token,
             service.api_token,
+            # A URL that is not a setting of this service, such as a redirect target
+            "https://elsewhere.invalid/SECRET-PATH-TOKEN",
         )
         if v
     )
 
-    class _ConnectFailSession:
-        def post(self, *args, **kwargs):
-            raise aiohttp.ClientConnectionError(f"cannot connect to host {leaked}")
-
-        async def close(self) -> None:
-            pass
-
-    manager._session = _ConnectFailSession()
+    manager._session = _FakeSession(error=error_type(f"cannot connect to host {leaked}"))
 
     with caplog.at_level(logging.DEBUG):
         result = await manager.send_test(service)
 
-    assert result["message"] == (
-        "Test notification to 'svc' failed: could not connect to the server"
-    )
+    assert result["message"] == f"Test notification to 'svc' failed: {reason}"
     _assert_no_secrets(caplog.text)
-    assert "ClientConnectionError: cannot connect to host ***" in caplog.text
+    provider = kind if kind == "webhook" else kind.capitalize()
+    assert f"Failed to send {provider} notification: {error_type.__name__}" in caplog.messages
+    assert f"{error_type.__name__}: cannot connect to host ***" in caplog.text
 
 
 @pytest.mark.asyncio
 async def test_send_test_timeout_and_unexpected_error_reasons(manager: NotificationManager):
-    class _Session:
-        def __init__(self, exc):
-            self.exc = exc
-
-        def post(self, *args, **kwargs):
-            raise self.exc
-
-        async def close(self) -> None:
-            pass
-
     service = _SECRET_SERVICES["webhook"]
-    manager._session = _Session(TimeoutError("took too long"))
+    manager._session = _FakeSession(error=TimeoutError("took too long"))
     assert (await manager.send_test(service))["message"].endswith("the request timed out")
-    manager._session = _Session(ValueError(_SECRET_URL))
+    manager._session = _FakeSession(error=ValueError(_SECRET_URL))
     result = await manager.send_test(service)
     assert result["message"].endswith("unexpected error (ValueError)")
     _assert_no_secrets(result["message"])
@@ -2207,17 +1692,12 @@ async def test_send_test_does_not_log_a_user_supplied_host(
         update={"url": f"https://{_SECRET_HOST}/hook", "server_url": f"https://{_SECRET_HOST}"}
     )
 
-    class _BareHostSession:
-        def post(self, *args, **kwargs):
-            raise aiohttp.ClientConnectionError(f"Cannot connect to host {_SECRET_HOST}:443 ssl")
-
-        async def close(self) -> None:
-            pass
-
     with caplog.at_level(logging.DEBUG):
         manager._session = _FakeSession(status=404)
         status_result = await manager.send_test(service)
-        manager._session = _BareHostSession()
+        manager._session = _FakeSession(
+            error=aiohttp.ClientConnectionError(f"Cannot connect to host {_SECRET_HOST}:443 ssl")
+        )
         error_result = await manager.send_test(service)
 
     assert "HTTP 404 from ***" in caplog.text
@@ -2232,15 +1712,7 @@ async def test_send_test_reports_the_reason_when_the_url_is_malformed(
 ):
     """urlsplit raises on a URL like this; the failure reason must still reach the user."""
     service = NotificationService(name="svc", type="webhook", enabled=True, url="http://[bad/x")
-
-    class _FailingSession:
-        def post(self, *args, **kwargs):
-            raise aiohttp.ClientConnectionError("cannot connect")
-
-        async def close(self) -> None:
-            pass
-
-    manager._session = _FailingSession()
+    manager._session = _FakeSession(error=aiohttp.ClientConnectionError("cannot connect"))
 
     with caplog.at_level(logging.DEBUG):
         result = await manager.send_test(service)

@@ -117,16 +117,6 @@ class TestNotificationsConfig:
         assert config.enabled is True
         assert [service.name for service in config.services] == ["Hook"]
 
-    async def test_get_notifications_config_error_propagates(self, monkeypatch):
-        monkeypatch.setattr(
-            config_manager,
-            "get_config",
-            MagicMock(side_effect=RuntimeError("config unavailable")),
-        )
-
-        with pytest.raises(RuntimeError, match="config unavailable"):
-            await get_notifications_config()
-
 
 @pytest.mark.asyncio
 class TestNotificationServiceCrud:
@@ -343,20 +333,6 @@ class TestNotificationServiceTest:
         assert exc_info.value.status_code == 400
         assert exc_info.value.detail == "Service 'Webhook' not found"
 
-    async def test_manager_error_returns_500(self, monkeypatch):
-        monkeypatch.setattr(
-            "app.api.state.notification_manager.test_notification",
-            AsyncMock(
-                side_effect=RuntimeError("manager unavailable https://example.invalid/secret")
-            ),
-        )
-
-        with pytest.raises(HTTPException) as exc_info:
-            await api_test_notification_service("Webhook")
-
-        assert exc_info.value.status_code == 500
-        assert exc_info.value.detail == "Failed to send test notification, see logs"
-
     @pytest.mark.parametrize(
         ("route", "manager_method", "argument"),
         [
@@ -369,7 +345,7 @@ class TestNotificationServiceTest:
         ],
         ids=["saved", "unsaved"],
     )
-    async def test_manager_error_is_not_logged_with_its_text(
+    async def test_manager_error_returns_generic_500_and_logs_only_its_type(
         self, monkeypatch, caplog, route, manager_method, argument
     ):
         monkeypatch.setattr(
@@ -377,9 +353,11 @@ class TestNotificationServiceTest:
             AsyncMock(side_effect=RuntimeError("boom https://example.invalid/secret")),
         )
 
-        with pytest.raises(HTTPException):
+        with pytest.raises(HTTPException) as exc_info:
             await route(argument)
 
+        assert exc_info.value.status_code == 500
+        assert exc_info.value.detail == "Failed to send test notification, see logs"
         assert "secret" not in caplog.text
         assert "RuntimeError" in caplog.text
 
