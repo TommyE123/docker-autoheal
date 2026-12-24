@@ -336,6 +336,7 @@ describe("ContainersPage", () => {
 
   describe("badges", () => {
     it.each([
+      ["running", "success"],
       ["exited", "danger"],
       ["paused", "warning"],
       ["restarting", "info"],
@@ -444,6 +445,20 @@ describe("ContainersPage", () => {
       );
     });
 
+    it("shows Yes only for monitored containers", async () => {
+      getContainers.mockResolvedValue({
+        data: [
+          containers[0],
+          { ...containers[0], id: "u1", name: "unwatched", monitored: false },
+        ],
+      });
+
+      renderWithQueryClient(<ContainersPage />);
+
+      await screen.findByText("unwatched");
+      expect(screen.getAllByText("Yes")).toHaveLength(1);
+    });
+
     it("shows the Quarantined badge only for quarantined containers", async () => {
       getContainers.mockResolvedValue({
         data: [
@@ -515,6 +530,8 @@ describe("ContainersPage", () => {
       await screen.findByText("web-app");
 
       const [selectAll, ...rows] = screen.getAllByRole("checkbox");
+      await user.click(rows[0]);
+      expect(selectAll).not.toBeChecked();
       await user.click(selectAll);
       rows.forEach((box) => expect(box).toBeChecked());
       expect(selectAll).toBeChecked();
@@ -558,6 +575,7 @@ describe("ContainersPage", () => {
 
       renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
+      getContainers.mockClear();
 
       await user.click(
         screen.getByRole("checkbox", { name: "Select web-app" }),
@@ -575,6 +593,11 @@ describe("ContainersPage", () => {
       expect(
         await screen.findByText(/disabled auto-heal for 1 container/i),
       ).toBeInTheDocument();
+      expect(
+        screen.getByRole("checkbox", { name: "Select web-app" }),
+      ).not.toBeChecked();
+      // Refetched without waiting for the next poll
+      await waitFor(() => expect(getContainers).toHaveBeenCalled());
     });
 
     it.each([
@@ -626,6 +649,23 @@ describe("ContainersPage", () => {
       );
     });
 
+    it("closes the confirmation from its close button without restarting", async () => {
+      const user = userEvent.setup();
+      getContainers.mockResolvedValue({ data: containers });
+
+      renderWithQueryClient(<ContainersPage />);
+      await screen.findByText("web-app");
+
+      await user.click(screen.getByRole("button", { name: "Restart web-app" }));
+      const dialog = screen.getByRole("dialog", { name: "Restart Container" });
+      await user.click(within(dialog).getByRole("button", { name: /close/i }));
+
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+      );
+      expect(restartContainer).not.toHaveBeenCalled();
+    });
+
     it("shows a success alert after a restart", async () => {
       const user = userEvent.setup();
       getContainers.mockResolvedValue({ data: containers });
@@ -633,6 +673,7 @@ describe("ContainersPage", () => {
 
       renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
+      getContainers.mockClear();
 
       await user.click(screen.getByRole("button", { name: "Restart web-app" }));
       expect(
@@ -643,6 +684,8 @@ describe("ContainersPage", () => {
       expect(
         await screen.findByText(/container "web-app" restarted/i),
       ).toBeInTheDocument();
+      // Refetched without waiting for the next poll
+      await waitFor(() => expect(getContainers).toHaveBeenCalled());
     });
 
     it("shows an error alert when a restart fails", async () => {
@@ -679,6 +722,7 @@ describe("ContainersPage", () => {
 
       renderWithQueryClient(<ContainersPage />);
       await screen.findByText("web-app");
+      getContainers.mockClear();
 
       await user.click(
         screen.getByRole("button", { name: "Unquarantine web-app" }),
@@ -694,6 +738,8 @@ describe("ContainersPage", () => {
       expect(
         await screen.findByText(/removed from quarantine/i),
       ).toBeInTheDocument();
+      // Refetched without waiting for the next poll
+      await waitFor(() => expect(getContainers).toHaveBeenCalled());
     });
 
     it("shows an error alert when unquarantining fails", async () => {
@@ -917,6 +963,27 @@ describe("ContainersPage", () => {
       expect(
         within(dialog).getByText("Exit Code:").nextSibling,
       ).toHaveTextContent("137");
+    });
+
+    it("shows the image and restart counts in the row and the details", async () => {
+      const user = userEvent.setup();
+      getContainers.mockResolvedValue({
+        data: [{ ...containers[0], restart_count: 7 }],
+      });
+      getContainerDetails.mockResolvedValue({
+        data: { ...details, restart_count: 8, recent_restart_count: 4 },
+      });
+
+      renderWithQueryClient(<ContainersPage />);
+      expect(await screen.findByText("nginx:latest")).toBeInTheDocument();
+      expect(screen.getByRole("cell", { name: "7" })).toBeInTheDocument();
+      await user.click(screen.getByText("web-app"));
+
+      const dialog = await screen.findByRole("dialog");
+      const value = (label) => within(dialog).getByText(label).nextSibling;
+      expect(value("Image:")).toHaveTextContent("nginx:latest");
+      expect(value("Restart Count:")).toHaveTextContent("8");
+      expect(value("Recent Restarts:")).toHaveTextContent("4");
     });
 
     it("omits the health section when the container has no health data", async () => {

@@ -166,6 +166,55 @@ describe("EventsPage", () => {
     expect(screen.getByText("Jan 3, 2024, 8:15:00 AM")).toBeInTheDocument();
   });
 
+  it("lists the newest event first with a colour for its outcome", async () => {
+    getEvents.mockResolvedValue({ data: multipleEvents });
+
+    renderWithQueryClient(<EventsPage />);
+
+    await screen.findByText("web-app");
+    expect(
+      screen
+        .getAllByRole("heading", { level: 6 })
+        .map((heading) => heading.textContent),
+    ).toEqual(["cache", "db", "web-app"]);
+    for (const [status, variant] of [
+      ["success", "success"],
+      ["failure", "danger"],
+      ["quarantined", "warning"],
+    ]) {
+      const badge = screen.getByText(status);
+      expect(badge).toHaveClass(`bg-${variant}`);
+      expect(badge.closest(".event-item")).toHaveClass(`border-${variant}`);
+    }
+  });
+
+  it.each([
+    [sampleEvents, "1 event will be permanently deleted"],
+    [multipleEvents, "3 events will be permanently deleted"],
+  ])("says how many events Clear All deletes", async (events, text) => {
+    const user = userEvent.setup();
+    getEvents.mockResolvedValue({ data: events });
+
+    renderWithQueryClient(<EventsPage />);
+    await screen.findByText("web-app");
+    await user.click(screen.getByRole("button", { name: /clear all/i }));
+
+    expect(screen.getByRole("dialog")).toHaveTextContent(text);
+  });
+
+  it("offers stopped containers in the container filter", async () => {
+    getEvents.mockResolvedValue({ data: [] });
+    getContainers.mockImplementation(async (includeStopped) => ({
+      data: includeStopped ? [{ id: "s1", name: "stopped-app" }] : [],
+    }));
+
+    renderWithQueryClient(<EventsPage />);
+
+    expect(
+      await screen.findByRole("option", { name: "stopped-app" }),
+    ).toBeInTheDocument();
+  });
+
   it("cancels clearing events without calling the API", async () => {
     const user = userEvent.setup();
     getEvents.mockResolvedValue({ data: sampleEvents });

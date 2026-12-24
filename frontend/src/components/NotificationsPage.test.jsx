@@ -184,6 +184,12 @@ describe("NotificationsPage", () => {
     const table = screen.getByRole("table");
     expect(within(table).getByText("Enabled")).toBeInTheDocument();
     expect(within(table).getByText("Disabled")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Test My Webhook" }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Test Disabled Slack" }),
+    ).toBeDisabled();
   });
 
   it("adds a new service successfully", async () => {
@@ -238,6 +244,9 @@ describe("NotificationsPage", () => {
       await screen.findByText(/notification service added successfully/i),
     ).toBeInTheDocument();
     expect(await screen.findByText("New Webhook")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
   });
 
   it("disables the add button while required fields are missing", async () => {
@@ -325,6 +334,32 @@ describe("NotificationsPage", () => {
         await within(dialog).findByText(/test send failed/i),
       ).toBeInTheDocument();
       expect(addNotificationService).not.toHaveBeenCalled();
+    });
+
+    it("does not log the credentials when a test fails", async () => {
+      const consoleError = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => {});
+      const user = userEvent.setup();
+      // A failed request may carry the request configuration, including the serialised body.
+      testUnsavedNotificationService.mockRejectedValue(
+        Object.assign(new Error("Request failed with status code 500"), {
+          config: { data: JSON.stringify({ url: "https://leak-check" }) },
+          response: { status: 500, data: { detail: "Server error" } },
+        }),
+      );
+      const dialog = await openAddDialog(user);
+      await fillWebhook(user, dialog);
+
+      await user.click(within(dialog).getByRole("button", { name: "Test" }));
+
+      expect(
+        await within(dialog).findByText("Server error"),
+      ).toBeInTheDocument();
+      expect(consoleError).toHaveBeenCalled();
+      expect(JSON.stringify(consoleError.mock.calls)).not.toContain(
+        "leak-check",
+      );
     });
 
     it("falls back to a generic message when the failure detail is not a string", async () => {
@@ -492,6 +527,8 @@ describe("NotificationsPage", () => {
       const dialog = await screen.findByRole("dialog", {
         name: "Edit Notification Service",
       });
+      expect(within(dialog).getByLabelText("Service Name *")).toBeDisabled();
+      expect(within(dialog).getByLabelText("Service Type *")).toBeDisabled();
       await user.click(within(dialog).getByRole("button", { name: "Test" }));
 
       await waitFor(() =>
@@ -538,6 +575,7 @@ describe("NotificationsPage", () => {
     expect(
       await screen.findByText(/service already exists/i),
     ).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
   // Issue #264 fix: the Add/Update button is now also gated on the selected
@@ -621,6 +659,29 @@ describe("NotificationsPage", () => {
     await user.type(screen.getByLabelText("Chat ID *"), "456");
     expect(addButton).toBeEnabled();
   });
+
+  it.each([
+    ["gotify", "Server URL *", "https://gotify.local", "App Token *"],
+    ["pushover", "User Key *", "user-key", "API Token *"],
+  ])(
+    "requires the token of a %s service",
+    async (type, otherLabel, otherValue, tokenLabel) => {
+      const user = userEvent.setup();
+      getNotificationsConfig.mockResolvedValue({ data: config });
+
+      render(<NotificationsPage />);
+      await screen.findByText(/notifications are disabled/i);
+      await user.click(screen.getByRole("button", { name: /add service/i }));
+      await user.type(screen.getByLabelText("Service Name *"), "No token");
+      await user.selectOptions(screen.getByLabelText("Service Type *"), type);
+      await user.type(screen.getByLabelText(otherLabel), otherValue);
+
+      const addButton = screen.getByRole("button", { name: /^add service$/i });
+      expect(addButton).toBeDisabled();
+      await user.type(screen.getByLabelText(tokenLabel), "token");
+      expect(addButton).toBeEnabled();
+    },
+  );
 
   // Guards against a new entry in the service type dropdown being added without a
   // matching REQUIRED_FIELDS_BY_TYPE entry, which would silently fall back to
@@ -1448,6 +1509,14 @@ describe("NotificationsPage", () => {
 
     it("sends the access token for an ntfy service", async () => {
       const user = await openAddModal("ntfy", "Ntfy");
+      expect(screen.getByLabelText("Password (optional)")).toHaveAttribute(
+        "type",
+        "password",
+      );
+      expect(screen.getByLabelText("Access token (optional)")).toHaveAttribute(
+        "type",
+        "password",
+      );
       await user.type(screen.getByLabelText("Topic *"), "alerts");
       await user.type(
         screen.getByLabelText("Access token (optional)"),
