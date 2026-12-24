@@ -349,3 +349,24 @@ def test_readonly_hook_points_graphql_commands_to_gh_api(command):
 def test_readonly_hook_allows_read_only_commands(command):
     result = _run_hook("readonly-bash.sh", {"tool_input": {"command": command}})
     assert result.returncode == 0, result.stderr
+
+
+@requires_jq
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf x",
+        "git push",
+        "gh pr merge 1",
+        "gh api -X DELETE repos/o/r/git/refs/heads/x",
+        "gh api repos/o/r/issues -f title=x",
+        "gh api repos/o/r/issues --input body.json",
+        "git diff --output=out.txt",
+        "git log\nrm -rf x",
+    ],
+)
+def test_readonly_hook_blocks_commands_that_can_change_things(command):
+    # The hook only reads the command text; nothing here is ever executed.
+    result = _run_hook("readonly-bash.sh", {"tool_input": {"command": command}})
+    assert result.returncode == 2
+    assert "Blocked by readonly-bash hook" in result.stderr

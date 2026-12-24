@@ -308,6 +308,43 @@ def test_format_notification_maps_event_type_to_title_and_priority(
     assert priority == NotificationPriority.NORMAL
 
 
+@pytest.mark.parametrize(
+    ("event_type", "title", "priority"),
+    [
+        ("restart", "Container Restarted", NotificationPriority.NORMAL),
+        ("quarantine", "Container Quarantined", NotificationPriority.HIGH),
+        ("unquarantine", "Container Unquarantined", NotificationPriority.NORMAL),
+        ("auto_unquarantine", "Container Auto-Unquarantined", NotificationPriority.NORMAL),
+        ("auto_monitor", "Container Auto-Monitored", NotificationPriority.LOW),
+        ("health_check_skipped", "Health Check Skipped", NotificationPriority.NORMAL),
+    ],
+)
+def test_format_notification_text_for_each_event_type(
+    manager: NotificationManager, event_type, title, priority
+):
+    event = AutoHealEvent(
+        # Day and month differ, so swapping them changes the text
+        timestamp=datetime(2026, 3, 9, 8, 7, 6, tzinfo=UTC),
+        container_id="abc123",
+        container_name="web",
+        event_type=event_type,
+        restart_count=4,
+        status="failure",
+        message="Restart failed",
+    )
+
+    assert manager._format_notification(event) == (
+        title,
+        "**Container:** web\n"
+        f"**Event:** {event_type}\n"
+        "**Status:** failure\n"
+        "**Restart Count:** 4\n"
+        "**Time:** 2026-03-09 08:07:06 UTC\n"
+        "**Message:** Restart failed",
+        priority,
+    )
+
+
 @pytest.mark.asyncio
 async def test_send_discord_builds_embed_payload(
     isolated_config_manager, manager: NotificationManager

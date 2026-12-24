@@ -640,10 +640,17 @@ describe("ConfigPage", () => {
       window.URL.revokeObjectURL = vi.fn();
     });
 
-    it("shows a success alert when export succeeds", async () => {
+    it("downloads the exported config and shows a success alert", async () => {
       const user = userEvent.setup();
+      const exported = { monitor: { interval_seconds: 99 } };
       getConfig.mockResolvedValue({ data: config });
-      exportConfig.mockResolvedValue({ data: config });
+      exportConfig.mockResolvedValue({ data: exported });
+      let download;
+      const click = vi
+        .spyOn(HTMLAnchorElement.prototype, "click")
+        .mockImplementation(function () {
+          download = { href: this.href, name: this.download };
+        });
 
       render(<ConfigPage />);
       await screen.findByText(/configuration export\/import/i);
@@ -655,7 +662,13 @@ describe("ConfigPage", () => {
       expect(
         await screen.findByText(/configuration exported successfully/i),
       ).toBeInTheDocument();
-      expect(window.URL.createObjectURL).toHaveBeenCalled();
+      expect(download.href).toBe("blob:mock-url");
+      expect(download.name).toMatch(
+        /^autoheal-config-\d{4}-\d{2}-\d{2}\.json$/,
+      );
+      const blob = window.URL.createObjectURL.mock.calls[0][0];
+      expect(JSON.parse(await blob.text())).toEqual(exported);
+      click.mockRestore();
     });
 
     it("shows an alert when export fails", async () => {
@@ -681,7 +694,7 @@ describe("ConfigPage", () => {
       type: "application/json",
     });
 
-    it("shows a success alert and refreshes the configuration when import succeeds", async () => {
+    it("imports the chosen file, refreshes the configuration and resets the input", async () => {
       const user = userEvent.setup();
       getConfig.mockResolvedValue({ data: config });
       importConfig.mockResolvedValue({});
@@ -696,6 +709,9 @@ describe("ConfigPage", () => {
         await screen.findByText(/configuration imported successfully/i),
       ).toBeInTheDocument();
       await waitForCalledTimes(getConfig, 2);
+      expect(importConfig).toHaveBeenCalledWith(importFile);
+      // Reset, so that choosing the same file again imports it again
+      expect(fileInput.value).toBe("");
     });
 
     it("shows an alert when import fails", async () => {
