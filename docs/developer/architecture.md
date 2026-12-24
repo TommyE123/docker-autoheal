@@ -186,13 +186,25 @@ keyed by the per-service stable identifier.
 
 ## Notifications
 
-`NotificationManager` runs an async worker consuming a queue, so a slow or failing
-notification endpoint never blocks the monitoring loop. `MonitoringEngine`, `AutoDiscovery`
-(for `auto_monitor` events) and the API layer call
-`notification_manager.send_event_notification()` after logging an event;
-the manager checks `notifications.enabled` and the event filter before queuing, then
-dispatches to each configured service by type (`app/notifications/notification_manager.py`
-has one `_send_<service>` method per supported service type).
+`MonitoringEngine`, `AutoDiscovery` (for `auto_monitor` events) and the API layer call
+`notification_manager.send_event_notification()` after logging an event. The manager
+(`app/notifications/notification_manager.py`) checks `notifications.enabled` and the event
+filter, then queues the event, so sending never blocks the monitoring loop.
+
+One worker task takes events off that queue and adds each one to a separate queue, or lane, for
+every enabled service. It never waits for a send, so a slow or failing service delays only its
+own notifications:
+
+- **Lanes:** each lane has its own task, which sends one event at a time, in order, through the
+  service type's `_send_<service>` method. Lanes are keyed by service name, so services that share
+  a name share a lane. A lane and its task end when no events are left.
+- **Limit:** a lane holds at most `MAX_PENDING_PER_SERVICE` events, including the one being sent.
+  When it is full, the oldest waiting event is dropped with a warning.
+- **Configuration changes:** the service's settings are read when an event is sent. Waiting events
+  use the latest settings and are discarded if the service was removed, disabled or renamed.
+- **Shutdown:** `stop()` refuses new events, then gives the worker and all lanes one shared
+  `SHUTDOWN_DRAIN_TIMEOUT_SECONDS` to finish. It cancels what is left and logs how many
+  notifications were dropped, counting an event once for each lane that still held it.
 
 ## Frontend
 

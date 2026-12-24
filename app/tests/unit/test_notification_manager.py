@@ -12,13 +12,14 @@ the background worker drains the queue.
 import asyncio
 import base64
 import logging
-from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any, override
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import urlsplit
 
 import aiohttp
 import pytest
+import pytest_asyncio
 
 from app.config.config_manager import AutoHealEvent, NotificationService
 from app.notifications.notification_manager import (
@@ -815,40 +816,34 @@ async def test_test_notification_reports_failure_for_unsupported_type(
 
 
 @pytest.mark.asyncio
-async def test_notification_worker_recovers_after_processing_error(
-    monkeypatch, isolated_config_manager, manager
+async def test_lane_recovers_after_processing_error(
+    caplog, monkeypatch, isolated_config_manager, manager
 ):
-    """A failure processing one queued event must not stop the worker loop."""
+    """A failure processing one event must not stop the service's later events."""
     _configure_webhook(isolated_config_manager)
 
     calls: list[AutoHealEvent] = []
     real_process = manager._process_notification
 
-    async def flaky_process(event):
+    async def flaky_process(event, service_name):
         calls.append(event)
         if len(calls) == 1:
             raise RuntimeError("boom")
-        await real_process(event)
+        await real_process(event, service_name)
 
     monkeypatch.setattr(manager, "_process_notification", flaky_process)
 
-    manager._running = True
-    await manager._notification_queue.put(_make_event("restart"))
-    await manager._notification_queue.put(_make_event("restart"))
-    worker = asyncio.create_task(manager._notification_worker(manager._notification_queue))
-
-    for _ in range(200):
-        if len(fake_session(manager).calls) >= 1:
-            break
-        await asyncio.sleep(0.01)
-
-    manager._running = False
-    worker.cancel()
-    with suppress(asyncio.CancelledError):
-        await worker
+    manager._dispatch(_make_event("restart"))
+    manager._dispatch(_make_event("restart"))
+    with caplog.at_level(logging.ERROR):
+        await asyncio.wait(manager._lane_tasks, timeout=5)
 
     assert len(calls) == 2
     assert len(fake_session(manager).calls) == 1
+    (record,) = [r for r in caplog.records if r.getMessage() == "Error sending notification"]
+    assert record.exc_info is not None
+    assert record.exc_info[0] is RuntimeError
+    assert manager._lanes == {}
 
 
 @pytest.mark.asyncio
@@ -864,6 +859,7 @@ async def test_notification_worker_delivers_queued_events_then_exits_on_shutdown
         worker = asyncio.create_task(manager._notification_worker(queue))
         queue.shutdown()
         await asyncio.wait_for(worker, timeout=5)
+        await asyncio.wait(manager._lane_tasks, timeout=5)
 
     assert len(fake_session(manager).calls) == 1
     assert queue.empty()
@@ -879,12 +875,12 @@ async def test_notification_worker_processes_the_queue_argument(monkeypatch, man
     await manager._notification_queue.put(manager_event)
     queue.shutdown()
     manager._notification_queue.shutdown()
-    process_notification = AsyncMock()
-    monkeypatch.setattr(manager, "_process_notification", process_notification)
+    dispatch = MagicMock()
+    monkeypatch.setattr(manager, "_dispatch", dispatch)
 
     await manager._notification_worker(queue)
 
-    process_notification.assert_awaited_once_with(queued_event)
+    dispatch.assert_called_once_with(queued_event)
     assert queue.empty()
     assert manager._notification_queue.qsize() == 1
     manager._notification_queue.shutdown(immediate=True)
@@ -939,7 +935,7 @@ class _GatedSession(_FakeAiohttpSession):
         self.completed: list[str] = []
 
     @override
-    def post(self, url, **kwargs):
+    def post(self, url, **kwargs) -> _FakeResponse:
         return _GatedResponse(self, kwargs["json"]["event"]["container_name"])
 
 
@@ -982,6 +978,173 @@ async def _wait_until(predicate) -> None:
             return
         await asyncio.sleep(0.01)
     raise AssertionError("condition not reached")
+
+
+class _HungHostSession(_GatedSession):
+    """Sends to a host starting with "hung" wait for `release`; other hosts answer at once.
+
+    `started` and `completed` hold ``"<host> <container name>"``.
+    """
+
+    @override
+    def post(self, url, **kwargs) -> _FakeResponse:
+        host = urlsplit(url).hostname or ""
+        name = f"{host} {kwargs['json']['event']['container_name']}"
+        if host.startswith("hung"):
+            return _GatedResponse(self, name)
+        self.completed.append(name)
+        return _FakeResponse()
+
+
+def _webhook(name: str, host: str) -> NotificationService:
+    return NotificationService(name=name, type="webhook", url=f"https://{host}/")
+
+
+def _set_services(isolated_config_manager, *services: NotificationService) -> None:
+    config = isolated_config_manager.get_config()
+    config.notifications.services = list(services)
+    isolated_config_manager.update_config(config)
+
+
+@pytest_asyncio.fixture
+async def hung_and_ok(monkeypatch, isolated_config_manager):
+    """A started manager with one hung and one working service, and its session."""
+    session = _HungHostSession()
+    instance = await _started_manager(monkeypatch, isolated_config_manager, session)
+    monkeypatch.setattr(instance, "SHUTDOWN_DRAIN_TIMEOUT_SECONDS", 0.1)
+    _set_services(isolated_config_manager, _webhook("hung", "hung"), _webhook("ok", "ok"))
+    yield instance, session
+    await instance.stop()
+
+
+@pytest.mark.asyncio
+async def test_hung_service_does_not_delay_others_and_each_keeps_its_order(hung_and_ok):
+    """A service that never answers holds up only its own events (#538)."""
+    instance, session = hung_and_ok
+    for name in ("1", "2", "3"):
+        await instance.send_event_notification(_named_event(name))
+
+    await _wait_until(lambda: len(session.completed) == 3)
+    assert session.completed == ["ok 1", "ok 2", "ok 3"]
+    assert session.started == ["hung 1"]  # one send at a time
+    assert {task.get_name() for task in instance._lane_tasks} == {"notification-lane"}
+
+    session.release.set()
+    await _wait_until(lambda: not instance._lanes)
+    assert session.completed[3:] == ["hung 1", "hung 2", "hung 3"]
+
+
+@pytest.mark.asyncio
+async def test_stop_counts_only_the_hung_service_and_restart_works(caplog, hung_and_ok):
+    instance, session = hung_and_ok
+    for name in ("1", "2", "3"):
+        await instance.send_event_notification(_named_event(name))
+    with caplog.at_level(logging.WARNING):
+        await asyncio.wait_for(instance.stop(), timeout=5)
+
+    assert session.completed == ["ok 1", "ok 2", "ok 3"]
+    assert "stopped with 3 undelivered notification(s) dropped" in caplog.text
+
+    session.release.set()
+    await instance.start()
+    await instance.send_event_notification(_named_event("4"))
+    await _wait_until(lambda: len(session.completed) == 5)
+    assert sorted(session.completed[3:]) == ["hung 4", "ok 4"]
+
+
+@pytest.mark.parametrize(
+    ("services", "expected"),
+    [
+        ([], []),
+        ([_webhook("hung", "hung").model_copy(update={"enabled": False})], []),
+        ([_webhook("hung", "moved")], ["moved 2"]),
+    ],
+    ids=["removed", "disabled", "changed"],
+)
+@pytest.mark.asyncio
+async def test_waiting_events_follow_service_changes(
+    isolated_config_manager, hung_and_ok, services, expected
+):
+    instance, session = hung_and_ok
+    _set_services(isolated_config_manager, _webhook("hung", "hung"))
+    await instance.send_event_notification(_named_event("1"))
+    await instance.send_event_notification(_named_event("2"))
+    await _wait_until(lambda: session.started)
+
+    _set_services(isolated_config_manager, *services)
+    session.release.set()
+    await _wait_until(lambda: not instance._lanes)
+
+    assert session.completed == ["hung 1", *expected]
+
+
+@pytest.mark.asyncio
+async def test_service_added_while_another_is_hung_gets_new_events(
+    isolated_config_manager, hung_and_ok
+):
+    instance, session = hung_and_ok
+    _set_services(isolated_config_manager, _webhook("hung", "hung"))
+    await instance.send_event_notification(_named_event("1"))
+    await _wait_until(lambda: session.started)
+
+    # Two services that share a name each get the event once
+    added = [_webhook("new", "new-a"), _webhook("new", "new-b")]
+    _set_services(isolated_config_manager, _webhook("hung", "hung"), *added)
+    await instance.send_event_notification(_named_event("2"))
+    await _wait_until(lambda: len(session.completed) == 2)
+
+    assert session.completed == ["new-a 2", "new-b 2"]
+
+
+@pytest.mark.asyncio
+async def test_full_lane_drops_the_oldest_waiting_event(caplog, monkeypatch, hung_and_ok):
+    instance, session = hung_and_ok
+    monkeypatch.setattr(instance, "MAX_PENDING_PER_SERVICE", 3)
+    with caplog.at_level(logging.WARNING):
+        for name in ("1", "2", "3"):
+            await instance.send_event_notification(_named_event(name))
+        await _wait_until(lambda: len(session.completed) == 3)
+        assert "Too many" not in caplog.text
+        await instance.send_event_notification(_named_event("4"))
+        await _wait_until(lambda: len(session.completed) == 4)
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == ["Too many notifications waiting for 'hung'; dropped the oldest one"]
+    session.release.set()
+    await _wait_until(lambda: not instance._lanes)
+    # "1" was already being sent, so "2" was the oldest one waiting
+    assert session.completed[4:] == ["hung 1", "hung 3", "hung 4"]
+
+
+@pytest.mark.asyncio
+async def test_burst_starts_sending_the_first_event_before_adding_more(
+    monkeypatch, isolated_config_manager, manager
+):
+    """A full lane keeps its first event, so that one must really be in progress by then."""
+    _configure_webhook(isolated_config_manager)
+
+    async def hang(*_args):
+        await asyncio.Event().wait()
+
+    process_notification = AsyncMock(side_effect=hang)
+    monkeypatch.setattr(manager, "_process_notification", process_notification)
+    started_before_dispatch: list[int] = []
+    real_dispatch = manager._dispatch
+
+    def recording_dispatch(event):
+        started_before_dispatch.append(process_notification.call_count)
+        real_dispatch(event)
+
+    monkeypatch.setattr(manager, "_dispatch", recording_dispatch)
+    for name in ("1", "2", "3"):
+        await manager._notification_queue.put(_named_event(name))
+    manager._notification_queue.shutdown()
+
+    await asyncio.wait_for(manager._notification_worker(manager._notification_queue), timeout=5)
+    for task in manager._lane_tasks:
+        task.cancel()
+
+    assert started_before_dispatch == [0, 1, 1]
 
 
 @pytest.mark.asyncio
@@ -1114,6 +1277,47 @@ async def test_stop_drain_is_bounded_and_logs_dropped_count(
 
 
 @pytest.mark.asyncio
+async def test_stop_counts_and_discards_events_the_worker_has_not_handed_out(
+    caplog, monkeypatch, isolated_config_manager
+):
+    """Events can still be in the main queue when the worker is backing off after an error."""
+    instance = await _started_manager(monkeypatch, isolated_config_manager, _GatedSession())
+    monkeypatch.setattr(instance, "SHUTDOWN_DRAIN_TIMEOUT_SECONDS", 0.1)
+    fast_sleep = asyncio.sleep
+
+    async def sleep_holding_the_back_off(delay):
+        await (asyncio.Event().wait() if delay == 1 else fast_sleep(delay))
+
+    monkeypatch.setattr(asyncio, "sleep", sleep_holding_the_back_off)
+    dispatch = MagicMock(side_effect=RuntimeError("boom"))
+    monkeypatch.setattr(instance, "_dispatch", dispatch)
+    for name in ("fails", "waiting-1", "waiting-2"):
+        await instance.send_event_notification(_named_event(name))
+    await _wait_until(lambda: dispatch.called)
+
+    with caplog.at_level(logging.WARNING):
+        await asyncio.wait_for(instance.stop(), timeout=5)
+
+    assert dispatch.call_count == 1
+    assert "stopped with 2 undelivered notification(s) dropped" in caplog.text
+    assert instance._notification_queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_sends_time_out_after_30_seconds(monkeypatch):
+    """The limit on how long a hung service holds up its own next event."""
+    session_class = MagicMock(return_value=_FakeAiohttpSession())
+    monkeypatch.setattr(
+        "app.notifications.notification_manager.aiohttp.ClientSession", session_class
+    )
+    instance = NotificationManager()
+    await instance.start()
+    await instance.stop()
+
+    assert session_class.call_args.kwargs["timeout"].total == 30
+
+
+@pytest.mark.asyncio
 async def test_events_dropped_by_timed_out_stop_are_not_sent_after_restart(
     monkeypatch, isolated_config_manager
 ):
@@ -1155,6 +1359,8 @@ async def test_cancelled_stop_still_releases_worker_and_session(
     assert instance._running is False
     assert instance._worker_task is not None
     assert instance._worker_task.done()
+    assert instance._lanes == {}
+    assert not [t for t in asyncio.all_tasks() if t.get_name() == "notification-lane"]
     assert session.closed is True
     assert instance._session is None
 
@@ -1263,37 +1469,36 @@ async def test_worker_backs_off_one_second_after_a_failure_once_the_item_is_done
 ):
     """A failed notification is marked done first, then the worker waits 1 s, once.
     The worker keeps going and delivers the next event."""
-    sleeps: list[tuple[float | None, bool]] = []
+    sleeps: list[float] = []
     real_sleep = asyncio.sleep
+    queue = manager._notification_queue
 
     async def recording_sleep(delay, *args):
-        sleeps.append((delay, manager._in_flight))
+        if delay == 1:
+            sleeps.append(delay)
+            # join() returns during the back-off only if the failed item was marked done first
+            await asyncio.wait_for(queue.join(), timeout=1)
+            await queue.put(_named_event("second"))
+            queue.shutdown()
         await real_sleep(0)
 
     monkeypatch.setattr("app.notifications.notification_manager.asyncio.sleep", recording_sleep)
 
     processed: list[str] = []
 
-    async def flaky_process(event):
+    def flaky_dispatch(event):
         processed.append(event.container_name)
         if len(processed) == 1:
             raise RuntimeError("boom")
 
-    monkeypatch.setattr(manager, "_process_notification", flaky_process)
+    monkeypatch.setattr(manager, "_dispatch", flaky_dispatch)
 
-    queue = manager._notification_queue
     await queue.put(_named_event("first"))
-    await queue.put(_named_event("second"))
-    worker = asyncio.create_task(manager._notification_worker(queue))
-    queue.shutdown()
-    await asyncio.wait_for(worker, timeout=5)
+    await asyncio.wait_for(manager._notification_worker(queue), timeout=5)
 
     assert processed == ["first", "second"]
-    # (delay, was an item still in flight when the worker backed off)
-    assert [entry for entry in sleeps if entry[0] == 1] == [(1, False)]
+    assert sleeps == [1]
     assert queue.empty()
-    # join() returns only if the failed item was marked done too
-    await asyncio.wait_for(queue.join(), timeout=1)
 
 
 @pytest.mark.asyncio

@@ -223,12 +223,12 @@ class TestErrorsLoggedWithTraceback:
     async def test_notification_worker_error(self, caplog, monkeypatch):
         manager = NotificationManager()
 
-        async def failing_process(event):
+        def failing_dispatch(event):
             # Ends the worker once this event is handled
             manager._notification_queue.shutdown()
             raise RuntimeError("cannot notify")
 
-        monkeypatch.setattr(manager, "_process_notification", failing_process)
+        monkeypatch.setattr(manager, "_dispatch", failing_dispatch)
         await manager._notification_queue.put(_make_event("restart"))
 
         await manager._notification_worker(manager._notification_queue)
