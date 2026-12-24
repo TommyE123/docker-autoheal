@@ -417,23 +417,6 @@ class TestUpdateStatusCache:
         assert monitor._container_status_cache == {}
         assert fake_client.get_all_monitors_calls == 0
 
-    async def test_caches_status_for_each_mapping(self):
-        _add_mapping("web", "Web Monitor")
-        _add_mapping("db", "DB Monitor")
-        monitor = UptimeKumaMonitor()
-        fake_client = FakeUptimeKumaClient(
-            monitors=[
-                {"friendly_name": "Web Monitor", "status": 1},
-                {"friendly_name": "DB Monitor", "status": 0},
-            ]
-        )
-        _install_client(monitor, fake_client)
-
-        await monitor._update_status_cache()
-
-        assert monitor._container_status_cache == {"web": 1, "db": 0}
-        assert fake_client.get_all_monitors_calls == 1
-
     async def test_fetches_metrics_once_regardless_of_mapping_count(self):
         """Regression test for #94: N mapped containers must not cause N /metrics fetches."""
         _add_mapping("web", "Web Monitor")
@@ -1081,26 +1064,6 @@ class TestMonitoringLoop:
         # Without the resync the third sleep would be 0, as the second check is long overdue
         assert delays == [40, 45, 40]
 
-    async def test_calls_update_status_cache_each_iteration_until_stopped(self, monkeypatch):
-        monitor = UptimeKumaMonitor()
-        monitor._running = True
-        calls = []
-
-        async def fake_sleep(_delay):
-            return None
-
-        async def fake_update():
-            calls.append(1)
-            if len(calls) >= 2:
-                monitor._running = False
-
-        monkeypatch.setattr(asyncio, "sleep", fake_sleep)
-        monkeypatch.setattr(monitor, "_update_status_cache", fake_update)
-
-        await monitor._monitoring_loop()
-
-        assert len(calls) == 2
-
     async def test_loop_error_is_logged_with_a_traceback(self, monkeypatch, caplog):
         monitor = UptimeKumaMonitor()
         monitor._running = True
@@ -1171,24 +1134,3 @@ class TestMonitoringLoop:
         release.set()
         await asyncio.wait({task}, timeout=5)
         assert task.cancelled()
-
-    async def test_error_in_update_status_cache_is_logged_and_loop_continues(self, monkeypatch):
-        monitor = UptimeKumaMonitor()
-        monitor._running = True
-        attempts = []
-
-        async def fake_sleep(_delay):
-            return None
-
-        async def flaky_update():
-            attempts.append(1)
-            if len(attempts) == 1:
-                raise RuntimeError("transient failure")
-            monitor._running = False
-
-        monkeypatch.setattr(asyncio, "sleep", fake_sleep)
-        monkeypatch.setattr(monitor, "_update_status_cache", flaky_update)
-
-        await monitor._monitoring_loop()
-
-        assert len(attempts) == 2

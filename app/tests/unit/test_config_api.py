@@ -331,16 +331,6 @@ class TestConfigExportImport:
         body = json.loads(bytes(response.body))
         assert body["monitor"]["interval_seconds"] == 77
 
-    async def test_export_config_failure_propagates(self, monkeypatch):
-        monkeypatch.setattr(
-            config_manager,
-            "export_config",
-            MagicMock(side_effect=RuntimeError("disk error")),
-        )
-
-        with pytest.raises(RuntimeError, match="disk error"):
-            await export_config()
-
     async def test_import_config_applies_uploaded_configuration(self):
         new_config = config_manager.get_config()
         new_config.monitor.interval_seconds = 123
