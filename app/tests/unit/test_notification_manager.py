@@ -1423,8 +1423,8 @@ async def test_stop_when_not_running_is_a_noop():
 # ---------------------------------------------------------------------------
 # Gap-fill: missing credentials, HTTP failures and request exceptions for
 # providers not already covered above (webhook 4xx/5xx + exception, telegram
-# missing-config, and every provider's payload/priority shape already have
-# dedicated tests further up this file).
+# missing-config). Each provider's exact payload and priority shape is pinned in
+# test_notification_contracts.py.
 # ---------------------------------------------------------------------------
 
 
