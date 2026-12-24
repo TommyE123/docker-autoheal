@@ -136,6 +136,14 @@ class TestQuarantinedContainerChecks:
         assert config_manager.get_restart_count("web", 600) == 0
         assert engine._recovery.backoff_delays["web"] == 10  # reset to initial_seconds
         assert event_types() == ["auto_unquarantine"]
+        event = config_manager.get_events()[0]
+        assert event.container_name == "web (web)"
+        assert event.container_id == container.id
+        assert event.status == "success"
+        assert event.message == (
+            "Container automatically removed from quarantine - auto-healed and now healthy"
+        )
+        assert event.restart_count == 0
 
     async def test_single_running_check_does_not_unquarantine(self, engine, docker_client):
         """A crash-looping container is running between crashes; one snapshot is not recovery."""

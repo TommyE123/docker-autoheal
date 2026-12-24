@@ -878,6 +878,7 @@ class TestNameKeyedCustomChecks:
         assert needs_restart is True
         assert reason == "Custom health check failed (exec)"
         assert "was not applied to container stack-web-1" in caplog.text
+        assert "is also the stable identifier of other," in caplog.text
 
     async def test_owner_keeps_its_own_check(self, engine, docker_client):
         """The container whose stable ID is the key still gets the check."""
