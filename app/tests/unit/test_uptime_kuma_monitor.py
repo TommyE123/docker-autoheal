@@ -74,27 +74,42 @@ class TestStart:
         assert monitor.client is None
         assert monitor._running is False
 
-    async def test_enabled_but_unconfigured_leaves_client_unset(self):
+    @pytest.mark.parametrize(
+        ("server_url", "api_token"),
+        [("", ""), ("http://kuma.example", ""), ("", "token")],
+        ids=["neither", "url-only", "token-only"],
+    )
+    async def test_enabled_but_unconfigured_leaves_client_unset(
+        self, monkeypatch, server_url, api_token
+    ):
         config = config_manager.get_config()
         config.uptime_kuma.enabled = True
+        config.uptime_kuma.server_url = server_url
+        config.uptime_kuma.api_token = api_token
         config_manager.update_config(config)
+        client_class = _patch_client(monkeypatch, FakeUptimeKumaClient())
         monitor = UptimeKumaMonitor()
 
         await monitor.start()
 
+        client_class.assert_not_called()
         assert monitor.client is None
         assert monitor._running is False
 
     async def test_successful_connect_builds_cache_and_starts_loop(self, monkeypatch):
         _enable_uptime_kuma()
+        config = config_manager.get_config()
+        config.uptime_kuma.username = "user"
+        config_manager.update_config(config)
         fake_client = FakeUptimeKumaClient(
             connect_result=True, monitors=[{"friendly_name": "web", "status": 1}]
         )
-        _patch_client(monkeypatch, fake_client)
+        client_class = _patch_client(monkeypatch, fake_client)
         monitor = UptimeKumaMonitor()
 
         await monitor.start()
 
+        client_class.assert_called_once_with("http://kuma.example", "token", "user")
         assert monitor.client is fake_client
         assert monitor._monitor_cache == {"web": {"friendly_name": "web", "status": 1}}
         assert monitor._running is True
@@ -1032,6 +1047,40 @@ class TestShouldRestartFromUptimeKuma:
 
 @pytest.mark.asyncio
 class TestMonitoringLoop:
+    async def test_refreshes_ahead_of_each_check_and_resyncs_after_an_error(self, monkeypatch):
+        """Each refresh is 20% of the interval ahead of its check; an error restarts the schedule."""
+        config = config_manager.get_config()
+        config.monitor.interval_seconds = 50
+        config_manager.update_config(config)
+        monitor = UptimeKumaMonitor()
+        monitor._running = True
+        now = 1000.0
+        delays: list[float] = []
+        # (seconds each refresh takes, error it raises); the last one stops the loop
+        refreshes = iter([(5, None), (100, RuntimeError("transient failure")), (0, None)])
+
+        async def fake_sleep(delay):
+            nonlocal now
+            delays.append(delay)
+            now += delay
+
+        async def fake_update():
+            nonlocal now
+            duration, error = next(refreshes)
+            now += duration
+            if error:
+                raise error
+            monitor._running = len(delays) < 3
+
+        monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: now)
+        monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+        monkeypatch.setattr(monitor, "_update_status_cache", fake_update)
+
+        await monitor._monitoring_loop()
+
+        # Without the resync the third sleep would be 0, as the second check is long overdue
+        assert delays == [40, 45, 40]
+
     async def test_calls_update_status_cache_each_iteration_until_stopped(self, monkeypatch):
         monitor = UptimeKumaMonitor()
         monitor._running = True

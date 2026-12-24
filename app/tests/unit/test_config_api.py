@@ -223,7 +223,10 @@ class TestObservabilityConfig:
         assert config_manager.get_config().observability.log_level == "NOT_A_LEVEL"
         assert logging.getLogger().level == logging.INFO
 
-    async def test_update_observability_config_updates_prometheus_enabled_only(self):
+    async def test_update_observability_config_updates_prometheus_enabled_only(self, monkeypatch):
+        apply_level, apply_format = MagicMock(), MagicMock()
+        monkeypatch.setattr("app.api.routes.config.apply_log_level", apply_level)
+        monkeypatch.setattr("app.api.routes.config.apply_log_format", apply_format)
         original_log_level = config_manager.get_config().observability.log_level
 
         await update_observability_config({"prometheus_enabled": False})
@@ -231,6 +234,9 @@ class TestObservabilityConfig:
         updated = config_manager.get_config().observability
         assert updated.prometheus_enabled is False
         assert updated.log_level == original_log_level
+        # What was not sent must not be re-applied to the running loggers
+        apply_level.assert_not_called()
+        apply_format.assert_not_called()
 
     async def test_update_observability_config_updates_log_format_only(self):
         original_prometheus_enabled = config_manager.get_config().observability.prometheus_enabled

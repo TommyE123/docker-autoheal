@@ -9,7 +9,7 @@ Uptime-Kuma client so no outbound HTTP request is ever attempted.
 """
 
 from typing import override
-from unittest.mock import MagicMock, PropertyMock, create_autospec, patch
+from unittest.mock import MagicMock, PropertyMock, call, create_autospec, patch
 
 import docker.errors
 import pytest
@@ -125,7 +125,7 @@ class TestUptimeKumaConnection:
 
         assert result["success"] is False
 
-    async def test_client_error_reports_connection_error(self, monkeypatch):
+    async def test_client_error_reports_connection_error(self, monkeypatch, caplog):
         monkeypatch.setattr(
             "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
             MagicMock(side_effect=RuntimeError("connection exploded http://kuma.example token")),
@@ -135,6 +135,8 @@ class TestUptimeKumaConnection:
 
         # The exception type only: its text can carry the server URL or token.
         assert result == {"success": False, "message": "Connection error: RuntimeError"}
+        assert "Uptime-Kuma connection test failed: RuntimeError" in caplog.text
+        assert "connection exploded" not in caplog.text
 
 
 def _store_kuma_credentials(server_url: str = "http://kuma.example") -> None:
@@ -591,14 +593,16 @@ class TestUptimeKumaIntegration:
 
     async def test_get_monitors_returns_fetched_monitors(self, monkeypatch):
         config = config_manager.get_config()
-        config.uptime_kuma.enabled = True
+        config.uptime_kuma = UptimeKumaConfig(
+            enabled=True, server_url="http://kuma.example", username="user", api_token="token"
+        )
         config_manager.update_config(config)
         monitors = [{"friendly_name": "web"}]
-        fake_client = FakeUptimeKumaClient(monitors=monitors)
-        _patch_client(monkeypatch, fake_client)
+        client_class = _patch_client(monkeypatch, FakeUptimeKumaClient(monitors=monitors))
 
         result = await get_uptime_kuma_monitors()
 
+        client_class.assert_called_once_with("http://kuma.example", "token", "user")
         assert result == {"monitors": monitors}
 
     async def test_enable_client_error_propagates(self, wired_api, monkeypatch):
@@ -627,6 +631,7 @@ class TestUptimeKumaIntegration:
         assert result["success"] is True
         engine.uptime_kuma_monitor.stop.assert_awaited_once_with()
         engine.uptime_kuma_monitor.start.assert_awaited_once_with()
+        assert engine.uptime_kuma_monitor.mock_calls == [call.stop(), call.start()]
 
     async def test_create_and_list_and_delete_mapping(self, wired_api):
         docker_client, _engine = wired_api
