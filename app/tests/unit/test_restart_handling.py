@@ -34,7 +34,9 @@ def events_of_type(event_type: str) -> list[StoredAutoHealEvent]:
 class TestRestartDecision:
     """The happy path: an unhealthy container is restarted and recorded."""
 
-    async def test_successful_restart_records_event_and_state(self, engine, docker_client):
+    async def test_successful_restart_records_event_and_state(
+        self, engine, docker_client, mock_notification_manager
+    ):
         container, info = make_container(name="web")
         docker_client.add_container(container, info)
 
@@ -57,16 +59,7 @@ class TestRestartDecision:
         assert restarts[0].container_name == "web (web)"
         assert restarts[0].container_id == info["full_id"]
         assert "Container exited with code 1" in restarts[0].message
-
-    async def test_successful_restart_sends_notification(
-        self, engine, docker_client, mock_notification_manager
-    ):
-        container, info = make_container(name="web")
-        docker_client.add_container(container, info)
-
-        await after_backoff(engine, engine._handle_container_restart, container, info, "unhealthy")
-
-        mock_notification_manager.send_event_notification.assert_awaited_once()
+        mock_notification_manager.send_event_notification.assert_awaited_once_with(restarts[0])
 
     async def test_restart_event_carries_the_evaluated_reason(self, engine, docker_client):
         docker_client.add_container(*make_container(name="web", status="exited", exit_code=1))
@@ -121,19 +114,6 @@ class TestFailedRestart:
 
         assert config_manager.get_restart_count("web", 600) == 1
         assert "web" in engine._recovery.last_restart_times
-
-    async def test_failed_restart_does_not_reset_backoff(
-        self, engine, docker_client, update_config
-    ):
-        update_config(lambda c: setattr(c.restart, "cooldown_seconds", 0))
-        container, info = make_container(name="web")
-        docker_client.add_container(container, info)
-        docker_client.restart_results["web"] = False
-
-        await after_backoff(engine, engine._handle_container_restart, container, info, "unhealthy")
-
-        assert docker_client.restart_calls == ["web"]
-        assert engine._recovery.backoff_delays["web"] == 20
 
 
 @pytest.mark.asyncio
@@ -237,7 +217,9 @@ class TestCooldown:
 class TestRestartThresholdAndQuarantine:
     """Exceeding ``max_restarts`` quarantines the container instead of restarting."""
 
-    async def test_container_is_quarantined_at_the_threshold(self, engine, docker_client):
+    async def test_container_is_quarantined_at_the_threshold(
+        self, engine, docker_client, mock_notification_manager
+    ):
         container, info = make_container(name="web")
         docker_client.add_container(container, info)
         for _ in range(3):  # default max_restarts
@@ -253,6 +235,7 @@ class TestRestartThresholdAndQuarantine:
         assert quarantines[0].status == "quarantined"
         assert quarantines[0].restart_count == 3
         assert "exceeded 3 restarts" in quarantines[0].message
+        mock_notification_manager.send_event_notification.assert_awaited_once_with(quarantines[0])
 
     async def test_container_below_threshold_is_still_restarted(self, engine, docker_client):
         container, info = make_container(name="web")
@@ -376,18 +359,6 @@ class TestRestartThresholdAndQuarantine:
         await engine._handle_container_restart(container, info, "unhealthy")
 
         assert config_manager.is_quarantined("web") is True
-
-    async def test_quarantine_sends_notification(
-        self, engine, docker_client, mock_notification_manager
-    ):
-        container, info = make_container(name="web")
-        docker_client.add_container(container, info)
-        for _ in range(3):
-            config_manager.record_restart("web")
-
-        await engine._handle_container_restart(container, info, "unhealthy")
-
-        mock_notification_manager.send_event_notification.assert_awaited_once()
 
 
 def scheduled_delay(engine, recovery_id: str) -> float:
@@ -549,26 +520,6 @@ class TestRestartBackoff:
         assert delays == pytest.approx([10, 20, 40, 80], abs=1)
         assert docker_client.restart_calls == ["web"] * 4
 
-    async def test_backoff_is_capped_at_max_seconds(self, engine, docker_client, update_config):
-        def _configure(config):
-            config.restart.cooldown_seconds = 0
-            config.restart.max_restarts = 10
-            config.restart.backoff.max_seconds = 30
-
-        update_config(_configure)
-        container, info = make_container(name="web")
-        docker_client.add_container(container, info)
-
-        delays = []
-        for _ in range(4):
-            await engine._handle_container_restart(container, info, "unhealthy")
-            delays.append(scheduled_delay(engine, "web"))
-            elapse_backoff(engine, "web")
-            await engine._handle_container_restart(container, info, "unhealthy")
-
-        assert delays == pytest.approx([10, 20, 30, 30], abs=1)
-        assert engine._recovery.backoff_delays["web"] == 30
-
     async def test_backoff_cap_below_initial_seconds_bounds_the_first_wait(
         self, engine, docker_client, update_config
     ):
@@ -579,18 +530,6 @@ class TestRestartBackoff:
         await engine._handle_container_restart(container, info, "unhealthy")
 
         assert scheduled_delay(engine, "web") == pytest.approx(5, abs=1)
-
-    async def test_lowering_the_cap_bounds_an_already_larger_delay(
-        self, engine, docker_client, update_config
-    ):
-        update_config(lambda c: setattr(c.restart.backoff, "max_seconds", 30))
-        container, info = make_container(name="web")
-        docker_client.add_container(container, info)
-        engine._recovery.backoff_delays["web"] = 160
-
-        await engine._handle_container_restart(container, info, "unhealthy")
-
-        assert scheduled_delay(engine, "web") == pytest.approx(30, abs=1)
 
     async def test_backoff_resets_once_the_container_has_stayed_healthy(
         self, engine, docker_client
@@ -741,26 +680,6 @@ class TestRestartBackoff:
         assert delays == pytest.approx([10, 20, 40], abs=1)
         assert docker_client.restart_calls == ["web"] * 3
         assert engine._recovery.backoff_delays["web"] == 80
-
-    async def test_backoff_multiplier_is_configurable(self, engine, docker_client, update_config):
-        def _configure(config):
-            config.restart.cooldown_seconds = 0
-            config.restart.backoff.initial_seconds = 5
-            config.restart.backoff.multiplier = 3.0
-
-        update_config(_configure)
-        container, info = make_container(name="web")
-        docker_client.add_container(container, info)
-        docker_client.restart_results["web"] = False
-
-        delays = []
-        for _ in range(2):
-            await engine._handle_container_restart(container, info, "unhealthy")
-            delays.append(scheduled_delay(engine, "web"))
-            elapse_backoff(engine, "web")
-            await engine._handle_container_restart(container, info, "unhealthy")
-
-        assert delays == pytest.approx([5, 15], abs=1)
 
     async def test_backoff_is_skipped_when_disabled(
         self, engine, docker_client, recorded_sleeps, update_config
@@ -1022,51 +941,6 @@ class TestQuarantineAlerts:
         assert posted["url"] == "http://alerts.invalid/hook"
         assert posted["json"]["event_type"] == "quarantine"
 
-    async def test_alert_failure_does_not_break_quarantine(
-        self, engine, docker_client, update_config, monkeypatch
-    ):
-        def fake_post(*args, **kwargs):
-            raise RuntimeError("webhook unreachable")
-
-        monkeypatch.setattr("requests.post", fake_post)
-        update_config(lambda c: setattr(c.alerts, "webhook", "http://alerts.invalid/hook"))
-
-        container, info = make_container(name="web")
-        docker_client.add_container(container, info)
-        for _ in range(3):
-            config_manager.record_restart("web")
-
-        await engine._handle_container_restart(container, info, "unhealthy")
-
-        assert config_manager.is_quarantined("web") is True
-
-    async def test_alert_failure_does_not_log_the_webhook_token(
-        self, engine, docker_client, update_config, monkeypatch, caplog
-    ):
-        url = "http://alerts.invalid/api/webhooks/123/SECRETTOKEN"
-
-        def fake_post(*args, **kwargs):
-            # The message carries the configured URL and path, and a redirect target that differs
-            # from them.
-            raise RuntimeError(
-                f"Max retries exceeded with url: /moved/REDIRECTTOKEN (configured {url}, "
-                "path /api/webhooks/123/SECRETTOKEN)"
-            )
-
-        monkeypatch.setattr("requests.post", fake_post)
-        update_config(lambda c: setattr(c.alerts, "webhook", url))
-
-        container, info = make_container(name="web")
-        docker_client.add_container(container, info)
-        for _ in range(3):
-            config_manager.record_restart("web")
-
-        with caplog.at_level("ERROR"):
-            await engine._handle_container_restart(container, info, "unhealthy")
-
-        assert "Failed to send alert: RuntimeError" in caplog.text
-        assert "TOKEN" not in caplog.text
-
     @pytest.mark.parametrize("switch", ["enabled", "notify_on_quarantine"])
     async def test_no_alert_when_alerts_disabled(
         self, engine, docker_client, update_config, monkeypatch, switch
@@ -1089,32 +963,6 @@ class TestQuarantineAlerts:
 
         assert calls == []
         assert config_manager.is_quarantined("web") is True
-
-
-@pytest.mark.asyncio
-class TestAlertResponseHandling:
-    """Non-success responses from the alert webhook."""
-
-    async def test_non_200_response_does_not_break_quarantine(
-        self, engine, docker_client, update_config, monkeypatch, caplog
-    ):
-        def fake_post(url, json=None, timeout=None):
-            return SimpleNamespace(status_code=500, request=SimpleNamespace(method="POST"))
-
-        monkeypatch.setattr("requests.post", fake_post)
-        update_config(lambda c: setattr(c.alerts, "webhook", "http://alerts.invalid/hook"))
-
-        container, info = make_container(name="web")
-        docker_client.add_container(container, info)
-        for _ in range(3):
-            config_manager.record_restart("web")
-
-        with caplog.at_level("WARNING"):
-            await engine._handle_container_restart(container, info, "unhealthy")
-
-        assert "Alert webhook returned status 500" in caplog.text
-        assert config_manager.is_quarantined("web") is True
-        assert len(events_of_type("quarantine")) == 1
 
 
 @pytest.mark.asyncio

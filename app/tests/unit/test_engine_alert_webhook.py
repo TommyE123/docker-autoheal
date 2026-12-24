@@ -191,15 +191,24 @@ async def test_alert_is_successful_only_if_the_post_arrives(
 
 
 @pytest.mark.asyncio
-async def test_alert_failure_logs_only_the_exception_type(engine, monkeypatch, caplog):
+async def test_alert_failure_logs_only_the_exception_type(
+    engine, update_config, monkeypatch, caplog
+):
+    url = f"{WEBHOOK}/SECRETTOKEN"
+    update_config(lambda config: setattr(config.alerts, "webhook", url))
 
     def boom(*args, **kwargs):
-        raise ConnectionError(f"cannot reach {WEBHOOK}?token=secret")
+        # The message carries the configured URL and path, and a redirect target that differs
+        # from them.
+        raise RuntimeError(
+            f"Max retries exceeded with url: /moved/REDIRECTTOKEN (configured {url}, "
+            "path /hook/SECRETTOKEN)"
+        )
 
     monkeypatch.setattr("requests.post", boom)
 
     with caplog.at_level(logging.INFO):
         await engine._send_alert(_event())
 
-    assert "ConnectionError" in caplog.text
-    assert "secret" not in caplog.text
+    assert "Failed to send alert: RuntimeError" in caplog.text
+    assert "TOKEN" not in caplog.text
