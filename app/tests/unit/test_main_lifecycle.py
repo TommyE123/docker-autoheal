@@ -574,7 +574,7 @@ class TestAutoHealServiceStartFailure:
         server.shutdown.side_effect = RuntimeError("shutdown boom")
         service.metrics_server = server
 
-        with patch("app.main.notification_manager", autospec=True) as mock_notif:
+        with patch("app.main.notification_manager", autospec=True):
             await service.stop()
 
         server.server_close.assert_called_once()
