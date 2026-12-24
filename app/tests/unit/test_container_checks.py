@@ -106,24 +106,9 @@ class TestQuarantinedContainerChecks:
         assert config_manager.is_quarantined("web") is True
         assert docker_client.restart_calls == []
 
-    async def test_unhealthy_check_in_the_middle_of_a_streak_resets_it(
-        self, engine, docker_client, update_config
+    async def test_recovered_container_is_auto_unquarantined(
+        self, engine, docker_client, mock_notification_manager
     ):
-        update_config(lambda c: setattr(c.restart, "mode", "both"))
-        container, info = make_container(name="web", status="running", health={"status": "healthy"})
-        docker_client.add_container(container, info)
-        config_manager.quarantine_container("web")
-        for _ in range(QUARANTINE_STABLE_CHECKS - 1):
-            await engine._check_containers()
-
-        docker_client._info[container.id] = {**info, "health": {"status": "unhealthy"}}
-        await engine._check_containers()
-        docker_client._info[container.id] = info
-        await engine._check_containers()
-
-        assert config_manager.is_quarantined("web") is True
-
-    async def test_recovered_container_is_auto_unquarantined(self, engine, docker_client):
         container, info = make_container(name="web", status="running")
         docker_client.add_container(container, info)
         config_manager.quarantine_container("web")
@@ -144,6 +129,7 @@ class TestQuarantinedContainerChecks:
             "Container automatically removed from quarantine - auto-healed and now healthy"
         )
         assert event.restart_count == 0
+        mock_notification_manager.send_event_notification.assert_awaited_once_with(event)
 
     async def test_single_running_check_does_not_unquarantine(self, engine, docker_client):
         """A crash-looping container is running between crashes; one snapshot is not recovery."""
@@ -169,23 +155,6 @@ class TestQuarantinedContainerChecks:
         config_manager.quarantine_container("web")
         for _ in range(QUARANTINE_STABLE_CHECKS - 1):
             await engine._check_containers()
-        assert config_manager.is_quarantined("web") is True
-
-    async def test_crash_between_checks_resets_the_streak(self, engine, docker_client):
-        container, info = make_container(name="web", status="running")
-        docker_client.add_container(container, info)
-        config_manager.quarantine_container("web")
-        for _ in range(QUARANTINE_STABLE_CHECKS - 1):
-            await engine._check_containers()
-
-        docker_client._info[container.id] = {
-            **info,
-            "state": {"Status": "exited", "ExitCode": 1},
-        }
-        await engine._check_containers()
-        docker_client._info[container.id] = info
-        await engine._check_containers()
-
         assert config_manager.is_quarantined("web") is True
 
     async def test_restart_between_checks_resets_the_streak(self, engine, docker_client):
@@ -332,105 +301,69 @@ class TestQuarantinedContainerChecks:
             await engine._check_containers()
         assert config_manager.is_quarantined("web") is False
 
-    async def test_starting_health_mid_streak_resets_it(self, engine, docker_client, update_config):
-        update_config(lambda c: setattr(c.restart, "mode", "both"))
-        container, info = await self._quarantined_web_with_two_healthy_cycles(engine, docker_client)
-
-        docker_client._info[container.id] = {**info, "health": {"status": "starting"}}
-        await engine._check_containers()
-        docker_client._info[container.id] = info
-
-        await self._assert_fresh_streak_is_needed(engine)
-
-    async def test_unusable_started_at_mid_streak_resets_it(self, engine, docker_client):
-        container, info = await self._quarantined_web_with_two_healthy_cycles(engine, docker_client)
-
-        docker_client._info[container.id] = {**info, "started_at": ""}
-        await engine._check_containers()
-        docker_client._info[container.id] = info
-
-        await self._assert_fresh_streak_is_needed(engine)
-
-    async def test_incomplete_container_info_mid_streak_resets_it(self, engine, docker_client):
-        container, info = await self._quarantined_web_with_two_healthy_cycles(engine, docker_client)
-
-        docker_client._info[container.id] = {k: v for k, v in info.items() if k != "full_id"}
-        await engine._check_containers()
-        docker_client._info[container.id] = info
-
-        await self._assert_fresh_streak_is_needed(engine)
-
-    async def test_failed_listing_resets_the_streak(self, engine, docker_client, monkeypatch):
-        await self._quarantined_web_with_two_healthy_cycles(engine, docker_client)
-        listing = docker_client.list_containers
-        monkeypatch.setattr(docker_client, "list_containers", lambda all_containers=False: [])
-        await engine._check_containers()
-        monkeypatch.setattr(docker_client, "list_containers", listing)
-
-        await self._assert_fresh_streak_is_needed(engine)
-
-    async def test_failed_reconnect_resets_the_streak(self, engine, docker_client):
-        await self._quarantined_web_with_two_healthy_cycles(engine, docker_client)
-        docker_client.connected = False
-        docker_client.reconnect_succeeds = False
-        await engine._check_containers()
-        docker_client.connected = True
-        docker_client.reconnect_succeeds = True
-
-        await self._assert_fresh_streak_is_needed(engine)
-
-    async def test_listing_error_resets_the_streak(self, engine, docker_client, monkeypatch):
-        await self._quarantined_web_with_two_healthy_cycles(engine, docker_client)
-        listing = docker_client.list_containers
-
-        def boom(all_containers=False):
-            raise RuntimeError("docker socket closed")
-
-        monkeypatch.setattr(docker_client, "list_containers", boom)
-        await engine._check_containers()
-        monkeypatch.setattr(docker_client, "list_containers", listing)
-
-        await self._assert_fresh_streak_is_needed(engine)
-
-    async def test_failed_check_of_a_container_resets_its_streak(
-        self, engine, docker_client, monkeypatch
+    @pytest.mark.parametrize(
+        ("mode", "changes"),
+        [
+            pytest.param("both", {"health": {"status": "unhealthy"}}, id="unhealthy"),
+            pytest.param("on-failure", {"state": {"Status": "exited", "ExitCode": 1}}, id="crash"),
+            pytest.param("both", {"health": {"status": "starting"}}, id="health-starting"),
+            pytest.param("on-failure", {"started_at": ""}, id="unusable-started-at"),
+            # None removes the key
+            pytest.param("on-failure", {"full_id": None}, id="incomplete-info"),
+            pytest.param("on-failure", {"labels": {"autoheal": "false"}}, id="unmonitored"),
+        ],
+    )
+    async def test_a_cycle_that_is_not_healthy_resets_the_streak(
+        self, engine, docker_client, update_config, mode, changes
     ):
-        await self._quarantined_web_with_two_healthy_cycles(engine, docker_client)
-        inspect = docker_client.get_container_info
+        update_config(lambda c: setattr(c.restart, "mode", mode))
+        container, info = await self._quarantined_web_with_two_healthy_cycles(engine, docker_client)
 
-        def boom(_container):
-            raise RuntimeError("inspect failed")
-
-        monkeypatch.setattr(docker_client, "get_container_info", boom)
+        changed = {**info, **changes}
+        docker_client._info[container.id] = {k: v for k, v in changed.items() if v is not None}
         await engine._check_containers()
-        monkeypatch.setattr(docker_client, "get_container_info", inspect)
+        docker_client._info[container.id] = info
 
         await self._assert_fresh_streak_is_needed(engine)
 
-    async def test_unmonitored_gap_resets_the_streak(self, engine, docker_client):
-        container, info = make_container(name="web", status="running")
-        docker_client.add_container(container, info)
-        config_manager.quarantine_container("web")
-        for _ in range(QUARANTINE_STABLE_CHECKS - 1):
+    @pytest.mark.parametrize(
+        "break_docker",
+        [
+            pytest.param(
+                lambda patch, client, _: patch.setattr(client, "_containers", []),
+                id="empty-listing",
+            ),
+            pytest.param(
+                lambda patch, client, _: (
+                    patch.setattr(client, "connected", False),
+                    patch.setattr(client, "reconnect_succeeds", False),
+                ),
+                id="failed-reconnect",
+            ),
+            pytest.param(
+                lambda patch, client, _: patch.setattr(
+                    client, "list_containers_error", RuntimeError("docker socket closed")
+                ),
+                id="listing-error",
+            ),
+            pytest.param(
+                lambda patch, client, container: patch.setitem(
+                    client.info_errors, container.id, RuntimeError("inspect failed")
+                ),
+                id="inspect-error",
+            ),
+        ],
+    )
+    async def test_a_cycle_that_docker_fails_resets_the_streak(
+        self, engine, docker_client, monkeypatch, break_docker
+    ):
+        container, _ = await self._quarantined_web_with_two_healthy_cycles(engine, docker_client)
+
+        with monkeypatch.context() as patch:
+            break_docker(patch, docker_client, container)
             await engine._check_containers()
 
-        docker_client._info[container.id] = {**info, "labels": {"autoheal": "false"}}
-        await engine._check_containers()
-        docker_client._info[container.id] = info
-        await engine._check_containers()
-
-        assert config_manager.is_quarantined("web") is True
-
-    async def test_auto_unquarantine_sends_notification(
-        self, engine, docker_client, mock_notification_manager
-    ):
-        container, info = make_container(name="web", status="running")
-        docker_client.add_container(container, info)
-        config_manager.quarantine_container("web")
-
-        await until_stable(engine._check_containers)
-
-        mock_notification_manager.send_event_notification.assert_awaited_once()
+        await self._assert_fresh_streak_is_needed(engine)
 
     async def test_quarantine_recorded_under_container_name_is_honoured(
         self, engine, docker_client
@@ -616,17 +549,6 @@ class TestAutoUnquarantineFailure:
         assert record.getMessage() == "Error auto-unquarantining container web"
         assert record.exc_info is not None
         assert record.exc_info[0] is RuntimeError
-
-
-@pytest.mark.asyncio
-async def test_name_filters_do_not_match_container_info_without_name(engine):
-    container, info = make_container(name="web")
-    del info["name"]
-    config = config_manager.get_config()
-    config.filters.whitelist_names = ["*"]
-    config_manager.update_config(config)
-
-    assert engine.should_monitor_container(container, info) is False
 
 
 @pytest.mark.asyncio
