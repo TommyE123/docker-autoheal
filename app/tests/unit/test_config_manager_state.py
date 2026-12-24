@@ -979,13 +979,14 @@ def test_mutate_keeps_another_thread_out_until_it_exits(isolated_config_manager)
         isolated_config_manager.update_partial_config(monitor={"label_key": "other"})
         finished.set()
 
-    writer = threading.Thread(target=other_writer)
+    writer = threading.Thread(target=other_writer, daemon=True)
     with isolated_config_manager.mutate() as config:
         config.monitor.interval_seconds = 12
         writer.start()
         assert started.wait(5)
         assert not finished.wait(0.2), "the other thread wrote while mutate() was open"
     writer.join(5)
+    assert not writer.is_alive()
 
     monitor = isolated_config_manager.get_config().monitor
     assert (monitor.interval_seconds, monitor.label_key) == (12, "other")

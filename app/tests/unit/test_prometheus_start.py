@@ -10,6 +10,7 @@ import pytest
 
 from app.config.config_manager import AutoHealConfig
 from app.main import AutoHealService
+from app.tests.unit.test_main_lifecycle import restore_logging  # noqa: F401 - autouse fixture
 
 
 class TestPrometheusStart:

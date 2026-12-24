@@ -4,6 +4,7 @@ import logging
 
 import pytest
 
+from app.tests.unit.test_main_lifecycle import restore_logging  # noqa: F401 - pytest fixture
 from app.utils.log_format import TEXT_FORMAT, apply_log_format
 from app.utils.log_level import apply_log_level
 
@@ -11,11 +12,13 @@ REQUIRED_KEYS = {"timestamp", "level", "logger", "message"}
 
 
 @pytest.fixture
-def root_stream():
-    """Swap the root handlers for one in-memory handler, then restore them and their formatters."""
+def root_stream(restore_logging):  # noqa: F811 - the imported fixture
+    """Swap the root handlers for one in-memory handler, then restore them.
+
+    ``restore_logging`` puts back levels and formatters, pytest's capture handlers included.
+    """
     root = logging.getLogger()
     saved_handlers = root.handlers[:]
-    saved_level = root.level
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
     handler.setFormatter(logging.Formatter(TEXT_FORMAT))
@@ -23,7 +26,6 @@ def root_stream():
     root.setLevel(logging.DEBUG)
     yield stream
     root.handlers = saved_handlers
-    root.setLevel(saved_level)
 
 
 def _lines(stream: io.StringIO) -> list[str]:

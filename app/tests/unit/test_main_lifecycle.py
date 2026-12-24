@@ -53,6 +53,20 @@ def current_task_name() -> str:
     return task.get_name()
 
 
+@pytest.fixture(autouse=True)
+def restore_logging():
+    """``start()`` sets the log format and levels on the real loggers; put them back."""
+    root = logging.getLogger()
+    names = ("uvicorn", "uvicorn.access", "uvicorn.error", "urllib3")
+    levels = [(logger, logger.level) for logger in (root, *map(logging.getLogger, names))]
+    formatters = [(handler, handler.formatter) for handler in root.handlers]
+    yield
+    for logger, level in levels:
+        logger.setLevel(level)
+    for handler, formatter in formatters:
+        handler.setFormatter(formatter)
+
+
 class TestCancelledErrorFilter:
     """Uvicorn logs a noisy CancelledError traceback during shutdown; it should be dropped."""
 
@@ -677,7 +691,7 @@ class TestAutoHealServiceStartFailure:
     @pytest.mark.asyncio
     async def test_start_applies_the_configured_log_format(self):
         root = logging.getLogger()
-        saved_handlers, saved_level = root.handlers[:], root.level
+        saved_handlers = root.handlers[:]
         stream = io.StringIO()
         root.handlers = [logging.StreamHandler(stream)]
         try:
@@ -697,7 +711,6 @@ class TestAutoHealServiceStartFailure:
                     await AutoHealService().start()
         finally:
             root.handlers = saved_handlers
-            root.setLevel(saved_level)
 
         # "Configuration loaded" is logged after the format is applied, so it must be JSON.
         (line,) = [x for x in stream.getvalue().splitlines() if "Configuration loaded" in x]
