@@ -774,7 +774,7 @@ class TestRestartBackoff:
 class TestBackoffDoesNotStallMonitoring:
     """Issue #434: a container waiting out its backoff must not block the cycle."""
 
-    async def test_docker_calls_run_off_the_event_loop_thread(
+    async def test_listing_inspecting_and_restarting_run_off_the_event_loop_thread(
         self, engine, docker_client, monkeypatch
     ):
         """A slow Docker call on the event loop would freeze the API until it returned."""
