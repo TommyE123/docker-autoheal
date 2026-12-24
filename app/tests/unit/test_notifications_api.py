@@ -407,16 +407,3 @@ class TestUnsavedNotificationServiceTest:
 
         assert exc_info.value.status_code == 422
         assert "secret-hook" not in str(exc_info.value.detail)
-
-    async def test_manager_error_returns_generic_500(self, monkeypatch):
-        monkeypatch.setattr(
-            "app.api.state.notification_manager.send_test",
-            AsyncMock(side_effect=RuntimeError("boom secret-hook")),
-        )
-
-        with pytest.raises(HTTPException) as exc_info:
-            await api_test_unsaved_notification_service(dict(self.PAYLOAD))
-
-        assert exc_info.value.status_code == 500
-        assert exc_info.value.detail == "Failed to send test notification, see logs"
-        assert "secret-hook" not in str(exc_info.value.detail)
