@@ -105,43 +105,39 @@ class TestListContainers:
         engine.uptime_kuma_monitor.is_container_mapped.side_effect = statuses.__contains__
         engine.uptime_kuma_monitor.get_container_status.side_effect = statuses.get
 
-        def row(info, *, short_id, stable_id, monitored, kuma_status, kuma_name):
+        def row(info, **expected):
             copied = ("name", "image", "status", "state", "labels", "health")
             return {
                 **{key: info[key] for key in copied},
-                "id": short_id,
-                "stable_id": stable_id,
                 "restart_count": 0,
-                "monitored": monitored,
                 "quarantined": False,
-                "uptime_kuma_status": kuma_status,
-                "uptime_kuma_monitor_name": kuma_name,
+                **expected,
             }
 
         rows = [
             row(
                 web[1],
-                short_id="a" * 12,
+                id="a" * 12,
                 stable_id="web-id",
                 monitored=True,
-                kuma_status=1,
-                kuma_name="Web Monitor",
+                uptime_kuma_status=1,
+                uptime_kuma_monitor_name="Web Monitor",
             ),
             row(
                 other[1],
-                short_id="c" * 12,
+                id="c" * 12,
                 stable_id="other",
                 monitored=False,
-                kuma_status=None,
-                kuma_name=None,
+                uptime_kuma_status=None,
+                uptime_kuma_monitor_name=None,
             ),
             row(
                 job[1],
-                short_id="d" * 12,
+                id="d" * 12,
                 stable_id="job-id",
                 monitored=True,
-                kuma_status=0,
-                kuma_name="Job Monitor",
+                uptime_kuma_status=0,
+                uptime_kuma_monitor_name="Job Monitor",
             ),
         ]
 
