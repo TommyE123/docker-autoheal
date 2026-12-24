@@ -144,6 +144,23 @@ class TestScanExistingContainers:
         assert config_manager.get_config().containers.selected == []
         assert config_manager.get_events() == []
 
+    @pytest.mark.parametrize("skipped", ["incomplete", "unlabelled", "already-selected"])
+    async def test_scan_continues_after_a_skipped_container(
+        self, engine, docker_client, update_config, skipped
+    ):
+        labels = {} if skipped == "unlabelled" else {"autoheal": "true"}
+        first, first_info = make_container(name="first", container_id="f" * 64, labels=labels)
+        if skipped == "incomplete":
+            del first_info["name"]
+        if skipped == "already-selected":
+            update_config(lambda c: setattr(c.containers, "selected", ["first"]))
+        docker_client.add_container(first, first_info)
+        docker_client.add_container(*make_container(name="web"))
+
+        await engine._auto_discovery.scan_existing_containers()
+
+        assert "web" in config_manager.get_config().containers.selected
+
     async def test_labelled_container_is_added_to_monitoring(self, engine, docker_client):
         container, info = make_container(name="web", labels={"autoheal": "true"})
         docker_client.add_container(container, info)

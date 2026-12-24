@@ -7,6 +7,7 @@ produce.
 """
 
 import asyncio
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -140,6 +141,23 @@ class TestCooldown:
         assert docker_client.restart_calls == []
         assert config_manager.get_restart_count("web", 600) == 0
         assert config_manager.get_events() == []
+
+    async def test_container_at_the_restart_limit_is_not_quarantined_during_cooldown(
+        self, engine, docker_client, update_config
+    ):
+        """The last allowed restart gets its cooldown to work before the container is given up on."""
+        update_config(lambda c: setattr(c.restart, "max_restarts", 1))
+        container, info = make_container(name="web")
+        docker_client.add_container(container, info)
+        await after_backoff(engine, engine._handle_container_restart, container, info, "unhealthy")
+        assert docker_client.restart_calls == ["web"]
+
+        await engine._handle_container_restart(container, info, "unhealthy")
+        assert config_manager.is_quarantined("web") is False
+
+        update_config(lambda c: setattr(c.restart, "cooldown_seconds", 0))
+        await engine._handle_container_restart(container, info, "unhealthy")
+        assert config_manager.is_quarantined("web") is True
 
     async def test_restart_allowed_once_cooldown_expires(
         self, engine, docker_client, update_config
@@ -756,6 +774,35 @@ class TestRestartBackoff:
 class TestBackoffDoesNotStallMonitoring:
     """Issue #434: a container waiting out its backoff must not block the cycle."""
 
+    async def test_docker_calls_run_off_the_event_loop_thread(
+        self, engine, docker_client, monkeypatch
+    ):
+        """A slow Docker call on the event loop would freeze the API until it returned."""
+        docker_client.add_container(*make_container(name="web", status="exited", exit_code=1))
+        threads = {
+            "list_containers": set(),
+            "get_container_info": set(),
+            "restart_container": set(),
+        }
+
+        def record_threads(name):
+            original = getattr(docker_client, name)
+
+            def recorder(*args, **kwargs):
+                threads[name].add(threading.current_thread())
+                return original(*args, **kwargs)
+
+            monkeypatch.setattr(docker_client, name, recorder)
+
+        for name in threads:
+            record_threads(name)
+
+        await after_backoff(engine, engine._check_containers)
+
+        assert docker_client.restart_calls == ["web"]
+        assert all(threads.values())
+        assert threading.current_thread() not in set.union(*threads.values())
+
     async def test_cycle_is_not_stalled_by_a_failing_containers_backoff(
         self, engine, docker_client, monkeypatch
     ):
@@ -1000,14 +1047,15 @@ class TestQuarantineAlerts:
         assert "Failed to send alert: RuntimeError" in caplog.text
         assert "TOKEN" not in caplog.text
 
+    @pytest.mark.parametrize("switch", ["enabled", "notify_on_quarantine"])
     async def test_no_alert_when_alerts_disabled(
-        self, engine, docker_client, update_config, monkeypatch
+        self, engine, docker_client, update_config, monkeypatch, switch
     ):
         calls = []
         monkeypatch.setattr("requests.post", lambda *a, **k: calls.append(a))
 
         def _configure(config):
-            config.alerts.enabled = False
+            setattr(config.alerts, switch, False)
             config.alerts.webhook = "http://alerts.invalid/hook"
 
         update_config(_configure)
