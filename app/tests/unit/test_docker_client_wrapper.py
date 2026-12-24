@@ -677,6 +677,7 @@ class TestContainerInfo:
             "compose_project": "stack",
             "compose_service": "web",
         }
+        container.reload.assert_called_once()
 
     def test_missing_optional_inspect_sections_fall_back_to_empty_values(self, wrapper):
         container = make_sdk_container()
@@ -933,7 +934,6 @@ class TestContainerActions:
             assert wrapper.check_exec_health(container, ["hang"], timeout=0.01) is False
             with caplog.at_level(logging.WARNING):
                 assert wrapper.check_exec_health(container, ["hang"], timeout=0.01) is False
-            assert container.exec_run.call_count == 1
             assert "previous run is still in progress" in caplog.text
         finally:
             release.set()
@@ -942,6 +942,8 @@ class TestContainerActions:
         deadline = time.monotonic() + 2
         while wrapper._exec_in_flight and time.monotonic() < deadline:
             time.sleep(0.01)
+        # Counted once the worker has finished: it may not have reached exec_run at the timeout.
+        assert container.exec_run.call_count == 1
         container.exec_run.side_effect = None
         container.exec_run.return_value = ExecResult(0, b"")
         assert wrapper.check_exec_health(container, ["hang"], timeout=1) is True
@@ -969,9 +971,13 @@ class TestContainerActions:
             assert wrapper.check_exec_health(first, ["hang"], timeout=0.01) is False
             assert wrapper.check_exec_health(other, ["hang"], timeout=1) is True
             assert wrapper.check_exec_health(first, ["other"], timeout=0.01) is False
-            assert first.exec_run.call_count == 2
+            workers = list(wrapper._exec_in_flight.values())
         finally:
             release.set()
+
+        for worker in workers:
+            worker.join(2)
+        assert first.exec_run.call_count == 2
 
     def test_execute_command_rejects_missing_exit_code(self, wrapper):
         container = make_sdk_container()
