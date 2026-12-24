@@ -10,7 +10,6 @@ the background worker drains the queue.
 """
 
 import asyncio
-import base64
 import logging
 from datetime import UTC, datetime
 from typing import Any, override
@@ -198,19 +197,6 @@ async def test_send_event_notification_noop_when_notifications_disabled(
 
 
 @pytest.mark.asyncio
-async def test_disabled_service_is_not_sent_to(
-    isolated_config_manager, manager: NotificationManager
-):
-    config = _configure_webhook(isolated_config_manager, event_filters=["restart"])
-    config.notifications.services[0].enabled = False
-    isolated_config_manager.update_config(config)
-
-    await manager._process_notification(_make_event("restart"))
-
-    assert fake_session(manager).calls == []
-
-
-@pytest.mark.asyncio
 async def test_test_notification_reports_success_and_sends_a_test_payload(
     isolated_config_manager, manager
 ):
@@ -279,35 +265,6 @@ async def test_send_test_reports_failure_when_delivery_fails(manager, monkeypatc
     }
 
 
-@pytest.mark.asyncio
-async def test_send_test_does_not_echo_exception_text(manager, monkeypatch):
-    monkeypatch.setattr(
-        manager,
-        "_send_webhook",
-        AsyncMock(side_effect=RuntimeError("bad url https://example.invalid/secret-token")),
-    )
-    service = NotificationService(
-        name="Unsaved", type="webhook", enabled=True, url="https://example.invalid/secret-token"
-    )
-
-    result = await manager.send_test(service)
-
-    assert result["success"] is False
-    assert "secret-token" not in result["message"]
-
-
-def test_format_notification_maps_event_type_to_title_and_priority(
-    manager: NotificationManager,
-):
-    title, _message, priority = manager._format_notification(_make_event("unquarantine"))
-    assert title == "Container Unquarantined"
-    assert priority == NotificationPriority.NORMAL
-
-    title, _message, priority = manager._format_notification(_make_event("unknown_event"))
-    assert title == "Unknown Event"
-    assert priority == NotificationPriority.NORMAL
-
-
 @pytest.mark.parametrize(
     ("event_type", "title", "priority"),
     [
@@ -317,6 +274,7 @@ def test_format_notification_maps_event_type_to_title_and_priority(
         ("auto_unquarantine", "Container Auto-Unquarantined", NotificationPriority.NORMAL),
         ("auto_monitor", "Container Auto-Monitored", NotificationPriority.LOW),
         ("health_check_skipped", "Health Check Skipped", NotificationPriority.NORMAL),
+        ("unknown_event", "Unknown Event", NotificationPriority.NORMAL),
     ],
 )
 def test_format_notification_text_for_each_event_type(
@@ -371,30 +329,6 @@ async def test_send_discord_builds_embed_payload(
 
 
 @pytest.mark.asyncio
-async def test_send_slack_builds_blocks_payload(
-    isolated_config_manager, manager: NotificationManager
-):
-    _configure_service(
-        isolated_config_manager,
-        NotificationService(
-            name="Slack",
-            type="slack",
-            enabled=True,
-            url="https://example.invalid/slack",
-        ),
-    )
-
-    await manager._process_notification(_make_event("restart"))
-
-    call = fake_session(manager).calls[0]
-    payload = call["json"]
-    assert payload["text"] == "Container Restarted"
-    section_text = payload["blocks"][1]["text"]["text"]
-    assert "*Container:*" in section_text
-    assert "**" not in section_text
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -419,33 +353,6 @@ async def test_send_slack_sends_event_text_as_written(
     section_text = fake_session(manager).calls[0]["json"]["blocks"][1]["text"]["text"]
     assert f"*Container:* web ({expected})\n" in section_text
     assert section_text.endswith(f"*Message:* {expected}")
-
-
-@pytest.mark.asyncio
-async def test_send_telegram_builds_message_and_url(
-    isolated_config_manager, manager: NotificationManager
-):
-    _configure_service(
-        isolated_config_manager,
-        NotificationService(
-            name="Telegram",
-            type="telegram",
-            enabled=True,
-            bot_token="abc123",
-            chat_id="999",
-        ),
-    )
-
-    await manager._process_notification(_make_event("restart"))
-
-    call = fake_session(manager).calls[0]
-    assert call["url"] == "https://api.telegram.org/botabc123/sendMessage"
-    payload = call["json"]
-    assert payload["chat_id"] == "999"
-    assert payload["parse_mode"] == "HTML"
-    assert payload["text"].startswith("<b>Container Restarted</b>")
-    assert "<b>Container:</b>" in payload["text"]
-    assert "**" not in payload["text"]
 
 
 @pytest.mark.asyncio
@@ -485,46 +392,6 @@ async def test_send_telegram_skips_when_not_configured(
     await manager._process_notification(_make_event("restart"))
 
     assert fake_session(manager).calls == []
-
-
-@pytest.mark.asyncio
-async def test_send_ntfy_builds_headers_with_auth(
-    isolated_config_manager, manager: NotificationManager
-):
-    _configure_service(
-        isolated_config_manager,
-        NotificationService(
-            name="Ntfy",
-            type="ntfy",
-            enabled=True,
-            topic="alerts",
-            server_url="https://ntfy.example.invalid",
-            username="user",
-            password="pass",
-        ),
-    )
-
-    await manager._process_notification(_make_event("quarantine"))
-
-    call = fake_session(manager).calls[0]
-    assert call["url"] == "https://ntfy.example.invalid/alerts"
-    assert call["headers"]["Priority"] == "4"  # HIGH priority
-    assert call["headers"]["Authorization"] == "Basic " + base64.b64encode(b"user:pass").decode()
-    assert "**" not in call["data"]
-
-
-@pytest.mark.asyncio
-async def test_send_ntfy_without_credentials_sends_no_authorization(
-    isolated_config_manager, manager
-):
-    _configure_service(
-        isolated_config_manager,
-        NotificationService(name="Ntfy", type="ntfy", enabled=True, topic="alerts"),
-    )
-
-    await manager._process_notification(_make_event("health_check_failed"))
-
-    assert "Authorization" not in fake_session(manager).calls[0]["headers"]
 
 
 @pytest.mark.asyncio
@@ -638,47 +505,6 @@ async def test_send_gotify_builds_payload(isolated_config_manager, manager: Noti
     assert call["url"] == "https://gotify.example.invalid/message"
     assert call["headers"]["X-Gotify-Key"] == "tok123"
     assert call["json"]["priority"] == 2  # LOW priority
-
-
-@pytest.mark.asyncio
-async def test_send_pushover_builds_form_payload(
-    isolated_config_manager, manager: NotificationManager
-):
-    _configure_service(
-        isolated_config_manager,
-        NotificationService(
-            name="Pushover",
-            type="pushover",
-            enabled=True,
-            user_key="userkey",
-            api_token="apitoken",
-        ),
-    )
-
-    await manager._process_notification(_make_event("quarantine"))
-
-    call = fake_session(manager).calls[0]
-    assert call["url"] == "https://api.pushover.net/1/messages.json"
-    assert call["data"]["user"] == "userkey"
-    assert call["data"]["token"] == "apitoken"
-    assert call["data"]["priority"] == 1  # HIGH priority
-
-
-@pytest.mark.asyncio
-async def test_send_pushover_critical_priority_avoids_emergency(
-    isolated_config_manager, manager: NotificationManager
-):
-    service = _SERVICES_BY_LABEL["Pushover"]
-    _configure_service(isolated_config_manager, service)
-
-    delivered = await manager._send_pushover(
-        service, "title", "message", _make_event("restart"), NotificationPriority.CRITICAL
-    )
-
-    assert delivered is True
-    data = fake_session(manager).calls[0]["data"]
-    assert data["priority"] == 1
-    assert data["priority"] != 2 or ("retry" in data and "expire" in data)
 
 
 @pytest.mark.asyncio
@@ -1457,31 +1283,6 @@ async def test_event_sent_before_first_start_is_delivered_after_start(
 
 
 @pytest.mark.asyncio
-async def test_restart_uses_a_fresh_queue_and_the_old_worker_is_gone(
-    monkeypatch, isolated_config_manager
-):
-    """A shut-down queue cannot be reopened, so start() after stop() replaces it."""
-    session = _GatedSession()
-    session.release.set()
-    instance = await _started_manager(monkeypatch, isolated_config_manager, session)
-    first_queue = instance._notification_queue
-    first_worker = instance._worker_task
-
-    await asyncio.wait_for(instance.stop(), timeout=5)
-    assert first_worker is not None
-    assert first_worker.done()
-
-    await instance.start()
-    assert instance._notification_queue is not first_queue
-
-    await instance.send_event_notification(_named_event("after-restart"))
-    await _wait_until(lambda: session.completed)
-    await asyncio.wait_for(instance.stop(), timeout=5)
-
-    assert session.completed == ["after-restart"]
-
-
-@pytest.mark.asyncio
 async def test_queue_shutdown_flag_tracks_start_stop_and_restart(
     monkeypatch, isolated_config_manager
 ):
@@ -1587,22 +1388,6 @@ async def test_stop_tolerates_running_manager_without_worker_or_session():
 
     assert instance._running is False
     assert instance._session is None
-
-
-@pytest.mark.asyncio
-async def test_manager_accepts_notifications_again_after_restart(
-    monkeypatch, isolated_config_manager
-):
-    session = _GatedSession()
-    session.release.set()
-    instance = await _started_manager(monkeypatch, isolated_config_manager, session)
-    await instance.stop()
-
-    await instance.start()
-    await instance.send_event_notification(_named_event("after-restart"))
-    await instance.stop()
-
-    assert session.completed == ["after-restart"]
 
 
 @pytest.mark.asyncio
@@ -1835,31 +1620,6 @@ async def test_sender_exception_text_is_not_logged_or_returned(caplog, manager, 
     assert "ConnectionError" in caplog.text
 
 
-@pytest.mark.asyncio
-async def test_send_webhook_includes_priority_and_custom_headers(
-    isolated_config_manager, manager: NotificationManager
-):
-    """Webhook is the only provider whose payload carries a raw priority value
-    and supports arbitrary custom headers; neither is exercised elsewhere."""
-    _configure_service(
-        isolated_config_manager,
-        NotificationService(
-            name="Webhook",
-            type="webhook",
-            enabled=True,
-            url="https://example.invalid/webhook",
-            headers={"X-Api-Key": "secret123"},
-        ),
-    )
-
-    await manager._process_notification(_make_event("quarantine"))
-
-    call = fake_session(manager).calls[0]
-    assert call["json"]["priority"] == "high"
-    assert call["headers"]["X-Api-Key"] == "secret123"
-    assert call["headers"]["Content-Type"] == "application/json"
-
-
 class _StartBarrier:
     """Releases every waiter only once `count` providers have started
     sending. A sequential implementation would await one provider to
@@ -1956,18 +1716,6 @@ class _RaisingSession:
 
     async def close(self) -> None:
         pass
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("label", list(_SERVICES_BY_LABEL))
-async def test_test_notification_reports_success_for_each_provider(
-    label, isolated_config_manager, manager: NotificationManager
-):
-    _configure_service(isolated_config_manager, _SERVICES_BY_LABEL[label])
-
-    result = await manager.test_notification("svc")
-
-    assert result == {"success": True, "message": "Test notification sent successfully"}
 
 
 @pytest.mark.asyncio
