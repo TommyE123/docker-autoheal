@@ -363,6 +363,9 @@ def test_readonly_hook_allows_read_only_commands(command):
         "gh api repos/o/r/issues --input body.json",
         "git diff --output=out.txt",
         "git log\nrm -rf x",
+        "git log; rm -rf x",
+        "git log > out.txt",
+        "gh api --method DELETE repos/o/r/git/refs/heads/x",
     ],
 )
 def test_readonly_hook_blocks_commands_that_can_change_things(command):
