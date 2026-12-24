@@ -240,3 +240,16 @@ def test_first_boot_ignores_an_unknown_extra_top_level_section(monkeypatch, tmp_
 
     assert manager.get_config().monitor.interval_seconds == 999
     assert not hasattr(manager.get_config(), "totally_unknown_section")
+
+
+def test_second_start_on_the_fallback_data_dir_keeps_state(monkeypatch, tmp_path):
+    """With /data unusable, a restart must reuse the existing ./data directory."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "blocker").write_text("a file, not a directory")
+    _redirect_manager_paths(monkeypatch, tmp_path / "blocker" / "data")
+    ConfigManager().quarantine_container("web")
+
+    restarted = ConfigManager()
+
+    assert restarted.DATA_DIR == Path("./data")
+    assert restarted.is_quarantined("web")

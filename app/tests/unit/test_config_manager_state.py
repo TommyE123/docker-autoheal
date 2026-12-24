@@ -2,7 +2,8 @@
 
 import contextlib
 import json
-from datetime import UTC, datetime
+import threading
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -10,6 +11,7 @@ from pydantic import ValidationError
 
 import app.config.config_manager as config_manager_module
 from app.config.config_manager import (
+    AutoHealConfig,
     AutoHealEvent,
     ConfigManager,
     HealthCheckConfig,
@@ -328,6 +330,7 @@ def test_quarantine_state_persists_and_can_be_removed(isolated_config_manager, m
 def test_maintenance_mode_persists_and_can_be_disabled(isolated_config_manager, monkeypatch):
     isolated_config_manager.enable_maintenance_mode()
     started_at = isolated_config_manager.get_maintenance_start_time()
+    assert started_at.utcoffset() == timedelta(0)
 
     _redirect_manager_paths(monkeypatch, isolated_config_manager.DATA_DIR)
     reloaded = ConfigManager()
@@ -338,6 +341,16 @@ def test_maintenance_mode_persists_and_can_be_disabled(isolated_config_manager, 
 
     assert not reloaded.is_maintenance_mode()
     assert reloaded.get_maintenance_start_time() is None
+
+
+def test_maintenance_file_without_enabled_leaves_maintenance_off(
+    isolated_config_manager, monkeypatch
+):
+    isolated_config_manager.MAINTENANCE_FILE.write_text(json.dumps({"start_time": None}))
+
+    reloaded = _reloaded(monkeypatch, isolated_config_manager)
+
+    assert reloaded.is_maintenance_mode() is False
 
 
 def test_custom_health_checks_persist_and_can_be_removed(isolated_config_manager, monkeypatch):
@@ -542,6 +555,17 @@ def test_import_config_with_invalid_custom_health_check_leaves_state_unchanged(
 def _failing_writes():
     """Make every atomic write fail before anything reaches the data directory."""
     return patch("os.open", side_effect=OSError("disk full"))
+
+
+def test_manager_starts_on_defaults_when_nothing_can_be_written(monkeypatch, tmp_path):
+    _redirect_manager_paths(monkeypatch, tmp_path)
+
+    with _failing_writes():
+        manager = ConfigManager()
+
+    assert not manager.CONFIG_FILE.exists()
+    assert manager.get_config() == AutoHealConfig()
+    assert manager.get_all_custom_health_checks() == {}
 
 
 def _set_interval(manager, interval):
@@ -1024,6 +1048,26 @@ def test_mutate_keeps_restart_state_recorded_before_and_during_the_block(
         assert manager.get_config().monitor.interval_seconds == 12
         assert manager.get_total_restart_count("web") == 1
         assert manager.get_total_restart_count("db") == 1
+
+
+def test_mutate_keeps_another_thread_out_until_it_exits(isolated_config_manager):
+    started, finished = threading.Event(), threading.Event()
+
+    def other_writer():
+        started.set()
+        isolated_config_manager.update_partial_config(monitor={"label_key": "other"})
+        finished.set()
+
+    writer = threading.Thread(target=other_writer)
+    with isolated_config_manager.mutate() as config:
+        config.monitor.interval_seconds = 12
+        writer.start()
+        assert started.wait(5)
+        assert not finished.wait(0.2), "the other thread wrote while mutate() was open"
+    writer.join(5)
+
+    monitor = isolated_config_manager.get_config().monitor
+    assert (monitor.interval_seconds, monitor.label_key) == (12, "other")
 
 
 def _reloaded(monkeypatch, manager):

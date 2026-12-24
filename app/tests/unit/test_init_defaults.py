@@ -43,13 +43,16 @@ class TestInitDefaults:
         result = initialize_defaults(self.temp_dir)
         assert result == self.temp_dir
 
-        # Check all files were created
-        assert (self.temp_dir / "config.json").exists()
-        assert (self.temp_dir / "events.json").exists()
-        assert (self.temp_dir / "quarantine.json").exists()
-        assert (self.temp_dir / "maintenance.json").exists()
-        restart_state = json.loads((self.temp_dir / "restart_state.json").read_text())
-        assert restart_state == get_default_restart_state()
+        # Check all files were created with their default content
+        expected = {
+            "config.json": get_default_config(),
+            "events.json": get_default_events(),
+            "quarantine.json": get_default_quarantine(),
+            "maintenance.json": get_default_maintenance(),
+            "restart_state.json": get_default_restart_state(),
+        }
+        for name, content in expected.items():
+            assert json.loads((self.temp_dir / name).read_text()) == content
         assert (self.temp_dir / "logs").exists()
         assert (self.temp_dir / "logs").is_dir()
 

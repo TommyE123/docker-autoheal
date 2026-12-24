@@ -4,10 +4,11 @@ Verifies that start_http_server is called when prometheus_enabled is True,
 regardless of notification settings.
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
+from app.config.config_manager import AutoHealConfig
 from app.main import AutoHealService
 
 
@@ -17,54 +18,30 @@ class TestPrometheusStart:
     @pytest.fixture(autouse=True)
     def setup_mocks(self):
         """Set up common mocks for all tests"""
-        # Mock DockerClientWrapper
-        self.docker_patcher = patch("app.main.DockerClientWrapper")
-        self.mock_docker = self.docker_patcher.start()
-
-        # Mock MonitoringEngine
-        self.engine_patcher = patch("app.main.MonitoringEngine")
-        self.mock_engine = self.engine_patcher.start()
-        self.mock_engine.return_value.start = AsyncMock()
-
-        # Mock UptimeKumaMonitor
-        self.kuma_patcher = patch("app.main.UptimeKumaMonitor")
-        self.mock_kuma = self.kuma_patcher.start()
-        self.mock_kuma.return_value.start = AsyncMock()
-
-        # Mock init_api
-        self.api_patcher = patch("app.main.init_api")
-        self.mock_api = self.api_patcher.start()
-
-        # Mock notification_manager
-        self.notif_patcher = patch("app.main.notification_manager")
-        self.mock_notif = self.notif_patcher.start()
-        self.mock_notif.start = AsyncMock()
-
-        # Mock start_http_server
-        self.http_patcher = patch("app.main.start_http_server")
-        self.mock_http_server = self.http_patcher.start()
+        self.patchers = [
+            patch(f"app.main.{name}", autospec=True)
+            for name in (
+                "DockerClientWrapper",
+                "MonitoringEngine",
+                "UptimeKumaMonitor",
+                "init_api",
+                "notification_manager",
+                "start_http_server",
+            )
+        ]
+        self.mock_http_server = [patcher.start() for patcher in self.patchers][-1]
 
         yield
 
-        self.docker_patcher.stop()
-        self.engine_patcher.stop()
-        self.kuma_patcher.stop()
-        self.api_patcher.stop()
-        self.notif_patcher.stop()
-        self.http_patcher.stop()
+        for patcher in self.patchers:
+            patcher.stop()
 
     def _make_config(self, prometheus_enabled=True, notifications_enabled=False, metrics_port=9090):
-        """Create a mock config object"""
-        config = MagicMock()
+        """Build a real configuration"""
+        config = AutoHealConfig()
         config.observability.prometheus_enabled = prometheus_enabled
         config.observability.metrics_port = metrics_port
-        config.observability.log_level = "INFO"
-        config.monitor.interval_seconds = 30
         config.notifications.enabled = notifications_enabled
-        config.notifications.services = []
-        config.uptime_kuma.enabled = False
-        config.ui.listen_address = "0.0.0.0"
-        config.ui.listen_port = 3131
         return config
 
     @pytest.mark.asyncio

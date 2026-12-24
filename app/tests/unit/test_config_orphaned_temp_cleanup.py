@@ -67,7 +67,10 @@ def test_startup_removes_multiple_orphans_and_logs_each(monkeypatch, tmp_path, c
 
 def test_startup_leaves_non_matching_names_alone(monkeypatch, tmp_path):
     _redirect_manager_paths(monkeypatch, tmp_path)
+    # The scan is sorted: the first name comes before the orphan, which must still be removed
+    orphan = _orphan(tmp_path, "config.json")
     keep = [
+        tmp_path / ".a-user-file",
         tmp_path / ".config.json.tmp",
         tmp_path / "config.json.tmp",
         tmp_path / f"config.json.{uuid.uuid4().hex}.tmp",  # not hidden
@@ -83,6 +86,7 @@ def test_startup_leaves_non_matching_names_alone(monkeypatch, tmp_path):
 
     ConfigManager()
 
+    assert not orphan.exists()
     for path in keep:
         assert path.read_text() == "keep me"
 
