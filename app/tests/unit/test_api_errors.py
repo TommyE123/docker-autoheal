@@ -42,12 +42,8 @@ async def _call(method: str, path: str, payload: object = None):
     return status, body.decode()
 
 
-class _Error(RuntimeError, ValueError):
-    """Both types, so that a route handling either one is caught."""
-
-
 def _boom(*_args, **_kwargs):
-    raise _Error(SECRET)
+    raise RuntimeError(SECRET)
 
 
 class TestUnexpectedErrors:
@@ -84,6 +80,7 @@ class TestUnexpectedErrors:
         assert SECRET not in text
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("error_type", [RuntimeError, ValueError])
     @pytest.mark.parametrize(
         ("method", "path", "payload", "broken_method"),
         [
@@ -105,7 +102,16 @@ class TestUnexpectedErrors:
         ],
     )
     async def test_internal_exception_text_is_not_returned(  # noqa: PLR0913, PLR0917 - columns and fixtures
-        self, monkeypatch, docker_client, engine, method, path, payload, broken_method
+        self,
+        monkeypatch,
+        caplog,
+        docker_client,
+        engine,
+        method,
+        path,
+        payload,
+        broken_method,
+        error_type,
     ):
         # The health check routes need a container, and the delete a stored check.
         docker_client.add_container(*make_container(name="web"))
@@ -114,13 +120,21 @@ class TestUnexpectedErrors:
         config_manager.add_custom_health_check(
             HealthCheckConfig(container_id="web", check_type="docker")
         )
-        monkeypatch.setattr(config_manager, broken_method, _boom)
 
-        status, text = await _call(method, path, payload)
+        def fail(*_args, **_kwargs):
+            raise error_type(SECRET)
+
+        monkeypatch.setattr(config_manager, broken_method, fail)
+
+        with caplog.at_level(logging.ERROR, logger="app.api.errors"):
+            status, text = await _call(method, path, payload)
 
         assert status == 500
         assert json.loads(text) == {"detail": INTERNAL_ERROR_DETAIL}
         assert SECRET not in text
+        record = next(r for r in caplog.records if r.name == "app.api.errors")
+        assert record.exc_info is not None
+        assert record.exc_info[0] is error_type
 
     @pytest.mark.asyncio
     async def test_failure_is_logged_with_request_and_traceback(self, monkeypatch, caplog):
@@ -133,7 +147,7 @@ class TestUnexpectedErrors:
         assert record.getMessage() == "Unhandled error on GET /api/events"
         assert record.levelno == logging.ERROR
         assert record.exc_info is not None
-        assert record.exc_info[0] is _Error
+        assert record.exc_info[0] is RuntimeError
 
     @pytest.mark.asyncio
     async def test_control_characters_in_the_path_are_escaped_in_the_logged_path(
