@@ -11,13 +11,13 @@ import socket
 import threading
 import time
 from typing import Any
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, PropertyMock, create_autospec, patch
 
 import docker
 import docker.errors
 import pytest
 import requests
-from docker.models.containers import ContainerCollection
+from docker.models.containers import Container, ContainerCollection, ExecResult
 
 from app.docker_client.docker_client_wrapper import (
     DockerClientWrapper,
@@ -66,7 +66,9 @@ def _clean_docker_environment(monkeypatch):
 @pytest.fixture
 def sdk_client() -> MagicMock:
     """A mock Docker SDK client."""
-    client = MagicMock()
+    # create_autospec of the client is slow; ``containers`` is a property, so it is set by hand.
+    client = MagicMock(spec=docker.DockerClient)
+    client.containers = create_autospec(ContainerCollection, instance=True)
     client.ping.return_value = True
     return client
 
@@ -89,7 +91,9 @@ def make_sdk_container(
     restart_count: int = 0,
 ) -> MagicMock:
     """Build a mock Docker SDK container object."""
-    container = MagicMock()
+    # Calls to methods the SDK does not have fail. ``image`` is a property, so it is set by hand.
+    container = create_autospec(Container, instance=True)
+    container.image = MagicMock()
     container.name = name
     container.id = container_id
     container.status = "running"
@@ -510,8 +514,10 @@ class TestListingAndLookup:
         with patch(
             "app.docker_client.docker_client_wrapper.docker.DockerClient",
             return_value=sdk_client,
-        ):
+        ) as sdk_client_cls:
             assert wrapper.list_containers() == []
+
+        sdk_client_cls.assert_called_once()
 
     def test_list_containers_raises_on_failure_when_asked(self, wrapper, sdk_client):
         """A caller that must tell "no containers" from "unknown" gets the error."""
@@ -863,6 +869,16 @@ class TestContainerActions:
         assert record.getMessage() == "Failed to restart container web: gone"
         assert not record.exc_info
 
+    def test_settle_restart_forgets_a_failed_restart_once_a_new_run_is_seen(self, wrapper):
+        container = make_sdk_container(state={"StartedAt": "first run"})
+        container.restart.side_effect = docker.errors.APIError("boom")
+        wrapper.restart_container(container)
+        assert wrapper.restart_record(container.id) == (True, "first run")
+
+        wrapper.settle_restart(container.id, running=False, started_at="second run")
+
+        assert wrapper.restart_record(container.id) == (False, None)
+
     def test_stop_returns_true_on_success(self, wrapper):
         container = make_sdk_container()
 
@@ -877,14 +893,14 @@ class TestContainerActions:
 
     def test_exec_health_check_runs_the_command_and_passes_on_exit_code_zero(self, wrapper):
         container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=0, output=b"ok")
+        container.exec_run.return_value = ExecResult(0, b"ok")
 
         assert wrapper.check_exec_health(container, ["pg_isready", "-q"]) is True
         container.exec_run.assert_called_once_with(["pg_isready", "-q"])
 
     def test_exec_health_check_fails_on_non_zero_exit(self, wrapper):
         container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=1, output=b"nope")
+        container.exec_run.return_value = ExecResult(1, b"nope")
 
         assert wrapper.check_exec_health(container, ["false"]) is False
 
@@ -929,13 +945,13 @@ class TestContainerActions:
 
     def test_execute_command_returns_exit_code_and_decoded_output(self, wrapper):
         container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=3, output="é".encode())
+        container.exec_run.return_value = ExecResult(3, "é".encode())
 
         assert wrapper.execute_command(container, ["x"]) == (3, "é")
 
     def test_exec_health_check_passes_when_exit_zero_output_is_not_utf8(self, wrapper):
         container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=0, output=b"\xe9")
+        container.exec_run.return_value = ExecResult(0, b"\xe9")
 
         assert wrapper.check_exec_health(container, ["true"]) is True
         assert wrapper.execute_command(container, ["x"]) == (0, "\ufffd")
@@ -946,7 +962,7 @@ class TestContainerActions:
 
         def slow_exec(_command):
             release.wait(5)
-            return MagicMock(exit_code=0, output=b"")
+            return ExecResult(0, b"")
 
         container.exec_run.side_effect = slow_exec
         try:
@@ -954,6 +970,9 @@ class TestContainerActions:
             with caplog.at_level(logging.WARNING):
                 assert wrapper.check_exec_health(container, ["sleep", "30"], timeout=1) is False
             assert time.monotonic() - started < 4
+            # A hung command must not block shutdown.
+            [worker] = wrapper._exec_in_flight.values()
+            assert worker.daemon
         finally:
             release.set()
         assert "timed out after 1 seconds" in caplog.text
@@ -966,7 +985,7 @@ class TestContainerActions:
 
         def slow_exec(_command):
             release.wait(5)
-            return MagicMock(exit_code=0, output=b"")
+            return ExecResult(0, b"")
 
         container.exec_run.side_effect = slow_exec
         try:
@@ -983,13 +1002,13 @@ class TestContainerActions:
         while wrapper._exec_in_flight and time.monotonic() < deadline:
             time.sleep(0.01)
         container.exec_run.side_effect = None
-        container.exec_run.return_value = MagicMock(exit_code=0, output=b"")
+        container.exec_run.return_value = ExecResult(0, b"")
         assert wrapper.check_exec_health(container, ["hang"], timeout=1) is True
         assert container.exec_run.call_count == 2
 
     def test_exec_health_check_releases_guard_when_worker_cannot_start(self, wrapper):
         container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=0, output=b"")
+        container.exec_run.return_value = ExecResult(0, b"")
 
         with (
             patch.object(threading.Thread, "start", side_effect=RuntimeError("no threads")),
@@ -1003,8 +1022,8 @@ class TestContainerActions:
         first = make_sdk_container(container_id="a" * 64)
         other = make_sdk_container(name="db", container_id="b" * 64)
         release = threading.Event()
-        first.exec_run.side_effect = lambda _c: (release.wait(5), MagicMock(exit_code=0))[1]
-        other.exec_run.return_value = MagicMock(exit_code=0, output=b"")
+        first.exec_run.side_effect = lambda _c: (release.wait(5), ExecResult(0, b""))[1]
+        other.exec_run.return_value = ExecResult(0, b"")
         try:
             assert wrapper.check_exec_health(first, ["hang"], timeout=0.2) is False
             assert wrapper.check_exec_health(other, ["hang"], timeout=1) is True
@@ -1015,13 +1034,13 @@ class TestContainerActions:
 
     def test_exec_health_check_returns_within_timeout_for_fast_command(self, wrapper):
         container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=0, output=b"")
+        container.exec_run.return_value = ExecResult(0, b"")
 
         assert wrapper.check_exec_health(container, ["true"], timeout=1) is True
 
     def test_execute_command_rejects_missing_exit_code(self, wrapper):
         container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=None, output=b"ok")
+        container.exec_run.return_value = ExecResult(None, b"ok")
 
         exit_code, output = wrapper.execute_command(container, ["x"])
 
@@ -1030,7 +1049,7 @@ class TestContainerActions:
 
     def test_execute_command_rejects_streamed_output(self, wrapper):
         container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=0, output=iter([b"ok"]))
+        container.exec_run.return_value = ExecResult(0, iter([b"ok"]))
 
         assert wrapper.execute_command(container, ["x"]) == (-1, "unexpected exec_run result")
 
@@ -1077,7 +1096,7 @@ class TestContainerActions:
         # ``execute_command`` raise, which ``check_exec_health`` must treat as
         # a failed check rather than propagating the exception.
         container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=0, output=None)
+        container.exec_run.return_value = ExecResult(0, None)
 
         assert wrapper.check_exec_health(container, ["true"]) is False
 
