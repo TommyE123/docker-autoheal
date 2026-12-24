@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from prometheus_client import REGISTRY
 
 from app.config.config_manager import StoredAutoHealEvent, config_manager
 from app.tests.unit.conftest import (
@@ -66,6 +67,14 @@ class TestRestartDecision:
         await after_backoff(engine, engine._handle_container_restart, container, info, "unhealthy")
 
         mock_notification_manager.send_event_notification.assert_awaited_once()
+
+    async def test_restart_event_carries_the_evaluated_reason(self, engine, docker_client):
+        docker_client.add_container(*make_container(name="web", status="exited", exit_code=1))
+
+        await after_backoff(engine, engine._check_containers)
+
+        (restart,) = events_of_type("restart")
+        assert restart.message == "Restart successful: Container exited with code 1"
 
     async def test_restart_is_recorded_against_the_stable_id(self, engine, docker_client):
         """Compose containers are tracked by ``project_service``, not by name."""
@@ -290,6 +299,17 @@ class TestRestartThresholdAndQuarantine:
         assert config_manager.is_quarantined("web") is False
         assert docker_client.restart_calls == ["web"]
         assert events_of_type("quarantine") == []
+
+    async def test_restart_prunes_history_older_than_the_window(self, engine, docker_client):
+        docker_client.add_container(*make_container(name="web", status="exited", exit_code=1))
+        config_manager.record_restart("web")
+        history = config_manager._restart_state.restart_history["web"]
+        history[0] -= config_manager.get_config().restart.max_restarts_window_seconds
+
+        await after_backoff(engine, engine._check_containers)
+
+        assert docker_client.restart_calls == ["web"]
+        assert len(config_manager._restart_state.restart_history["web"]) == 1
 
     async def test_restart_event_reports_the_lifetime_count(
         self, engine, docker_client, monkeypatch
@@ -1095,6 +1115,22 @@ class TestAlertResponseHandling:
         assert "Alert webhook returned status 500" in caplog.text
         assert config_manager.is_quarantined("web") is True
         assert len(events_of_type("quarantine")) == 1
+
+
+@pytest.mark.asyncio
+async def test_containers_that_keep_failing_inspection_stay_in_the_monitored_count(
+    engine, docker_client
+):
+    names = {"web": "a" * 64, "db": "b" * 64, "cache": "c" * 64}
+    for name, container_id in names.items():
+        docker_client.add_container(*make_container(name=name, container_id=container_id))
+    await engine._check_containers()
+    del docker_client._info[names["db"]], docker_client._info[names["cache"]]
+
+    # The second cycle only counts them if the first one remembered their IDs
+    for _ in range(2):
+        await engine._check_containers()
+        assert REGISTRY.get_sample_value("autoheal_containers_monitored") == 3
 
 
 @pytest.mark.asyncio

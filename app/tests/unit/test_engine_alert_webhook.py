@@ -82,7 +82,8 @@ def webhook_server(engine, update_config, monkeypatch) -> Iterator[_WebhookServe
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setenv("no_proxy", "127.0.0.1")
     with _WebhookServer() as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        # ``shutdown()`` waits for the next poll, which is 0.5 s by default
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         url = f"http://127.0.0.1:{server.server_port}/hook?token=url-secret"
         update_config(lambda config: setattr(config.alerts, "webhook", url))

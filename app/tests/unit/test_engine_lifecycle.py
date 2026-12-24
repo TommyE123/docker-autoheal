@@ -109,10 +109,12 @@ class TestStartStop:
         assert engine._task.done()
         assert engine._event_task.done()
 
-    async def test_stop_when_not_running_is_a_no_op(self, engine):
-        await engine.stop()
+    async def test_stop_when_not_running_is_a_no_op(self, engine, caplog):
+        with caplog.at_level("INFO"):
+            await engine.stop()
 
         assert engine._running is False
+        assert "Monitoring engine stopped" not in caplog.text
 
     async def test_get_status_reports_engine_state(self, engine):
         engine._recovery.last_restart_times["web"] = None
@@ -1432,7 +1434,7 @@ class TestEventListenerLoop:
 
         longest_gap = 0.0
         loop = asyncio.get_running_loop()
-        end = loop.time() + 0.5
+        end = loop.time() + 0.05
         while loop.time() < end:
             before = loop.time()
             await asyncio.sleep(0.01)
