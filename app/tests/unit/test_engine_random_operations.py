@@ -45,16 +45,18 @@ OPERATIONS = {  # and how often each is picked
 class Simulation(FakeDockerClient):
     """A Docker with three containers, two sharing a ``monitoring.id``, and the engine on it."""
 
-    def __init__(self, seed, config_manager):
+    def __init__(self, seed, config_manager, caplog):
         super().__init__()
         self.rng = random.Random(seed)  # noqa: S311 - repeatable, not security
         self.config = config_manager
+        self.caplog = caplog
         self.now = datetime(2026, 1, 1, tzinfo=UTC)
         self.log = [f"seed {seed}"]
         self.problems = []
         self.seen = Counter()
         self.engine = MonitoringEngine(self)
         self.engine._recovery._clock = lambda: self.now
+        self.time = lambda: datetime.timestamp(self.now)  # The configuration's ``time.time``
         self.ids = (f"{number:064x}" for number in itertools.count(1))
         self.excluded = None
         self.user_stopped = set()
@@ -63,9 +65,6 @@ class Simulation(FakeDockerClient):
         self.healthy_cycles = Counter()  # by container ID and StartedAt, consecutive
         for name, stable_id in (("web", None), ("replica-1", "shared"), ("replica-2", "shared")):
             self.run(self.create(name, stable_id))
-
-    def time(self):  # Stands in for ``time.time`` in the configuration manager
-        return self.now.timestamp()
 
     # -- Docker -------------------------------------------------------------
 
@@ -115,6 +114,9 @@ class Simulation(FakeDockerClient):
         else:
             await self.change(container)
         self.check_state()
+        # The engine logs an unexpected exception and carries on
+        self.problems += [repr(r.exc_info[1]) for r in self.caplog.records if r.exc_info]
+        self.caplog.clear()
         assert not self.problems, "\n".join([*self.problems, "after:", *self.log])
 
     async def change(self, container):
@@ -152,7 +154,6 @@ class Simulation(FakeDockerClient):
         self.config._maintenance_mode = maintenance = "maintenance" in self.operation
         self.excluded = chosen.name if "excluding" in self.operation else None
         self.config._config.containers.excluded = [self.excluded] if self.excluded else []
-
         listing_fails = "listing fails" in self.operation
         for container in self._containers:
             info, status = self._info[container.id], self.status(container)
@@ -194,9 +195,9 @@ class Simulation(FakeDockerClient):
         self.restart_times[recovery_id].append(self.now)
         self.last_restart[recovery_id] = self.now
 
-    async def notified(self, event):
-        """Check a quarantine or release at the moment the engine announces it."""
-        recovery_id = self._info[event.container_id]["recovery_id"]
+    async def notified(self, event):  # Called at the moment of the restart or release
+        info = self._info[event.container_id]
+        recovery_id = info["recovery_id"]
         self.seen[event.event_type] += 1
         if event.event_type == "quarantine":
             if self.in_cooldown(recovery_id):
@@ -205,8 +206,7 @@ class Simulation(FakeDockerClient):
                 self.problems.append(f"quarantined {recovery_id} after {count} restarts")
         elif event.event_type == "auto_unquarantine":
             self.restart_times[recovery_id].clear()
-            run = event.container_id, self._info[event.container_id]["started_at"]
-            if (count := self.healthy_cycles[run]) < 3:
+            if (count := self.healthy_cycles[event.container_id, info["started_at"]]) < 3:
                 self.problems.append(f"released {recovery_id} after {count} healthy cycles")
 
     def check_state(self):
@@ -214,19 +214,19 @@ class Simulation(FakeDockerClient):
         waits = recovery.next_allowed_restart.keys()
         if not waits == recovery.restart_wait_owner.keys() == recovery.restart_wait_seen.keys():
             self.problems.append("the restart wait records disagree")
-        delays = recovery.backoff_delays
-        if not all(BACKOFF_INITIAL <= delay <= BACKOFF_MAX for delay in delays.values()):
-            self.problems.append(f"backoff out of range: {delays}")
+        for delay in recovery.backoff_delays.values():
+            if not BACKOFF_INITIAL <= delay <= BACKOFF_MAX:
+                self.problems.append(f"backoff out of range: {delay}")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("seed", SEEDS)
 async def test_random_operations_break_no_recovery_rule(
-    seed, isolated_config_manager, mock_notification_manager, monkeypatch
+    seed, isolated_config_manager, mock_notification_manager, monkeypatch, caplog
 ):
     manager = isolated_config_manager
     for save in ("restart_state", "config", "events", "quarantine"):
-        monkeypatch.setattr(manager, f"_save_{save}", lambda: None)
+        monkeypatch.setitem(vars(manager), f"_save_{save}", lambda: None)
     config = manager._config
     config.monitor.interval_seconds = INTERVAL
     config.restart.mode = "both"
@@ -239,7 +239,7 @@ async def test_random_operations_break_no_recovery_rule(
     async def run_inline(function, *args, **kwargs):
         return function(*args, **kwargs)
 
-    sim = Simulation(seed, manager)
+    sim = Simulation(seed, manager, caplog)
     monkeypatch.setattr(asyncio, "to_thread", run_inline)
     monkeypatch.setattr(config_module, "time", sim)
     monkeypatch.setitem(vars(mock_notification_manager), "send_event_notification", sim.notified)
