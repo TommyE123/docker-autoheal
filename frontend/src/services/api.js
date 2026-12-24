@@ -149,11 +149,14 @@ export const updateNotificationsConfig = (config) =>
 export const addNotificationService = (service) =>
   api.post("/notifications/services", service);
 export const updateNotificationService = (serviceName, service) =>
-  api.put(`/notifications/services/${serviceName}`, service);
+  api.put(
+    `/notifications/services/${encodeURIComponent(serviceName)}`,
+    service,
+  );
 export const deleteNotificationService = (serviceName) =>
-  api.delete(`/notifications/services/${serviceName}`);
+  api.delete(`/notifications/services/${encodeURIComponent(serviceName)}`);
 export const testNotificationService = (serviceName) =>
-  api.post(`/notifications/test/${serviceName}`);
+  api.post(`/notifications/test/${encodeURIComponent(serviceName)}`);
 export const testUnsavedNotificationService = (service) =>
   api.post("/notifications/test", service);
 
