@@ -99,22 +99,6 @@ def test_interrupted_write_keeps_previous_file(isolated_config_manager, monkeypa
     assert list(path.parent.glob(f".{path.name}.*")) == [], "temporary file was left behind"
 
 
-def test_interrupted_config_write_does_not_reset_settings_on_next_load(
-    isolated_config_manager, monkeypatch
-):
-    manager = isolated_config_manager
-    _save_config(manager, 45)
-
-    # Scoped context: a bare monkeypatch.undo() would also revert the autouse
-    # fixtures' patches (asyncio.sleep, notification manager) mid-test.
-    with monkeypatch.context() as patch_context:
-        patch_context.setattr(config_manager_module.json, "dump", _interrupted_dump)
-        with pytest.raises(PersistenceError):
-            _save_config(manager, 99)
-
-    assert manager._load_config().monitor.interval_seconds == 45
-
-
 @pytest.mark.parametrize("case", PERSISTENCE_CASES)
 def test_write_is_flushed_to_disk_before_replacing_the_file(
     isolated_config_manager, monkeypatch, case

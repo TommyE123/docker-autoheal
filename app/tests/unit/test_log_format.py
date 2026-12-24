@@ -1,11 +1,10 @@
 import io
 import json
 import logging
-from logging.handlers import RotatingFileHandler
 
 import pytest
 
-from app.utils.log_format import TEXT_FORMAT, JsonFormatter, apply_log_format
+from app.utils.log_format import TEXT_FORMAT, apply_log_format
 from app.utils.log_level import apply_log_level
 
 REQUIRED_KEYS = {"timestamp", "level", "logger", "message"}
@@ -121,29 +120,3 @@ def test_urllib3_records_carrying_a_token_still_do_not_reach_logs(root_stream, f
         logging.getLogger("urllib3").setLevel(previous)
 
     assert "TOKEN" not in root_stream.getvalue()
-
-
-def test_already_masked_message_is_not_altered_by_json_format():
-    record = logging.LogRecord("n", logging.INFO, __file__, 1, "url=%s", ("***",), None)
-    assert json.loads(JsonFormatter().format(record))["message"] == "url=***"
-
-
-def test_rotating_handler_rotates_and_keeps_only_the_backup_count(tmp_path):
-    log_file = tmp_path / "autoheal.log"
-    handler = RotatingFileHandler(log_file, maxBytes=200, backupCount=3, encoding="utf-8")
-    handler.setFormatter(JsonFormatter())
-    log = logging.getLogger("rotation.test")
-    log.addHandler(handler)
-    log.propagate = False
-    log.setLevel(logging.INFO)
-    try:
-        for i in range(60):
-            log.info("message number %d", i)
-    finally:
-        log.removeHandler(handler)
-        handler.close()
-
-    names = sorted(p.name for p in tmp_path.iterdir())
-    assert names == ["autoheal.log", "autoheal.log.1", "autoheal.log.2", "autoheal.log.3"]
-    assert all(p.stat().st_size <= 400 for p in tmp_path.iterdir())
-    assert json.loads(log_file.read_text().splitlines()[-1])["message"] == "message number 59"

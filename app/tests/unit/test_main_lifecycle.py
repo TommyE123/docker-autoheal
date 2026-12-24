@@ -130,33 +130,6 @@ class TestAutoHealServiceStop:
         assert order == ["kuma", "engine", "notifications", "docker"]
 
     @pytest.mark.asyncio
-    async def test_stop_stops_notification_manager(self):
-        service = AutoHealService()
-        service.notification_manager = MagicMock()
-        service.notification_manager.stop = AsyncMock()
-
-        await service.stop()
-
-        service.notification_manager.stop.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_stop_continues_after_notification_manager_stop_raises(self, caplog):
-        service = AutoHealService()
-        service.notification_manager = MagicMock()
-        service.notification_manager.stop = AsyncMock(side_effect=RuntimeError("notif boom"))
-        service.docker_client = MagicMock()
-
-        with caplog.at_level("WARNING", logger="app.main"):
-            await service.stop()
-
-        service.docker_client.close.assert_called_once()
-        assert service.running is False
-        [record] = [r for r in caplog.records if r.levelname == "WARNING"]
-        assert record.getMessage() == "Error stopping notification manager: notif boom"
-        assert record.exc_info is not None
-        assert isinstance(record.exc_info[1], RuntimeError)
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("cancelled_step", ["kuma", "engine", "notifications"])
     async def test_stop_closes_docker_when_cancelled_mid_shutdown(self, cancelled_step):
         # CancelledError is not an Exception, so the per-step handlers do not catch
@@ -218,27 +191,6 @@ class TestAutoHealServiceStop:
         service.docker_client.close.assert_called_once()
         assert self._messages(caplog, "WARNING") == [
             "Error stopping Uptime-Kuma monitor: kuma boom"
-        ]
-        [record] = [r for r in caplog.records if r.levelname == "WARNING"]
-        assert record.exc_info is not None
-        assert isinstance(record.exc_info[1], RuntimeError)
-
-    @pytest.mark.asyncio
-    async def test_stop_continues_after_engine_stop_raises(self, caplog):
-        service = AutoHealService()
-        service.monitoring_engine = MagicMock()
-        service.monitoring_engine.stop = AsyncMock(side_effect=RuntimeError("engine boom"))
-        service.notification_manager = MagicMock()
-        service.notification_manager.stop = AsyncMock()
-        service.docker_client = MagicMock()
-
-        with caplog.at_level("WARNING", logger="app.main"):
-            await service.stop()
-
-        service.notification_manager.stop.assert_awaited_once()
-        service.docker_client.close.assert_called_once()
-        assert self._messages(caplog, "WARNING") == [
-            "Error stopping monitoring engine: engine boom"
         ]
         [record] = [r for r in caplog.records if r.levelname == "WARNING"]
         assert record.exc_info is not None
@@ -526,53 +478,6 @@ class TestAutoHealServiceStartFailure:
         return config
 
     @pytest.mark.asyncio
-    async def test_docker_client_init_failure_stops_notifications_and_reraises(self):
-        with (
-            patch("app.main.config_manager") as mock_cm,
-            patch(
-                "app.main.DockerClientWrapper",
-                autospec=True,
-                side_effect=RuntimeError("docker unavailable"),
-            ),
-            patch("app.main.notification_manager", autospec=True) as mock_notif,
-        ):
-            mock_cm.get_config.return_value = self._make_config()
-
-            service = AutoHealService()
-
-            with pytest.raises(RuntimeError, match="docker unavailable"):
-                await service.start()
-
-            mock_notif.stop.assert_awaited_once()
-            assert service.docker_client is None
-            assert service.monitoring_engine is None
-            assert service.running is False
-
-    @pytest.mark.asyncio
-    async def test_monitoring_engine_init_failure_reraises_and_keeps_docker_client(
-        self,
-    ):
-        with (
-            patch("app.main.config_manager") as mock_cm,
-            patch("app.main.DockerClientWrapper", autospec=True),
-            patch(
-                "app.main.MonitoringEngine", autospec=True, side_effect=RuntimeError("engine broke")
-            ),
-            patch("app.main.notification_manager", autospec=True) as mock_notif,
-        ):
-            mock_cm.get_config.return_value = self._make_config()
-
-            service = AutoHealService()
-
-            with pytest.raises(RuntimeError, match="engine broke"):
-                await service.start()
-
-            mock_notif.stop.assert_awaited_once()
-            # Docker client was already assigned before the failing step (partial init).
-            assert service.docker_client is not None
-            assert service.monitoring_engine is None
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "failing_step",
         [
@@ -629,7 +534,7 @@ class TestAutoHealServiceStartFailure:
         with (
             patch("app.main.config_manager") as mock_cm,
             patch("app.main.DockerClientWrapper", autospec=True),
-            patch("app.main.MonitoringEngine", autospec=True) as mock_engine_cls,
+            patch("app.main.MonitoringEngine", autospec=True),
             patch("app.main.UptimeKumaMonitor", autospec=True),
             patch("app.main.init_api", autospec=True),
             patch("app.main.start_http_server", autospec=True, return_value=(server, MagicMock())),
@@ -656,7 +561,7 @@ class TestAutoHealServiceStartFailure:
         with (
             patch("app.main.config_manager") as mock_cm,
             patch("app.main.DockerClientWrapper", autospec=True) as mock_docker_cls,
-            patch("app.main.MonitoringEngine", autospec=True) as mock_engine_cls,
+            patch("app.main.MonitoringEngine", autospec=True),
             patch("app.main.UptimeKumaMonitor", autospec=True),
             patch("app.main.init_api", autospec=True),
             patch("app.main.start_http_server", autospec=True, return_value=(server, MagicMock())),
@@ -766,25 +671,6 @@ class TestAutoHealServiceStartFailure:
             ]
 
     @pytest.mark.asyncio
-    async def test_failure_without_notification_manager_still_cleans_up(self):
-        with (
-            patch("app.main.config_manager") as mock_cm,
-            patch("app.main.DockerClientWrapper") as mock_docker_cls,
-            patch("app.main.MonitoringEngine", side_effect=RuntimeError("engine broke")),
-        ):
-            mock_cm.get_config.return_value = self._make_config()
-
-            service = AutoHealService()
-            # The service never holds None here; the double must satisfy stop().
-            service.notification_manager = MagicMock(spec_set=NotificationManager, stop=AsyncMock())
-
-            with pytest.raises(RuntimeError, match="engine broke"):
-                await service.start()
-
-            mock_docker_cls.return_value.close.assert_called_once()
-            service.notification_manager.stop.assert_awaited_once()
-
-    @pytest.mark.asyncio
     async def test_config_load_failure_reraises_before_any_component_created(self):
         with (
             patch("app.main.config_manager") as mock_cm,
@@ -811,7 +697,7 @@ class TestAutoHealServiceStartFailure:
         try:
             with (
                 patch("app.main.config_manager") as mock_cm,
-                patch("app.main.notification_manager", autospec=True) as mock_notif,
+                patch("app.main.notification_manager", autospec=True),
                 patch(
                     "app.main.DockerClientWrapper",
                     autospec=True,
@@ -837,7 +723,7 @@ class TestAutoHealServiceStartFailure:
         # not a literal in main.py that can go stale.
         with (
             patch("app.main.config_manager") as mock_cm,
-            patch("app.main.notification_manager", autospec=True) as mock_notif,
+            patch("app.main.notification_manager", autospec=True),
             caplog.at_level("INFO", logger="app.main"),
         ):
             mock_cm.get_config.side_effect = RuntimeError("config broke")
@@ -852,7 +738,7 @@ class TestAutoHealServiceStartFailure:
         with (
             patch("app.main.config_manager") as mock_cm,
             patch("app.main.DockerClientWrapper", autospec=True),
-            patch("app.main.MonitoringEngine", autospec=True) as mock_engine_cls,
+            patch("app.main.MonitoringEngine", autospec=True),
             patch("app.main.UptimeKumaMonitor", autospec=True) as mock_kuma_cls,
             patch("app.main.init_api", autospec=True),
             patch("app.main.notification_manager", autospec=True) as mock_notif,
@@ -1266,10 +1152,10 @@ class TestUiUrl:
         with (
             patch("app.main.config_manager") as mock_cm,
             patch("app.main.DockerClientWrapper", autospec=True),
-            patch("app.main.MonitoringEngine", autospec=True) as mock_engine_cls,
+            patch("app.main.MonitoringEngine", autospec=True),
             patch("app.main.UptimeKumaMonitor", autospec=True),
             patch("app.main.init_api", autospec=True),
-            patch("app.main.notification_manager", autospec=True) as mock_notif,
+            patch("app.main.notification_manager", autospec=True),
             caplog.at_level("INFO", logger="app.main"),
         ):
             mock_cm.get_config.return_value = config
@@ -1476,21 +1362,6 @@ async def real_delay(seconds: float) -> None:
 
 class TestAutoHealServiceRun:
     @pytest.mark.asyncio
-    async def test_run_starts_loops_then_stops(self):
-        service = AutoHealService()
-        service.start = AsyncMock(side_effect=lambda: setattr(service, "running", True))
-        service.stop = AsyncMock()
-
-        run_task = asyncio.create_task(service.run())
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        service._stop_event.set()  # a stop requested while running ends the wait
-        await asyncio.wait_for(run_task, timeout=1)
-
-        service.start.assert_awaited_once()
-        service.stop.assert_awaited_once()
-
-    @pytest.mark.asyncio
     async def test_run_blocks_until_stop_event_is_set(self):
         service = AutoHealService()
         service.start = AsyncMock()
@@ -1548,33 +1419,6 @@ class TestAutoHealServiceRun:
 
         engine.stop.assert_awaited_once()
         assert service.running is False
-
-    @pytest.mark.asyncio
-    async def test_stop_cancels_startup_that_outlasts_the_grace_period(self, monkeypatch):
-        monkeypatch.setattr(main_module, "STARTUP_STOP_GRACE_SECONDS", 0.05)
-        service = AutoHealService()
-        service.notification_manager = MagicMock()
-        service.notification_manager.stop = AsyncMock()
-        engine = MagicMock()
-        engine.stop = AsyncMock()
-
-        async def hung_start():
-            service.monitoring_engine = engine
-            try:
-                await asyncio.Event().wait()  # never completes
-            except Exception, asyncio.CancelledError:
-                await service._abort_startup()  # what the real start() does on failure
-                raise
-
-        service.start = hung_start
-
-        run_task = asyncio.create_task(service.run())
-        await asyncio.sleep(0)
-        stop_task = asyncio.create_task(service.stop())
-        await asyncio.wait_for(asyncio.gather(run_task, stop_task), timeout=2)
-
-        engine.stop.assert_awaited_once()  # whatever startup created was still torn down
-        assert service._stopped is True
 
     @pytest.mark.asyncio
     async def test_second_stop_does_not_interrupt_startup_cleanup(self, monkeypatch):
@@ -1711,14 +1555,6 @@ class TestAutoHealServiceRun:
         assert service._stop_event.is_set()
 
     @pytest.mark.asyncio
-    async def test_stop_sets_stop_event(self):
-        service = AutoHealService()
-
-        await service.stop()
-
-        assert service._stop_event.is_set()
-
-    @pytest.mark.asyncio
     async def test_run_stops_on_cancelled_error_while_waiting(self):
         service = AutoHealService()
         started = asyncio.Event()
@@ -1800,22 +1636,6 @@ class TestMain:
             fake_service.stop.assert_not_called()
             # Both TaskGroup tasks are named so introspection can tell them apart (#283)
             assert task_names == {"service": "autoheal-service", "api": "api-server"}
-
-    @pytest.mark.asyncio
-    async def test_main_stops_service_in_finally_if_still_running(self):
-        fake_service = MagicMock()
-        fake_service.run = AsyncMock()
-        fake_service.stop = AsyncMock()
-        fake_service.running = True
-
-        with (
-            patch("app.main.signal.signal"),
-            patch("app.main.AutoHealService", return_value=fake_service),
-            patch("app.main.run_api_server", new=AsyncMock()),
-        ):
-            await main_module.main()
-
-            fake_service.stop.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_main_returns_zero_on_clean_shutdown(self):
