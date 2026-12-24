@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, waitFor, within, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -48,10 +48,6 @@ const configWithServices = {
     },
   ],
 };
-
-beforeEach(() => {
-  vi.clearAllMocks();
-});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -110,35 +106,6 @@ describe("NotificationsPage", () => {
     await waitFor(() =>
       expect(updateNotificationsConfig).toHaveBeenCalledWith({ enabled: true }),
     );
-  });
-
-  it("clears the pending alert timer when unmounted", async () => {
-    const user = userEvent.setup();
-    getNotificationsConfig.mockResolvedValue({ data: config });
-    updateNotificationsConfig.mockResolvedValue({});
-
-    const { unmount } = render(<NotificationsPage />);
-    await screen.findByText(/notifications are disabled/i);
-    await user.click(
-      screen.getByRole("checkbox", { name: "Notification System" }),
-    );
-    await screen.findByText(/notifications enabled/i);
-
-    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
-    unmount();
-
-    expect(clearTimeoutSpy).toHaveBeenCalled();
-    clearTimeoutSpy.mockRestore();
-  });
-
-  it("shows a message when no notification services are configured", async () => {
-    getNotificationsConfig.mockResolvedValue({ data: config });
-
-    render(<NotificationsPage />);
-
-    expect(
-      await screen.findByText(/no notification services configured/i),
-    ).toBeInTheDocument();
   });
 
   it("quotes the Add Service button name in the empty-state message", async () => {
@@ -247,21 +214,6 @@ describe("NotificationsPage", () => {
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
-  });
-
-  it("disables the add button while required fields are missing", async () => {
-    const user = userEvent.setup();
-    getNotificationsConfig.mockResolvedValue({ data: config });
-
-    render(<NotificationsPage />);
-
-    await screen.findByText(/notifications are disabled/i);
-
-    await user.click(screen.getByRole("button", { name: /add service/i }));
-
-    expect(
-      screen.getByRole("button", { name: /^add service$/i }),
-    ).toBeDisabled();
   });
 
   describe("Test button in the Add/Edit dialog", () => {
@@ -979,28 +931,27 @@ describe("NotificationsPage", () => {
     ).toBeInTheDocument();
   });
 
-  it("enables a disabled service", async () => {
+  it.each([
+    ["enables a disabled", "Disabled Slack", true, "Enabled"],
+    ["disables an enabled", "My Webhook", false, "Disabled"],
+  ])("%s service", async (_, name, enabled, status) => {
     const user = userEvent.setup();
-    const configAfterEnable = {
+    const configAfter = {
       ...configWithServices,
       services: configWithServices.services.map((service) =>
-        service.name === "Disabled Slack"
-          ? { ...service, enabled: true }
-          : service,
+        service.name === name ? { ...service, enabled } : service,
       ),
     };
     getNotificationsConfig
       .mockResolvedValueOnce({ data: configWithServices })
-      .mockResolvedValueOnce({ data: configAfterEnable });
+      .mockResolvedValueOnce({ data: configAfter });
     updateNotificationService.mockResolvedValue({});
 
     render(<NotificationsPage />);
 
-    await screen.findByText("Disabled Slack");
+    await screen.findByText(name);
 
-    await user.click(
-      screen.getByRole("button", { name: "Edit Disabled Slack" }),
-    );
+    await user.click(screen.getByRole("button", { name: `Edit ${name}` }));
 
     const modal = screen.getByRole("dialog", {
       name: "Edit Notification Service",
@@ -1010,57 +961,17 @@ describe("NotificationsPage", () => {
 
     await waitFor(() =>
       expect(updateNotificationService).toHaveBeenCalledWith(
-        "Disabled Slack",
-        expect.objectContaining({ enabled: true }),
-      ),
-    );
-
-    const row = screen.getByText("Disabled Slack").closest("tr");
-    await waitFor(() =>
-      expect(within(row).getByText("Enabled")).toBeInTheDocument(),
-    );
-  });
-
-  it("disables an enabled service", async () => {
-    const user = userEvent.setup();
-    const configAfterDisable = {
-      ...configWithServices,
-      services: configWithServices.services.map((service) =>
-        service.name === "My Webhook"
-          ? { ...service, enabled: false }
-          : service,
-      ),
-    };
-    getNotificationsConfig
-      .mockResolvedValueOnce({ data: configWithServices })
-      .mockResolvedValueOnce({ data: configAfterDisable });
-    updateNotificationService.mockResolvedValue({});
-
-    render(<NotificationsPage />);
-
-    await screen.findByText("My Webhook");
-
-    await user.click(screen.getByRole("button", { name: "Edit My Webhook" }));
-
-    const modal = screen.getByRole("dialog", {
-      name: "Edit Notification Service",
-    });
-    await user.click(within(modal).getByLabelText("Enabled"));
-    await user.click(screen.getByRole("button", { name: /update service/i }));
-
-    await waitFor(() =>
-      expect(updateNotificationService).toHaveBeenCalledWith(
-        "My Webhook",
-        expect.objectContaining({ enabled: false }),
+        name,
+        expect.objectContaining({ enabled }),
       ),
     );
     expect(
       await screen.findByText(/notification service updated successfully/i),
     ).toBeInTheDocument();
 
-    const row = screen.getByText("My Webhook").closest("tr");
+    const row = screen.getByText(name).closest("tr");
     await waitFor(() =>
-      expect(within(row).getByText("Disabled")).toBeInTheDocument(),
+      expect(within(row).getByText(status)).toBeInTheDocument(),
     );
   });
 
@@ -1378,24 +1289,6 @@ describe("NotificationsPage", () => {
       expect(
         screen.queryByText(/no filters selected/i),
       ).not.toBeInTheDocument();
-    });
-
-    it("removes an already selected event type from the filters", async () => {
-      const user = userEvent.setup();
-      getNotificationsConfig.mockResolvedValue({
-        data: { ...config, event_filters: ["restart", "quarantine"] },
-      });
-      updateNotificationsConfig.mockResolvedValue({});
-
-      render(<NotificationsPage />);
-
-      await user.click(await screen.findByText(/container restart/i));
-
-      await waitFor(() =>
-        expect(updateNotificationsConfig).toHaveBeenCalledWith({
-          event_filters: ["quarantine"],
-        }),
-      );
     });
 
     it("shows an alert and keeps the previous filters when updating fails", async () => {

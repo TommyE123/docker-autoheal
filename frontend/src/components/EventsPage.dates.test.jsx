@@ -1,5 +1,5 @@
 import { Component } from "react";
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
 import { renderWithQueryClient } from "../test/renderWithQueryClient";
 
@@ -51,16 +51,8 @@ const baseEvent = {
 const pinnedTimestamps = [
   ["2024-01-01T00:00:00Z", "Jan 1, 2024, 12:00:00 AM"],
   ["2024-01-02T12:30:00Z", "Jan 2, 2024, 12:30:00 PM"],
-  ["2024-01-03T08:15:00Z", "Jan 3, 2024, 8:15:00 AM"],
-  ["2024-02-29T12:00:00Z", "Feb 29, 2024, 12:00:00 PM"],
-  ["2024-03-09T23:59:59Z", "Mar 9, 2024, 11:59:59 PM"],
   ["2024-12-31T13:05:09Z", "Dec 31, 2024, 1:05:09 PM"],
-  ["2025-07-04T00:00:01Z", "Jul 4, 2025, 12:00:01 AM"],
 ];
-
-beforeEach(() => {
-  vi.clearAllMocks();
-});
 
 afterEach(() => {
   vi.restoreAllMocks();

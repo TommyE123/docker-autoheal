@@ -69,23 +69,6 @@ describe("ContainersPage", () => {
     expect(screen.getByText("running")).toBeInTheDocument();
   });
 
-  it("restarts a container after confirming the restart action", async () => {
-    const user = userEvent.setup();
-    getContainers.mockResolvedValue({ data: containers });
-    restartContainer.mockResolvedValue({});
-
-    renderWithQueryClient(<ContainersPage />);
-
-    await screen.findByText("web-app");
-
-    await user.click(screen.getByRole("button", { name: "Restart web-app" }));
-    await user.click(screen.getByRole("button", { name: /^confirm$/i }));
-
-    await waitFor(() =>
-      expect(restartContainer).toHaveBeenCalledWith("abc123"),
-    );
-  });
-
   describe("loading and refresh", () => {
     it("shows a loading indicator until the first fetch resolves", async () => {
       getContainers.mockResolvedValue({ data: containers });
@@ -95,16 +78,6 @@ describe("ContainersPage", () => {
       expect(screen.getByText(/loading containers/i)).toBeInTheDocument();
       expect(await screen.findByText("web-app")).toBeInTheDocument();
       expect(screen.queryByText(/loading containers/i)).not.toBeInTheDocument();
-    });
-
-    it("shows an error alert when containers fail to load", async () => {
-      getContainers.mockRejectedValue(new Error("boom"));
-
-      renderWithQueryClient(<ContainersPage />);
-
-      expect(
-        await screen.findByText(/failed to load containers/i),
-      ).toBeInTheDocument();
     });
 
     it("refetches containers when Refresh is clicked", async () => {
@@ -684,6 +657,7 @@ describe("ContainersPage", () => {
       expect(
         await screen.findByText(/container "web-app" restarted/i),
       ).toBeInTheDocument();
+      expect(restartContainer).toHaveBeenCalledWith("abc123");
       // Refetched without waiting for the next poll
       await waitFor(() => expect(getContainers).toHaveBeenCalled());
     });

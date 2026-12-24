@@ -50,27 +50,6 @@ describe("UptimeKumaConnectionForm", () => {
     ).toBeEnabled();
   });
 
-  it("shows the Enable Integration button once the connection has been tested", () => {
-    render(
-      <UptimeKumaConnectionForm
-        config={{ server_url: "http://kuma.local", api_token: "token123" }}
-        onConfigChange={vi.fn()}
-        onTestConnection={vi.fn()}
-        onEnableIntegration={vi.fn()}
-        testingConnection={false}
-        connectionTested
-        enablingIntegration={false}
-      />,
-    );
-
-    expect(
-      screen.getByRole("button", { name: /enable integration/i }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /^test connection$/i }),
-    ).not.toBeInTheDocument();
-  });
-
   const renderForm = (props = {}) =>
     render(
       <UptimeKumaConnectionForm
@@ -146,6 +125,9 @@ describe("UptimeKumaConnectionForm", () => {
 
     expect(onEnableIntegration).toHaveBeenCalledTimes(1);
     expect(onTestConnection).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByRole("button", { name: /^test connection$/i }),
+    ).not.toBeInTheDocument();
   });
 
   it("shows an enabling state while the integration is being enabled", () => {

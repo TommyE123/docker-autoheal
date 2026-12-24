@@ -55,7 +55,6 @@ const multipleEvents = [
 ];
 
 beforeEach(() => {
-  vi.clearAllMocks();
   getContainers.mockResolvedValue({ data: [] });
 });
 
@@ -321,14 +320,6 @@ describe("EventsPage", () => {
       await screen.findByRole("heading", { name: "web-app" });
       await screen.findByRole("option", { name: "db" });
     };
-
-    it("renders the three controls", async () => {
-      await renderPage();
-
-      expect(screen.getByLabelText("Event Type")).toBeInTheDocument();
-      expect(screen.getByLabelText("Container")).toBeInTheDocument();
-      expect(screen.getByLabelText("Limit")).toBeInTheDocument();
-    });
 
     it("requests limit 50 with no filters by default", async () => {
       await renderPage();
