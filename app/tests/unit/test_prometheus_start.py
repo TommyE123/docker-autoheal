@@ -32,7 +32,7 @@ class TestPrometheusStart:
             )
         ]
         mocks = [patcher.start() for patcher in self.patchers]
-        self.mock_engine, self.mock_http_server = mocks[1], mocks[-1]
+        self.mock_docker, self.mock_engine, _, self.mock_api, _, self.mock_http_server = mocks
 
         yield
 
@@ -68,6 +68,9 @@ class TestPrometheusStart:
 
             await AutoHealService().start()
 
+        self.mock_api.assert_called_once_with(
+            self.mock_docker.return_value, self.mock_engine.return_value
+        )
         self.mock_engine.return_value.start.assert_awaited_once_with()
         if started_on is None:
             self.mock_http_server.assert_not_called()
