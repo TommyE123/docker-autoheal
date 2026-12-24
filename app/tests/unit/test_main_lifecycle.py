@@ -26,7 +26,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import app.main as main_module
-from app.config.config_manager import AutoHealEvent
+from app.config.config_manager import AutoHealEvent, NotificationService
 from app.main import (
     EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS,
     EXIT_DIAGNOSTICS_TIMEOUT_SECONDS,
@@ -438,6 +438,10 @@ class TestShutdownNotificationSafety:
     ):
         update_config(lambda config: setattr(config.notifications, "enabled", True))
         update_config(lambda config: setattr(config.notifications, "event_filters", []))
+        service_config = NotificationService(
+            name="hook", type="webhook", url="https://hook.invalid"
+        )
+        update_config(lambda config: setattr(config.notifications, "services", [service_config]))
         monkeypatch.setattr(
             "app.notifications.notification_manager.aiohttp.ClientSession",
             MagicMock(return_value=MagicMock(close=AsyncMock())),
@@ -448,7 +452,7 @@ class TestShutdownNotificationSafety:
         send_gate = asyncio.Event()
         delivered: list[str] = []
 
-        async def fake_send(event):
+        async def fake_send(event, service_name):
             await send_gate.wait()
             delivered.append(event.container_name)
 

@@ -7,6 +7,7 @@ import asyncio
 import html
 import logging
 import re
+from collections import deque
 from contextlib import AbstractAsyncContextManager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -174,6 +175,10 @@ class NotificationManager:
     # delay process exit.
     SHUTDOWN_DRAIN_TIMEOUT_SECONDS = 5.0
 
+    # Most events held for one service, including the one being sent. When a service is down
+    # for longer than this covers, its oldest waiting event is dropped to make room.
+    MAX_PENDING_PER_SERVICE = 100
+
     def __init__(self) -> None:
         """Initialize notification manager"""
         self._session: _HttpSession | None = None
@@ -182,7 +187,10 @@ class NotificationManager:
         self._running = False
         # True once stop() has shut the queue down; start() then needs a new one.
         self._queue_shutdown = False
-        self._in_flight = False
+        # Undelivered events per service name, oldest first; the first one is being sent.
+        # A lane exists only while it has events, so a removed service leaves nothing behind.
+        self._lanes: dict[str, deque[AutoHealEvent]] = {}
+        self._lane_tasks: set[asyncio.Task[None]] = set()
 
     async def start(self) -> None:
         """Start the notification manager"""
@@ -208,9 +216,9 @@ class NotificationManager:
         if not self._running:
             return
 
-        # Refuse new events (put() now raises QueueShutDown), then give the worker
-        # a bounded time to deliver what is already queued, including a
-        # notification mid-send. This is stop()'s first step before any await.
+        # Refuse new events (put() now raises QueueShutDown), then give the
+        # lanes a bounded time to deliver what is already queued, including
+        # notifications mid-send. This is stop()'s first step before any await.
         queue = self._notification_queue
         queue.shutdown()
         self._queue_shutdown = True
@@ -219,24 +227,33 @@ class NotificationManager:
             with suppress(TimeoutError):
                 async with asyncio.timeout(self.SHUTDOWN_DRAIN_TIMEOUT_SECONDS):
                     await queue.join()
+                    # The queue is shut down and empty, so no new lane can start now
+                    if self._lane_tasks:
+                        await asyncio.wait(self._lane_tasks)
         finally:
             self._running = False
             # Anything still queued or mid-send now (drain timed out, or stop()
             # was cancelled) will not be delivered. Count it before discarding.
-            dropped = queue.qsize() + int(self._in_flight)
+            # An event waiting for several services counts once for each of them.
+            dropped = queue.qsize() + sum(len(lane) for lane in self._lanes.values())
+            self._lanes = {}
 
             # Discard what is left so it is not sent after a later start(); the
             # items are marked done so the unfinished-task count stays consistent.
             queue.shutdown(immediate=True)
 
             try:
+                tasks = set(self._lane_tasks)
                 if self._worker_task:
-                    self._worker_task.cancel()
+                    tasks.add(self._worker_task)
+                if tasks:
+                    for task in tasks:
+                        task.cancel()
                     # Not suppress(CancelledError) around the task: that would also
                     # swallow a cancellation of stop() itself (#286). wait() returns
-                    # when the worker ends, however it ended, and still raises if
+                    # when the tasks end, however they ended, and still raises if
                     # the caller is cancelled.
-                    await asyncio.wait({self._worker_task})
+                    await asyncio.wait(tasks)
             finally:
                 # Runs even when stop() is cancelled while the worker unwinds
                 if dropped:
@@ -362,7 +379,9 @@ class NotificationManager:
         return event.event_type in event_filters
 
     async def _notification_worker(self, queue: asyncio.Queue[AutoHealEvent]) -> None:
-        """Background worker that processes the notification queue.
+        """Background worker that hands each queued event to the services' lanes.
+
+        It never waits for a send, so one slow service cannot hold up the others.
 
         Runs until the queue is shut down and empty. ``queue`` is the queue
         this worker serves; start() replaces the manager's queue on a restart.
@@ -373,17 +392,46 @@ class NotificationManager:
             except asyncio.QueueShutDown:
                 return
 
-            self._in_flight = True
             try:
                 try:
-                    await self._process_notification(event)
+                    self._dispatch(event)
+                    # Let a new lane start sending this event before a burst adds more to it
+                    await asyncio.sleep(0)
                 finally:
                     # Marked done before any back-off below, so a drain never waits on it
-                    self._in_flight = False
                     queue.task_done()
             except Exception:
                 logger.exception("Error in notification worker")
                 await asyncio.sleep(1)
+
+    def _dispatch(self, event: AutoHealEvent) -> None:
+        """Add ``event`` to the lane of every enabled service, starting idle lanes."""
+        services = config_manager.get_config().notifications.services
+        # Services that share a name share a lane
+        for name in dict.fromkeys(service.name for service in services if service.enabled):
+            lane = self._lanes.get(name)
+            if lane is None:
+                lane = self._lanes[name] = deque()
+                task = asyncio.create_task(self._run_lane(name, lane), name="notification-lane")
+                self._lane_tasks.add(task)
+                task.add_done_callback(self._lane_tasks.discard)
+            elif len(lane) >= self.MAX_PENDING_PER_SERVICE:
+                del lane[1]  # the first one is already being sent
+                logger.warning(
+                    "Too many notifications waiting for '%s'; dropped the oldest one", name
+                )
+            lane.append(event)
+
+    async def _run_lane(self, name: str, lane: deque[AutoHealEvent]) -> None:
+        """Send one service's events in order, then end once none are left."""
+        while lane:
+            try:
+                await self._process_notification(lane[0], name)
+            except Exception:
+                logger.exception("Error sending notification")
+            lane.popleft()
+        # No await since the check above, so no event can be added to a lane that is ending
+        self._lanes.pop(name, None)
 
     def _senders(self) -> dict[str, Any]:
         """Map each notification type to its send method"""
@@ -397,12 +445,17 @@ class NotificationManager:
             NotificationType.PUSHOVER: self._send_pushover,
         }
 
-    async def _process_notification(self, event: AutoHealEvent) -> None:
+    async def _process_notification(
+        self, event: AutoHealEvent, service_name: str | None = None
+    ) -> None:
         """
         Process and send notification for an event
 
         Args:
             event: The event to send notification for
+            service_name: Send only to services with this name; None sends to all. Settings are
+                read here, so a waiting event uses the service's latest ones and is discarded
+                if the service was removed or disabled.
         """
         config = config_manager.get_config()
         notifications_config = config.notifications
@@ -414,7 +467,7 @@ class NotificationManager:
         tasks = []
 
         for service in notifications_config.services:
-            if not service.enabled:
+            if not service.enabled or service_name not in (None, service.name):
                 continue
 
             try:
