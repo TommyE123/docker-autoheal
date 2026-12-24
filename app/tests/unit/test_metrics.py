@@ -211,27 +211,45 @@ class TestHealthCheckCounters:
     """Each custom or Docker native check that produces a result is counted once"""
 
     @pytest.mark.parametrize(
-        ("check", "result", "health", "mode", "counted"),
+        ("check", "result", "health", "mode", "counted", "restarts"),
         [
-            pytest.param("tcp", True, None, "health", (1, 0), id="custom-passes"),
+            pytest.param("tcp", True, None, "health", (1, 0), False, id="custom-passes"),
             # The native status is not read once the custom check fails
-            pytest.param("tcp", False, UNHEALTHY, "both", (1, 1), id="custom-fails"),
-            pytest.param("tcp", RuntimeError("boom"), None, "health", (1, 1), id="custom-raises"),
-            pytest.param("tcp", True, HEALTHY, "health", (2, 0), id="custom-and-native-pass"),
-            pytest.param("tcp", True, UNHEALTHY, "health", (2, 1), id="custom-passes-native-fails"),
+            pytest.param("tcp", False, UNHEALTHY, "both", (1, 1), True, id="custom-fails"),
             pytest.param(
-                "tcp", SkipReason.HOST_NETWORK, HEALTHY, "health", (1, 0), id="custom-skipped"
+                "tcp", RuntimeError("boom"), None, "health", (1, 1), True, id="custom-raises"
             ),
-            pytest.param("docker", None, HEALTHY, "health", (1, 0), id="docker-type-passes"),
-            pytest.param("docker", None, UNHEALTHY, "health", (1, 1), id="docker-type-fails"),
-            pytest.param("docker", None, STARTING, "health", (0, 0), id="docker-type-starting"),
-            pytest.param("docker", None, None, "health", (0, 0), id="docker-type-no-healthcheck"),
-            pytest.param(None, None, HEALTHY, "health", (1, 0), id="native-passes"),
-            pytest.param(None, None, UNHEALTHY, "health", (1, 1), id="native-fails"),
-            pytest.param(None, None, None, "health", (0, 0), id="native-absent"),
-            pytest.param(None, None, STARTING, "health", (0, 0), id="native-starting"),
-            pytest.param(None, None, {"status": None}, "health", (0, 0), id="native-no-status"),
-            pytest.param("tcp", True, UNHEALTHY, "on-failure", (0, 0), id="on-failure-mode"),
+            pytest.param(
+                "tcp", True, HEALTHY, "health", (2, 0), False, id="custom-and-native-pass"
+            ),
+            pytest.param(
+                "tcp", True, UNHEALTHY, "health", (2, 1), True, id="custom-passes-native-fails"
+            ),
+            pytest.param(
+                "tcp",
+                SkipReason.HOST_NETWORK,
+                HEALTHY,
+                "health",
+                (1, 0),
+                False,
+                id="custom-skipped",
+            ),
+            pytest.param("docker", None, HEALTHY, "health", (1, 0), False, id="docker-type-passes"),
+            pytest.param("docker", None, UNHEALTHY, "health", (1, 1), True, id="docker-type-fails"),
+            pytest.param(
+                "docker", None, STARTING, "health", (0, 0), False, id="docker-type-starting"
+            ),
+            pytest.param(
+                "docker", None, None, "health", (0, 0), False, id="docker-type-no-healthcheck"
+            ),
+            pytest.param(None, None, HEALTHY, "health", (1, 0), False, id="native-passes"),
+            pytest.param(None, None, UNHEALTHY, "health", (1, 1), True, id="native-fails"),
+            pytest.param(None, None, None, "health", (0, 0), False, id="native-absent"),
+            pytest.param(None, None, STARTING, "health", (0, 0), False, id="native-starting"),
+            pytest.param(
+                None, None, {"status": None}, "health", (0, 0), False, id="native-no-status"
+            ),
+            pytest.param("tcp", True, UNHEALTHY, "on-failure", (0, 0), False, id="on-failure-mode"),
         ],
     )
     async def test_checks_and_failures_are_counted(  # noqa: PLR0913, PLR0917 - columns and fixtures
@@ -246,6 +264,7 @@ class TestHealthCheckCounters:
         health,
         mode,
         counted,
+        restarts,
     ):
         name = f"metrics-hc-{request.node.callspec.id}"
         use_mode(update_config, mode)
@@ -260,8 +279,9 @@ class TestHealthCheckCounters:
         delta = Delta(name)
         other = Delta(f"{name}-other")
 
-        await engine._evaluate_container_health(container, info)
+        needs_restart, _ = await engine._evaluate_container_health(container, info)
 
+        assert needs_restart is restarts
         assert (delta.checked(), delta.check_failures()) == counted
         assert other.check_failures() == 0
         # Only a check skipped for host networking says so

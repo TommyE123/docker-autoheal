@@ -588,6 +588,28 @@ class TestSkippedCustomHealthChecks:
     def _skip_events():
         return [e for e in config_manager.get_events() if e.event_type == "health_check_skipped"]
 
+    async def test_skip_is_reported_again_after_the_check_type_goes_away_and_returns(
+        self, engine, docker_client
+    ):
+        """A skip of http, then a run of exec, then a skip of http again is a new skip."""
+        container, info = make_container(name="web")
+        docker_client.add_container(container, info)
+        docker_client.health_results["web"] = SkipReason.HOST_NETWORK
+        self._add_check("http")
+        await engine._evaluate_container_health(container, info)
+
+        docker_client.health_results["web"] = True
+        config_manager.add_custom_health_check(
+            HealthCheckConfig(container_id="web", check_type="exec", exec_command=["true"])
+        )
+        await engine._evaluate_container_health(container, info)
+
+        docker_client.health_results["web"] = SkipReason.HOST_NETWORK
+        self._add_check("http")
+        await engine._evaluate_container_health(container, info)
+
+        assert [e.message.split()[1] for e in self._skip_events()] == ["http", "http"]
+
     async def test_skip_is_reported_again_after_the_check_is_deleted(self, engine, docker_client):
         container, info = make_container(name="web")
         docker_client.add_container(container, info)
