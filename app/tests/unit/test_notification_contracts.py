@@ -93,14 +93,20 @@ async def test_webhook_sends_the_documented_body_headers_and_no_redirects(manage
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("priority", list(NotificationPriority))
-async def test_discord_sends_the_embed_payload(manager, priority):
+@pytest.mark.parametrize(
+    ("priority", "color"),
+    [
+        (NotificationPriority.LOW, 0x95A5A6),  # grey
+        (NotificationPriority.NORMAL, 0x3498DB),  # blue
+        (NotificationPriority.HIGH, 0xF39C12),  # orange
+        (NotificationPriority.CRITICAL, 0xE74C3C),  # red
+    ],
+)
+async def test_discord_sends_the_embed_payload(manager, priority, color):
     service = NotificationService(name="d", type="discord", url="https://discord.invalid/h")
 
     assert await _send(manager, "_send_discord", service, priority=priority)
 
-    call = fake_session(manager).calls[0]
-    assert isinstance(call["json"]["embeds"][0].pop("color"), int)  # the value is not pinned
     assert fake_session(manager).calls == [
         {
             "url": "https://discord.invalid/h",
@@ -109,6 +115,7 @@ async def test_discord_sends_the_embed_payload(manager, priority):
                     {
                         "title": "Title",
                         "description": "Container: web\nEvent: restart",
+                        "color": color,
                         "timestamp": _ISO,
                         "footer": {"text": "Docker Autoheal"},
                     }

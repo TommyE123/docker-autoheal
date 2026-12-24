@@ -127,16 +127,6 @@ class TestNotificationsConfig:
         with pytest.raises(RuntimeError, match="config unavailable"):
             await get_notifications_config()
 
-    async def test_update_notifications_config_persistence_error_propagates(self, monkeypatch):
-        monkeypatch.setattr(
-            config_manager,
-            "update_config",
-            MagicMock(side_effect=RuntimeError("disk error")),
-        )
-
-        with pytest.raises(RuntimeError, match="disk error"):
-            await update_notifications_config({"enabled": True})
-
 
 @pytest.mark.asyncio
 class TestNotificationServiceCrud:
@@ -271,23 +261,6 @@ class TestNotificationServiceCrud:
         assert "tk_leak_check" not in exc_info.value.detail
         assert config_manager.get_config().notifications.model_dump() == before
 
-    async def test_update_notification_service_persistence_error_propagates(self, monkeypatch):
-        await add_notification_service(
-            {
-                "name": "Webhook",
-                "type": "webhook",
-                "url": "https://example.invalid/hook",
-            }
-        )
-        monkeypatch.setattr(
-            config_manager,
-            "update_config",
-            MagicMock(side_effect=RuntimeError("disk error")),
-        )
-
-        with pytest.raises(RuntimeError, match="disk error"):
-            await update_notification_service("Webhook", {"type": "webhook"})
-
     async def test_delete_notification_service_removes_only_the_named_service(self):
         for name in ("First", "Second", "Third"):
             await add_notification_service(
@@ -306,22 +279,29 @@ class TestNotificationServiceCrud:
 
         assert exc_info.value.status_code == 404
 
-    async def test_delete_notification_service_persistence_error_propagates(self, monkeypatch):
-        await add_notification_service(
-            {
-                "name": "Webhook",
-                "type": "webhook",
-                "url": "https://example.invalid/hook",
-            }
-        )
-        monkeypatch.setattr(
-            config_manager,
-            "update_config",
-            MagicMock(side_effect=RuntimeError("disk error")),
-        )
 
-        with pytest.raises(RuntimeError, match="disk error"):
-            await delete_notification_service("Webhook")
+_HOOK = {"name": "Webhook", "type": "webhook", "url": "https://example.invalid/hook"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("route", "arguments"),
+    [
+        (update_notifications_config, ({"enabled": True},)),
+        (add_notification_service, ({**_HOOK, "name": "Other"},)),
+        (update_notification_service, ("Webhook", {"type": "webhook"})),
+        (delete_notification_service, ("Webhook",)),
+    ],
+    ids=["update-config", "add-service", "update-service", "delete-service"],
+)
+async def test_persistence_error_propagates(monkeypatch, route, arguments):
+    await add_notification_service(dict(_HOOK))
+    monkeypatch.setattr(
+        config_manager, "update_config", MagicMock(side_effect=RuntimeError("disk error"))
+    )
+
+    with pytest.raises(RuntimeError, match="disk error"):
+        await route(*arguments)
 
 
 @pytest.mark.asyncio

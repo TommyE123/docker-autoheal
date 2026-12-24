@@ -954,7 +954,9 @@ async def test_service_added_while_another_is_hung_gets_new_events(
     added = [_webhook("new", "new-a"), _webhook("new", "new-b")]
     _set_services(isolated_config_manager, _webhook("hung", "hung"), *added)
     await instance.send_event_notification(_named_event("2"))
-    await _wait_until(lambda: len(session.completed) == 2)
+    await _wait_until(lambda: len(session.completed) >= 2)
+    # A duplicate would be sent after these two, so wait for the lane to end
+    await _wait_until(lambda: "new" not in instance._lanes)
 
     assert session.completed == ["new-a 2", "new-b 2"]
 
@@ -1115,6 +1117,7 @@ async def test_stop_drain_is_bounded_and_logs_dropped_count(
     """An unreachable provider cannot hold shutdown open; the loss is logged."""
     session = _GatedSession(hang=True)
     instance = await _started_manager(monkeypatch, isolated_config_manager, session)
+    assert instance.SHUTDOWN_DRAIN_TIMEOUT_SECONDS == 5.0  # docs/user/installation.md says 5
     monkeypatch.setattr(instance, "SHUTDOWN_DRAIN_TIMEOUT_SECONDS", 0.1)
 
     await instance.send_event_notification(_named_event("stuck"))
@@ -1411,13 +1414,16 @@ async def test_start_when_already_running_is_a_noop(monkeypatch, isolated_config
 
 
 @pytest.mark.asyncio
-async def test_stop_when_not_running_is_a_noop():
+async def test_stop_when_not_running_is_a_noop(isolated_config_manager):
+    _configure_webhook(isolated_config_manager)
     instance = NotificationManager()
 
     await instance.stop()
+    await instance.send_event_notification(_make_event("restart"))
 
     assert instance._running is False
     assert instance._session is None
+    assert instance._notification_queue.qsize() == 1
 
 
 # ---------------------------------------------------------------------------
