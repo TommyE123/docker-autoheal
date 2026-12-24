@@ -327,9 +327,12 @@ def _assert_matching_is_safe(seed: int) -> None:
     for stable_id, monitor in pairs:
         norm = normalize_name(monitor)
         assert monitor_names.count(norm) == 1, case
-        # A Docker-name match outranks a Compose-service match.
-        own_names = [n for s, n in zip(stable_ids, docker_names, strict=True) if s == stable_id]
-        assert norm in own_names or norm not in docker_names, case
+        # The monitor names this container, and a Docker name outranks a Compose service.
+        own = [c for c in containers if c["stable_id"] == stable_id]
+        own_names = [normalize_name(c["name"]) for c in own]
+        own_services = [normalize_name(c.get("compose_service") or "") for c in own]
+        assert norm in own_names or (norm in own_services and norm not in docker_names), case
+        assert docker_names.count(norm) <= 1, case
     for stable_id, name in zip(stable_ids, docker_names, strict=True):
         unique = stable_ids.count(stable_id) == docker_names.count(name) == 1
         if unique and monitor_names.count(name) == 1:
