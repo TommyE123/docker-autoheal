@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config.config_models import AutoHealConfig
+from app.utils.atomic_write import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -64,8 +65,7 @@ def init_data_file(file_path: Path, default_data: Any, description: str) -> bool
 
     try:
         file_path.parent.mkdir(parents=True, exist_ok=True)
-        with file_path.open("w") as f:
-            json.dump(default_data, f, indent=2)
+        atomic_write_json(file_path, default_data, indent=2)
         logger.info("Created default %s at %s", description, file_path)
     except Exception as e:
         logger.error(  # noqa: TRY400 - message names the OS error and path

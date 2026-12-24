@@ -5,9 +5,21 @@ Compose/`docker run` upgrade flow (pull the new image, recreate the container). 
 restart history, and quarantine state persist across upgrades because they live in the mounted
 `/data` volume, not in the container itself.
 
-The one exception in the current release is the health check, described below. If a specific
-release ever requires a manual migration step (for example, a breaking configuration-format
-change), it will be called out in that release's notes.
+The exceptions are described below. If a specific release ever requires a manual migration step
+(for example, a breaking configuration-format change), it will be called out in that release's
+notes.
+
+## Mistakes in config.json stop the service
+
+Earlier versions started with a mistake in `config.json`: they logged a warning and used the default
+settings for the invalid section, or for everything if the file was not valid JSON. The service now
+refuses to start until the file is corrected, and leaves it unchanged.
+
+Before you upgrade, run `docker logs docker-autoheal` and look near the start of the log for
+`Resetting config section`, `is not valid JSON` or `did not contain a JSON object`. If one is there,
+correct the file first. If the service has saved its configuration since, the mistake is already
+gone from the file, and so is the setting it was meant to change. If the new version does not
+start, see [Mistakes in config.json](configuration.md#mistakes-in-configjson).
 
 ## Health check moved into the image
 

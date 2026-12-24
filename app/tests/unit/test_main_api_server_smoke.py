@@ -26,6 +26,7 @@ import uvicorn
 from fastapi import FastAPI
 
 import app.main as main_module
+from app.config.config_manager import config_manager
 
 # Captured at module import time, before the autouse `recorded_sleeps`
 # fixture in conftest.py monkeypatches `asyncio.sleep` per test. That fixture
@@ -119,11 +120,9 @@ class TestRunApiServerRealUvicornSmoke:
         # there is no gap between picking a port and Uvicorn binding it (unlike
         # discovering a free port up front and handing the number back to
         # Uvicorn, which another process could steal in between).
-        # AutoHealConfig doesn't validate on plain attribute assignment or on
-        # config_manager.update_config()'s model_copy(), so this bypasses the
-        # ge=1 field constraint meant for persisted/user-facing config.
+        # Set on the live config: saving 0 would be refused, as listen_port must be at least 1.
         update_config(lambda config: setattr(config.ui, "listen_address", "127.0.0.1"))
-        update_config(lambda config: setattr(config.ui, "listen_port", 0))
+        config_manager._config.ui.listen_port = 0
 
         _RecordingServer.instances.clear()
 
@@ -179,7 +178,7 @@ class TestRunApiServerGracefulShutdownBound:
         self, update_config, monkeypatch, caplog
     ):
         update_config(lambda config: setattr(config.ui, "listen_address", "127.0.0.1"))
-        update_config(lambda config: setattr(config.ui, "listen_port", 0))
+        config_manager._config.ui.listen_port = 0
         monkeypatch.setattr(main_module, "UVICORN_GRACEFUL_SHUTDOWN_SECONDS", 0.3)
         _RecordingServer.instances.clear()
 

@@ -1,7 +1,7 @@
 """
 Unit tests for startup cleanup of orphaned atomic-write temp files (issue #566).
 
-``_atomic_write_json`` writes to ``.<name>.<32 hex>.tmp`` and renames it over
+``atomic_write_json`` writes to ``.<name>.<32 hex>.tmp`` and renames it over
 the target. A hard kill between those steps leaves the temp file, a full copy
 of the document (config.json holds credentials), in the data directory.
 ConfigManager removes exactly those files when it starts.

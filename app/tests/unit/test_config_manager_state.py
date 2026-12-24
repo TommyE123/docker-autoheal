@@ -13,6 +13,7 @@ from app.config.config_manager import (
     AutoHealEvent,
     ConfigManager,
     HealthCheckConfig,
+    InvalidConfigError,
     MonitorConfig,
     NotificationService,
     PersistenceError,
@@ -228,15 +229,15 @@ def test_unreadable_old_restart_keys_do_not_reset_the_other_container_settings(
 
 
 def _fail_writes_to(filename):
-    """Make ``_atomic_write_json`` fail for one file name and work for the others."""
-    real_write = config_manager_module._atomic_write_json
+    """Make ``atomic_write_json`` fail for one file name and work for the others."""
+    real_write = config_manager_module.atomic_write_json
 
     def write(path, data, **kwargs):
         if path.name == filename:
             raise OSError("disk full")
         real_write(path, data, **kwargs)
 
-    return patch.object(config_manager_module, "_atomic_write_json", side_effect=write)
+    return patch.object(config_manager_module, "atomic_write_json", side_effect=write)
 
 
 @pytest.mark.parametrize(
@@ -799,7 +800,7 @@ def test_quarantine_file_with_non_iterable_json_falls_back_to_empty_set(
 def test_update_partial_config_applies_valid_values_and_ignores_unknown_keys(
     isolated_config_manager,
 ):
-    isolated_config_manager.update_partial_config(monitor={"interval_seconds": 42}, not_a_section=1)
+    isolated_config_manager.update_partial_config(not_a_section=1, monitor={"interval_seconds": 42})
 
     assert isolated_config_manager.get_config().monitor.interval_seconds == 42
 
@@ -835,15 +836,35 @@ def test_update_partial_config_replaces_a_section_given_a_model(isolated_config_
     assert monitor.label_key == "autoheal"
 
 
-def test_update_partial_config_rejects_invalid_values_without_changing_config(
-    isolated_config_manager,
-):
-    before = isolated_config_manager.get_config().model_dump()
+def _update_invalid(manager) -> None:
+    config = manager.get_config()
+    config.alerts.webhook = ["tk_leak_check"]
+    manager.update_config(config)
 
-    with pytest.raises(ValidationError):
-        isolated_config_manager.update_partial_config(monitor={"interval_seconds": "bad"})
 
-    assert isolated_config_manager.get_config().model_dump() == before
+def _mutate_invalid(manager) -> None:
+    with manager.mutate() as config:
+        config.alerts.webhook = ["tk_leak_check"]
+
+
+def _update_partial_invalid(manager) -> None:
+    manager.update_partial_config(alerts={"webhook": ["tk_leak_check"]})
+
+
+@pytest.mark.filterwarnings("error")  # Pydantic's serializer warnings repeat the value
+@pytest.mark.parametrize("write", [_update_invalid, _mutate_invalid, _update_partial_invalid])
+def test_invalid_config_is_never_saved(isolated_config_manager, write):
+    _set_interval(isolated_config_manager, 45)
+    before = isolated_config_manager.get_config()
+    saved_before = isolated_config_manager.CONFIG_FILE.read_bytes()
+
+    with pytest.raises(InvalidConfigError) as error:
+        write(isolated_config_manager)
+
+    assert str(error.value) == "alerts.webhook: Input should be a valid string"
+    assert error.value.__suppress_context__
+    assert isolated_config_manager.get_config() == before
+    assert isolated_config_manager.CONFIG_FILE.read_bytes() == saved_before
 
 
 def test_record_restart_prune_keeps_only_restarts_strictly_inside_the_window(
@@ -968,18 +989,6 @@ def test_mutate_rolls_back_when_the_block_raises(isolated_config_manager):
     assert isolated_config_manager._config is live
     assert isolated_config_manager.get_config().model_dump() == before
     assert isolated_config_manager.CONFIG_FILE.read_bytes() == saved_before
-
-
-@pytest.mark.filterwarnings("ignore:Pydantic serializer warnings:UserWarning")
-def test_mutate_succeeds_after_update_config_stored_an_invalid_value(isolated_config_manager):
-    stale = isolated_config_manager.get_config()
-    stale.observability.prometheus_enabled = "maybe"
-    isolated_config_manager.update_config(stale)
-
-    with isolated_config_manager.mutate() as config:
-        config.containers.selected.append("web")
-
-    assert isolated_config_manager.get_config().containers.selected == ["web"]
 
 
 def test_mutate_does_not_alias_the_yielded_config_to_the_live_one(isolated_config_manager):

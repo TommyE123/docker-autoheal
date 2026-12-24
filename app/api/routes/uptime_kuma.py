@@ -157,9 +157,7 @@ async def enable_uptime_kuma_integration(
         api_token = restore_uptime_kuma_token(
             server_url, submitted_token, config_manager.get_config().uptime_kuma
         )
-    # Validate every supplied field before contacting Uptime-Kuma: mutate() does not validate,
-    # so a bad value would be saved and then reset the whole section (URL and token included)
-    # on the next load.
+    # Validate every supplied field before contacting Uptime-Kuma.
     with invalid_input_as_422():
         validated = UptimeKumaConfig(
             server_url=server_url,

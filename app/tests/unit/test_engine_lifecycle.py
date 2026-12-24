@@ -807,6 +807,24 @@ class TestProcessContainerStartEvent:
         assert config_manager.get_events() == []
         mock_notification_manager.send_event_notification.assert_not_awaited()
 
+    @pytest.mark.parametrize("trigger", ["event", "scan"])
+    async def test_config_the_save_refuses_is_logged_without_the_value(
+        self, engine, docker_client, monkeypatch, caplog, trigger
+    ):
+        container, info = make_container(name="web", labels={"autoheal": "true"})
+        docker_client.add_container(container, info)
+        monkeypatch.setattr(config_manager._config.alerts, "webhook", ["tk_leak_check"])
+
+        if trigger == "scan":
+            await engine._auto_discovery.scan_existing_containers()
+        else:
+            await engine._auto_discovery.process_start_event(start_event(container.id, "web"))
+
+        assert "InvalidConfigError: alerts.webhook: Input should be a valid string" in caplog.text
+        assert "tk_leak_check" not in caplog.text
+        assert config_manager.get_config().containers.selected == []
+        assert config_manager.get_events() == []
+
     async def test_events_file_write_failure_still_sends_the_notification(
         self, engine, docker_client, mock_notification_manager, monkeypatch, caplog
     ):

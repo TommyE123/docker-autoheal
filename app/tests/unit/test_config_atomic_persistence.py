@@ -297,7 +297,7 @@ def test_ownership_is_restored_before_the_final_mode_while_still_owner_only(
 
 @pytest.mark.parametrize("error", [errno.EPERM, errno.EINVAL])
 def test_save_still_succeeds_when_ownership_cannot_be_restored(
-    isolated_config_manager, monkeypatch, error
+    isolated_config_manager, monkeypatch, caplog, error
 ):
     """Without the privilege (or on a filesystem that cannot chown) ownership is a
     best effort; the data and mode must still be saved and nothing left behind."""
@@ -309,8 +309,13 @@ def test_save_still_succeeds_when_ownership_cannot_be_restored(
         raise OSError(error, os.strerror(error))
 
     monkeypatch.setattr(os, "fchown", refusing_fchown)
-    _save_config(manager, 50)
+    with caplog.at_level("DEBUG", logger="app.utils.atomic_write"):
+        _save_config(manager, 50)
 
+    assert (
+        f"Could not preserve ownership of {manager.CONFIG_FILE}: "
+        f"[Errno {error}] {os.strerror(error)}"
+    ) in caplog.messages
     assert json.loads(manager.CONFIG_FILE.read_text())["monitor"]["interval_seconds"] == 50
     assert stat.S_IMODE(manager.CONFIG_FILE.stat().st_mode) == 0o640
     assert list(manager.DATA_DIR.glob(".config.json.*")) == []
