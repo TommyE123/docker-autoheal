@@ -189,17 +189,18 @@ def test_unreadable_old_restart_keys_do_not_reset_the_other_container_settings(
 
 
 @pytest.mark.parametrize(
-    "content",
+    ("content", "error"),
     [
-        "not json",
-        json.dumps(["web"]),
-        json.dumps({"restart_counts": {"web": "many"}}),
-        b"\xff\xfe".decode("latin-1"),
+        ("not json", "Expecting "),
+        ("{", "Expecting "),
+        (json.dumps(["web"]), ""),
+        (json.dumps({"restart_counts": {"web": "many"}}), ""),
+        (b"\xff\xfe".decode("latin-1"), ""),
     ],
-    ids=["invalid-json", "not-an-object", "wrong-types", "undecodable"],
+    ids=["invalid-json", "truncated", "not-an-object", "wrong-types", "undecodable"],
 )
 def test_corrupt_restart_state_file_starts_empty_without_stopping_startup(
-    isolated_config_manager, monkeypatch, caplog, content
+    isolated_config_manager, monkeypatch, caplog, content, error
 ):
     isolated_config_manager.record_restart("db")
     isolated_config_manager.RESTART_STATE_FILE.write_text(content, encoding="latin-1")
@@ -208,7 +209,10 @@ def test_corrupt_restart_state_file_starts_empty_without_stopping_startup(
 
     assert manager.get_total_restart_count("web") == 0
     assert manager.get_total_restart_count("db") == 0
-    assert "Could not load restart state from" in caplog.text
+    state_path = manager.RESTART_STATE_FILE
+    (message,) = [m for m in caplog.messages if m.startswith("Could not load restart state")]
+    assert message.startswith(f"Could not load restart state from {state_path}: {error}")
+    assert message.endswith(", starting with no restart history")
     manager.record_restart("web")
     assert _saved(manager.RESTART_STATE_FILE)["restart_counts"] == {"web": 1}
 
@@ -1081,20 +1085,6 @@ def test_failed_update_partial_config_restores_the_previous_config(isolated_conf
     assert manager.get_config().monitor.interval_seconds == 45
     assert manager.get_config() == before
     assert manager.CONFIG_FILE.read_bytes() == saved_before
-
-
-def test_unreadable_restart_state_file_logs_its_path_and_the_error(
-    isolated_config_manager, monkeypatch, caplog
-):
-    data_dir = isolated_config_manager.DATA_DIR
-    state_path = data_dir / "restart_state.json"
-    state_path.write_text("{")
-
-    _reloaded(monkeypatch, isolated_config_manager)
-
-    (message,) = [m for m in caplog.messages if m.startswith("Could not load restart state")]
-    assert message.startswith(f"Could not load restart state from {state_path}: Expecting ")
-    assert message.endswith(", starting with no restart history")
 
 
 def test_missing_restart_state_file_logs_its_path(isolated_config_manager, caplog):

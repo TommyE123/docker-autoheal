@@ -36,7 +36,7 @@ class TestPrometheusStart:
         for patcher in self.patchers:
             patcher.stop()
 
-    def _make_config(self, prometheus_enabled=True, notifications_enabled=False, metrics_port=9090):
+    def _make_config(self, prometheus_enabled, notifications_enabled, metrics_port):
         """Build a real configuration"""
         config = AutoHealConfig()
         config.observability.prometheus_enabled = prometheus_enabled
@@ -45,49 +45,27 @@ class TestPrometheusStart:
         return config
 
     @pytest.mark.asyncio
-    async def test_prometheus_starts_when_enabled_notifications_disabled(self):
-        """Prometheus server should start when prometheus_enabled=True even if notifications are disabled"""
-        config = self._make_config(prometheus_enabled=True, notifications_enabled=False)
+    @pytest.mark.parametrize(
+        ("prometheus_enabled", "notifications_enabled", "metrics_port", "started_on"),
+        [
+            (True, False, 9090, 9090),
+            (True, True, 9090, 9090),
+            (False, True, 9090, None),
+            (True, False, 8080, 8080),
+        ],
+        ids=["notifications-disabled", "notifications-enabled", "disabled", "configured-port"],
+    )
+    async def test_metrics_server_follows_the_prometheus_settings(
+        self, prometheus_enabled, notifications_enabled, metrics_port, started_on
+    ):
+        """The server starts when Prometheus is enabled, whatever the notification settings"""
+        config = self._make_config(prometheus_enabled, notifications_enabled, metrics_port)
         with patch("app.main.config_manager") as mock_cm:
             mock_cm.get_config.return_value = config
 
-            service = AutoHealService()
-            await service.start()
+            await AutoHealService().start()
 
-            self.mock_http_server.assert_called_once_with(9090)
-
-    @pytest.mark.asyncio
-    async def test_prometheus_starts_when_enabled_notifications_enabled(self):
-        """Prometheus server should start when both prometheus and notifications are enabled"""
-        config = self._make_config(prometheus_enabled=True, notifications_enabled=True)
-        with patch("app.main.config_manager") as mock_cm:
-            mock_cm.get_config.return_value = config
-
-            service = AutoHealService()
-            await service.start()
-
-            self.mock_http_server.assert_called_once_with(9090)
-
-    @pytest.mark.asyncio
-    async def test_prometheus_does_not_start_when_disabled(self):
-        """Prometheus server should NOT start when prometheus_enabled=False"""
-        config = self._make_config(prometheus_enabled=False, notifications_enabled=True)
-        with patch("app.main.config_manager") as mock_cm:
-            mock_cm.get_config.return_value = config
-
-            service = AutoHealService()
-            await service.start()
-
+        if started_on is None:
             self.mock_http_server.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_prometheus_uses_configured_port(self):
-        """Prometheus server should use the configured metrics_port"""
-        config = self._make_config(prometheus_enabled=True, metrics_port=8080)
-        with patch("app.main.config_manager") as mock_cm:
-            mock_cm.get_config.return_value = config
-
-            service = AutoHealService()
-            await service.start()
-
-            self.mock_http_server.assert_called_once_with(8080)
+        else:
+            self.mock_http_server.assert_called_once_with(started_on)

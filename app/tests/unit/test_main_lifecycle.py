@@ -152,25 +152,11 @@ class TestAutoHealServiceStop:
         with pytest.raises(asyncio.CancelledError):
             await service.stop()
 
-        service.docker_client.close.assert_called_once()
-        assert service.running is False
-
-    @pytest.mark.asyncio
-    async def test_stop_still_stops_other_components_when_kuma_stop_is_cancelled(self):
-        service = AutoHealService()
-        service.uptime_kuma_monitor = MagicMock()
-        service.uptime_kuma_monitor.stop = AsyncMock(side_effect=asyncio.CancelledError)
-        service.monitoring_engine = MagicMock()
-        service.monitoring_engine.stop = AsyncMock()
-        service.notification_manager = MagicMock()
-        service.notification_manager.stop = AsyncMock()
-        service.docker_client = MagicMock()
-
-        with pytest.raises(asyncio.CancelledError):
-            await service.stop()
-
+        # Cancelling one step, Uptime-Kuma's included, does not skip the other stops
         service.monitoring_engine.stop.assert_awaited_once()
         service.notification_manager.stop.assert_awaited_once()
+        service.docker_client.close.assert_called_once()
+        assert service.running is False
 
     @pytest.mark.asyncio
     async def test_stop_continues_after_kuma_stop_raises(self, caplog):
@@ -1164,34 +1150,25 @@ class TestUiUrl:
 
         return caplog.text
 
-    def test_no_url_without_a_public_host(self, monkeypatch):
-        monkeypatch.delenv("AUTOHEAL_PUBLIC_HOST", raising=False)
-        monkeypatch.delenv("AUTOHEAL_PUBLIC_PORT", raising=False)
+    @pytest.mark.parametrize(
+        ("host", "port", "url"),
+        [
+            (None, None, None),
+            (None, "3132", None),  # a port alone does not make a URL
+            ("192.0.2.10", "3132", "http://192.0.2.10:3132"),
+            ("  ", "3132", None),  # what an unset Compose variable becomes
+            ("192.0.2.10", "", "http://192.0.2.10:3131"),  # blank port: the listen port
+        ],
+        ids=["neither", "port-only", "host-and-port", "blank-host", "blank-port"],
+    )
+    def test_url_needs_a_public_host(self, monkeypatch, host, port, url):
+        for name, value in (("AUTOHEAL_PUBLIC_HOST", host), ("AUTOHEAL_PUBLIC_PORT", port)):
+            if value is None:
+                monkeypatch.delenv(name, raising=False)
+            else:
+                monkeypatch.setenv(name, value)
 
-        assert get_ui_url(self._config()) is None
-
-    def test_a_port_alone_does_not_make_a_url(self, monkeypatch):
-        monkeypatch.delenv("AUTOHEAL_PUBLIC_HOST", raising=False)
-        monkeypatch.setenv("AUTOHEAL_PUBLIC_PORT", "3132")
-
-        assert get_ui_url(self._config()) is None
-
-    def test_public_host_and_port_make_the_user_facing_url(self, monkeypatch):
-        monkeypatch.setenv("AUTOHEAL_PUBLIC_HOST", "192.0.2.10")
-        monkeypatch.setenv("AUTOHEAL_PUBLIC_PORT", "3132")
-
-        assert get_ui_url(self._config()) == "http://192.0.2.10:3132"
-
-    def test_blank_public_values_fall_back(self, monkeypatch):
-        # Blank host (what an unset Compose variable becomes) means no URL.
-        monkeypatch.setenv("AUTOHEAL_PUBLIC_HOST", "  ")
-        monkeypatch.setenv("AUTOHEAL_PUBLIC_PORT", "3132")
-        assert get_ui_url(self._config()) is None
-
-        # Blank port falls back to the listen port.
-        monkeypatch.setenv("AUTOHEAL_PUBLIC_HOST", "192.0.2.10")
-        monkeypatch.setenv("AUTOHEAL_PUBLIC_PORT", "")
-        assert get_ui_url(self._config()) == "http://192.0.2.10:3131"
+        assert get_ui_url(self._config()) == url
 
     @pytest.mark.asyncio
     async def test_startup_log_reports_the_public_url_when_supplied(self, monkeypatch, caplog):
@@ -1258,24 +1235,6 @@ class TestUiUrl:
         assert "http://0.0.0.0" not in log
         assert "available at" not in log
 
-    @pytest.mark.asyncio
-    async def test_server_still_binds_to_all_interfaces_with_a_public_host_set(self, monkeypatch):
-        monkeypatch.setenv("AUTOHEAL_PUBLIC_HOST", "192.0.2.10")
-        monkeypatch.setenv("AUTOHEAL_PUBLIC_PORT", "3132")
-
-        with (
-            patch("app.main.config_manager") as mock_cm,
-            patch("app.main.uvicorn") as mock_uvicorn,
-        ):
-            mock_cm.get_config.return_value = self._config()
-            mock_uvicorn.Server.return_value.serve = AsyncMock()
-
-            await main_module.run_api_server()
-
-        kwargs = mock_uvicorn.Config.call_args.kwargs
-        assert kwargs["host"] == "0.0.0.0"
-        assert kwargs["port"] == 3131
-
 
 class TestSignalHandler:
     def setup_method(self):
@@ -1322,10 +1281,18 @@ class TestSignalHandler:
 
 class TestRunApiServer:
     @pytest.mark.asyncio
-    async def test_run_api_server_configures_and_serves(self):
+    @pytest.mark.parametrize(
+        ("address", "public_host"),
+        [("127.0.0.1", ""), ("0.0.0.0", "192.0.2.10")],
+        ids=["configured-address", "all-interfaces-with-a-public-host"],
+    )
+    async def test_run_api_server_configures_and_serves(self, monkeypatch, address, public_host):
+        # The public host and port are for display only; they never change what is bound
+        monkeypatch.setenv("AUTOHEAL_PUBLIC_HOST", public_host)
+        monkeypatch.setenv("AUTOHEAL_PUBLIC_PORT", "3132")
         config = MagicMock()
         config.observability.log_level = "WARNING"
-        config.ui.listen_address = "127.0.0.1"
+        config.ui.listen_address = address
         config.ui.listen_port = 3131
 
         with (
@@ -1341,7 +1308,7 @@ class TestRunApiServer:
 
             mock_uvicorn.Config.assert_called_once_with(
                 main_module.app,
-                host="127.0.0.1",
+                host=address,
                 port=3131,
                 log_level="warning",
                 access_log=False,
@@ -1627,7 +1594,7 @@ class TestMain:
             patch("app.main.AutoHealService", return_value=fake_service),
             patch("app.main.run_api_server", new=AsyncMock(side_effect=record_api)),
         ):
-            await main_module.main()
+            assert await main_module.main() == 0
 
             mock_signal.assert_any_call(signal.SIGINT, signal_handler)
             mock_signal.assert_any_call(signal.SIGTERM, signal_handler)
@@ -1636,19 +1603,6 @@ class TestMain:
             fake_service.stop.assert_not_called()
             # Both TaskGroup tasks are named so introspection can tell them apart (#283)
             assert task_names == {"service": "autoheal-service", "api": "api-server"}
-
-    @pytest.mark.asyncio
-    async def test_main_returns_zero_on_clean_shutdown(self):
-        fake_service = MagicMock()
-        fake_service.run = AsyncMock()
-        fake_service.running = False
-
-        with (
-            patch("app.main.signal.signal"),
-            patch("app.main.AutoHealService", return_value=fake_service),
-            patch("app.main.run_api_server", new=AsyncMock()),
-        ):
-            assert await main_module.main() == 0
 
     @pytest.mark.asyncio
     async def test_main_swallows_cancellation_and_returns_zero(self):
