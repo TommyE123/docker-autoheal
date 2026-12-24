@@ -42,8 +42,12 @@ async def _call(method: str, path: str, payload: object = None):
     return status, body.decode()
 
 
+class _Error(RuntimeError, ValueError):
+    """Both types, so that a route handling either one is caught."""
+
+
 def _boom(*_args, **_kwargs):
-    raise RuntimeError(SECRET)
+    raise _Error(SECRET)
 
 
 class TestUnexpectedErrors:
@@ -129,7 +133,7 @@ class TestUnexpectedErrors:
         assert record.getMessage() == "Unhandled error on GET /api/events"
         assert record.levelno == logging.ERROR
         assert record.exc_info is not None
-        assert record.exc_info[0] is RuntimeError
+        assert record.exc_info[0] is _Error
 
     @pytest.mark.asyncio
     async def test_control_characters_in_the_path_are_escaped_in_the_logged_path(
