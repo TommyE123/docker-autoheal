@@ -862,15 +862,8 @@ def _seed_mappings():
 
 @pytest.fixture
 def kuma_monitors(monkeypatch):
-    monkeypatch.setattr(
-        "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-        create_autospec(
-            UptimeKumaClient,
-            return_value=FakeUptimeKumaClient(
-                monitors=[{"friendly_name": "web"}, {"friendly_name": "db"}]
-            ),
-        ),
-    )
+    monitors = [{"friendly_name": "web"}, {"friendly_name": "db"}]
+    _patch_client(monkeypatch, FakeUptimeKumaClient(monitors=monitors))
 
 
 @pytest.fixture
