@@ -61,6 +61,11 @@ const kumaReadyConfig = {
   },
 };
 
+const kumaUserConfig = {
+  ...config,
+  uptime_kuma: { ...kumaReadyConfig.uptime_kuma, username: "kuma-admin" },
+};
+
 const kumaEnabledConfig = {
   ...config,
   uptime_kuma: {
@@ -118,27 +123,43 @@ describe("ConfigPage", () => {
     expect(screen.getByText("Restart Policy")).toBeInTheDocument();
   });
 
-  it("shows a validation modal instead of saving when the restart window is too small", async () => {
-    const user = userEvent.setup();
-    const invalidConfig = {
-      ...config,
-      restart: { ...config.restart, max_restarts_window_seconds: 5 },
-    };
-    getConfig.mockResolvedValue({ data: invalidConfig });
+  it.each([
+    ["monitor settings", "Monitor Settings", updateMonitorConfig],
+    ["restart policy", "Restart Policy", updateRestartConfig],
+  ])(
+    "shows a validation modal instead of saving the %s, and closes it again",
+    async (name, title, update) => {
+      const user = userEvent.setup();
+      getConfig.mockResolvedValue({
+        data: {
+          ...config,
+          restart: { ...config.restart, max_restarts_window_seconds: 5 },
+        },
+      });
 
-    render(<ConfigPage />);
+      render(<ConfigPage />);
+      await screen.findByText("Monitor Settings");
 
-    await screen.findByText("Monitor Settings");
+      await user.click(
+        screen.getByRole("button", { name: new RegExp(`save ${name}`, "i") }),
+      );
 
-    await user.click(
-      screen.getByRole("button", { name: /save monitor settings/i }),
-    );
+      const modalTitle = `Invalid ${title} Configuration`;
+      expect(await screen.findByText(modalTitle)).toBeInTheDocument();
+      expect(screen.getByRole("dialog")).toHaveTextContent(
+        "Restart window (5s) is too small for 3 restarts with 10s cooldown",
+      );
+      expect(update).not.toHaveBeenCalled();
 
-    expect(
-      await screen.findByText(/invalid monitor settings configuration/i),
-    ).toBeInTheDocument();
-    expect(updateMonitorConfig).not.toHaveBeenCalled();
-  });
+      await user.click(
+        screen.getByRole("button", { name: /close and adjust settings/i }),
+      );
+
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+      );
+    },
+  );
 
   it("saves monitor settings when the timing configuration is valid", async () => {
     const user = userEvent.setup();
@@ -347,33 +368,15 @@ describe("ConfigPage", () => {
       ).toBeInTheDocument();
     });
 
-    it("shows a failure message when there is no configuration to display", async () => {
-      getConfig.mockResolvedValue({ data: null });
-
-      render(<ConfigPage />);
-
-      expect(
-        await screen.findByText(/failed to load configuration/i),
-      ).toBeInTheDocument();
-    });
-
-    it("shows a failure message instead of crashing when the configuration is missing required sections", async () => {
-      getConfig.mockResolvedValue({ data: {} });
-
-      render(<ConfigPage />);
-
-      expect(
-        await screen.findByText(/failed to load configuration/i),
-      ).toBeInTheDocument();
-      expect(screen.queryByText("Monitor Settings")).not.toBeInTheDocument();
-    });
-
-    it.each(["monitor", "restart", "observability"])(
-      "shows a failure message when the configuration has no %s section",
-      async (missingSection) => {
-        const partialConfig = { ...config };
-        delete partialConfig[missingSection];
-        getConfig.mockResolvedValue({ data: partialConfig });
+    it.each([
+      ["monitor section", { ...config, monitor: undefined }],
+      ["restart section", { ...config, restart: undefined }],
+      ["observability section", { ...config, observability: undefined }],
+      ["sections at all", {}],
+    ])(
+      "shows a failure message when the configuration has no %s",
+      async (_label, data) => {
+        getConfig.mockResolvedValue({ data });
 
         render(<ConfigPage />);
 
@@ -689,6 +692,22 @@ describe("ConfigPage", () => {
     });
   });
 
+  it("disables export and import when the ui settings do not allow them", async () => {
+    getConfig.mockResolvedValue({
+      data: {
+        ...config,
+        ui: { allow_export_json: false, allow_import_json: false },
+      },
+    });
+
+    render(<ConfigPage />);
+
+    expect(
+      await screen.findByRole("button", { name: /export configuration/i }),
+    ).toBeDisabled();
+    expect(screen.getByLabelText("Import configuration file")).toBeDisabled();
+  });
+
   describe("configuration import", () => {
     const importFile = new File(["{}"], "config.json", {
       type: "application/json",
@@ -734,7 +753,7 @@ describe("ConfigPage", () => {
   describe("uptime kuma connection test", () => {
     it("shows a success alert when the connection test succeeds", async () => {
       const user = userEvent.setup();
-      getConfig.mockResolvedValue({ data: kumaReadyConfig });
+      getConfig.mockResolvedValue({ data: kumaUserConfig });
       api.post.mockResolvedValue({ data: { success: true, monitor_count: 5 } });
 
       render(<ConfigPage />);
@@ -747,13 +766,11 @@ describe("ConfigPage", () => {
       expect(
         await screen.findByText(/connection successful! found 5 monitors\./i),
       ).toBeInTheDocument();
-      expect(api.post).toHaveBeenCalledWith(
-        "/uptime-kuma/test-connection",
-        expect.objectContaining({
-          server_url: "http://kuma.local",
-          api_token: "tok123",
-        }),
-      );
+      expect(api.post).toHaveBeenCalledWith("/uptime-kuma/test-connection", {
+        server_url: "http://kuma.local",
+        api_token: "tok123",
+        username: "kuma-admin",
+      });
     });
 
     it("shows the server-reported message when the connection is rejected", async () => {
@@ -834,7 +851,7 @@ describe("ConfigPage", () => {
   describe("uptime kuma enable", () => {
     it("shows a success alert and refreshes the configuration when enabling succeeds", async () => {
       const user = userEvent.setup();
-      getConfig.mockResolvedValue({ data: kumaReadyConfig });
+      getConfig.mockResolvedValue({ data: kumaUserConfig });
       api.post.mockImplementation((url) => {
         if (url === "/uptime-kuma/test-connection") {
           return Promise.resolve({ data: { success: true, monitor_count: 2 } });
@@ -863,6 +880,12 @@ describe("ConfigPage", () => {
           /integration enabled! 1 auto-mappings created\./i,
         ),
       ).toBeInTheDocument();
+      expect(api.post).toHaveBeenCalledWith("/uptime-kuma/enable", {
+        server_url: "http://kuma.local",
+        api_token: "tok123",
+        username: "kuma-admin",
+        auto_restart_on_down: true,
+      });
       await waitForCalledTimes(getConfig, 2);
     });
 
@@ -1004,6 +1027,7 @@ describe("ConfigPage", () => {
 
       render(<ConfigPage />);
       await screen.findByText("Active");
+      api.get.mockClear();
 
       const mappingsCard = screen
         .getByText("Container-Monitor Mappings")
@@ -1023,6 +1047,9 @@ describe("ConfigPage", () => {
         container_id: "d0c4e7aa9912",
         monitor_friendly_name: "web-monitor",
       });
+      await waitFor(() =>
+        expect(api.get).toHaveBeenCalledWith("/uptime-kuma/mappings"),
+      );
     });
 
     it("shows an alert when adding a mapping fails", async () => {
@@ -1076,6 +1103,7 @@ describe("ConfigPage", () => {
 
       render(<ConfigPage />);
       await screen.findByText("Active");
+      api.get.mockClear();
 
       await user.click(screen.getByRole("button", { name: /^delete$/i }));
       const dialog = await screen.findByRole("dialog");
@@ -1086,6 +1114,9 @@ describe("ConfigPage", () => {
       expect(await screen.findByText(/mapping deleted!/i)).toBeInTheDocument();
       expect(api.delete).toHaveBeenCalledWith(
         "/uptime-kuma/mappings/proj_web-app",
+      );
+      await waitFor(() =>
+        expect(api.get).toHaveBeenCalledWith("/uptime-kuma/mappings"),
       );
     });
 
@@ -1107,40 +1138,6 @@ describe("ConfigPage", () => {
       expect(
         await screen.findByText(/failed to delete mapping: server error/i),
       ).toBeInTheDocument();
-    });
-  });
-
-  describe("restart policy validation", () => {
-    it("shows a validation modal instead of saving, and closes it again", async () => {
-      const user = userEvent.setup();
-      getConfig.mockResolvedValue({
-        data: {
-          ...config,
-          restart: { ...config.restart, max_restarts_window_seconds: 5 },
-        },
-      });
-
-      render(<ConfigPage />);
-      await screen.findByText("Monitor Settings");
-
-      await user.click(
-        screen.getByRole("button", { name: /save restart policy/i }),
-      );
-
-      expect(
-        await screen.findByText(/invalid restart policy configuration/i),
-      ).toBeInTheDocument();
-      expect(updateRestartConfig).not.toHaveBeenCalled();
-
-      await user.click(
-        screen.getByRole("button", { name: /close and adjust settings/i }),
-      );
-
-      await waitFor(() =>
-        expect(
-          screen.queryByText(/invalid restart policy configuration/i),
-        ).not.toBeInTheDocument(),
-      );
     });
   });
 
