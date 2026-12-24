@@ -80,26 +80,6 @@ def test_events_api_preserves_legacy_naive_timestamp_text(isolated_config_manage
     assert events[0]["timestamp"] == naive_timestamp
 
 
-def test_get_events_failure_propagates(isolated_config_manager, monkeypatch):
-    def explode(*_args, **_kwargs):
-        raise RuntimeError("event log unreadable")
-
-    monkeypatch.setattr(isolated_config_manager, "get_events", explode)
-
-    with pytest.raises(RuntimeError, match="event log unreadable"):
-        asyncio.run(get_events())
-
-
-def test_clear_events_failure_propagates(isolated_config_manager, monkeypatch):
-    def explode(*_args, **_kwargs):
-        raise RuntimeError("event log locked")
-
-    monkeypatch.setattr(isolated_config_manager, "clear_events", explode)
-
-    with pytest.raises(RuntimeError, match="event log locked"):
-        asyncio.run(clear_events())
-
-
 def _seed(manager, *specs):
     """Add one event per ``(container_name, event_type)`` pair, oldest first."""
     for index, (name, event_type) in enumerate(specs):

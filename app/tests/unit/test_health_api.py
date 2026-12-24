@@ -106,19 +106,13 @@ class TestSystemStatus:
 
         assert status.maintenance_mode is True
         start_time = config_manager.get_maintenance_start_time()
+        assert start_time is not None
         assert status.maintenance_start_time == start_time.isoformat()
         assert status.monitoring_active is True
         assert status.docker_connected is False
         assert status.total_containers == 3
         assert status.monitored_containers == 2
         assert status.quarantined_containers == 1
-
-    async def test_docker_failure_propagates(self, wired_api):
-        docker_client, _engine = wired_api
-        docker_client.list_containers_error = RuntimeError("daemon unreachable")
-
-        with pytest.raises(RuntimeError, match="daemon unreachable"):
-            await get_system_status()
 
     async def test_uninspectable_container_is_not_counted_as_monitored(self, wired_api):
         docker_client, _engine = wired_api

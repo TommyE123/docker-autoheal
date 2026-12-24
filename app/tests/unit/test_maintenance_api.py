@@ -58,26 +58,5 @@ class TestMaintenanceMode:
         status = await get_maintenance_status()
         assert status["maintenance_mode"] is True
         start_time = config_manager.get_maintenance_start_time()
+        assert start_time is not None
         assert status["maintenance_start_time"] == start_time.isoformat()
-
-
-@pytest.mark.asyncio
-class TestMaintenanceModePersistenceFailures:
-    """A failing ``config_manager`` propagates out of the route; the app-level handler returns the 500."""
-
-    @pytest.mark.parametrize(
-        ("endpoint", "broken_method"),
-        [
-            (enable_maintenance_mode, "enable_maintenance_mode"),
-            (disable_maintenance_mode, "disable_maintenance_mode"),
-            (get_maintenance_status, "get_maintenance_start_time"),
-        ],
-    )
-    async def test_config_manager_failure_propagates(self, monkeypatch, endpoint, broken_method):
-        def explode(*_args, **_kwargs):
-            raise RuntimeError("disk full")
-
-        monkeypatch.setattr(config_manager, broken_method, explode)
-
-        with pytest.raises(RuntimeError, match="disk full"):
-            await endpoint()

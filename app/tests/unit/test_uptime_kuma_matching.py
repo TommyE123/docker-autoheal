@@ -312,7 +312,7 @@ def _pairs(results) -> list[tuple[str, str]]:
 
 
 def _assert_matching_is_safe(seed: int) -> None:
-    rng = random.Random(seed)
+    rng = random.Random(seed)  # noqa: S311 - reproducible test inputs, not security
     containers = [_container(*rng.choice(_CONTAINER_POOL)) for _ in range(rng.randint(0, 5))]
     monitors = [_monitor(rng.choice(_NAMES)) for _ in range(rng.randint(0, 5))]
     case = f"seed={seed} containers={containers} monitors={monitors}"
