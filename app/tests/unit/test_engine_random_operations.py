@@ -155,14 +155,14 @@ class Simulation(FakeDockerClient):
         self.excluded = chosen.name if "excluding" in self.operation else None
         self.config._config.containers.excluded = [self.excluded] if self.excluded else []
         listing_fails = "listing fails" in self.operation
+        quarantined = self.config.get_quarantined_containers()
         for container in self._containers:
             info, status = self._info[container.id], self.status(container)
             healthy = status == "running" and info["health"]["status"] == "healthy"
             checked = not (maintenance or listing_fails or container.name == self.excluded)
             run = container.id, info["started_at"]
-            self.healthy_cycles[run] = self.healthy_cycles[run] + 1 if healthy and checked else 0
-
-        quarantined = self.config.get_quarantined_containers()
+            count = self.healthy_cycles[run] if info["recovery_id"] in quarantined else 0
+            self.healthy_cycles[run] = count + 1 if healthy and checked else 0
         await self.engine._check_containers()
         if maintenance and quarantined != self.config.get_quarantined_containers():
             self.problems.append("maintenance changed the quarantine")
