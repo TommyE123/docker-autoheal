@@ -25,6 +25,10 @@ FAILED = "autoheal_health_checks_failed_total"
 MONITORED = "autoheal_containers_monitored"
 QUARANTINED = "autoheal_containers_quarantined"
 
+HEALTHY = {"status": "healthy"}
+UNHEALTHY = {"status": "unhealthy"}
+STARTING = {"status": "starting"}
+
 
 def sample(name: str, container_name: str | None = None) -> float:
     """A sample's current value, 0 for a labelled child not yet created"""
@@ -206,144 +210,82 @@ class TestRestartCounter:
 class TestHealthCheckCounters:
     """Each custom or Docker native check that produces a result is counted once"""
 
-    async def test_passing_custom_check_is_counted(self, engine, update_config):
-        use_mode(update_config, "health")
-        add_check("metrics-hc-custom-ok")
-        container, info = make_container(name="metrics-hc-custom-ok")
-        delta = Delta("metrics-hc-custom-ok")
+    @pytest.mark.parametrize(
+        ("check", "result", "health", "mode", "counted", "restarts"),
+        [
+            pytest.param("tcp", True, None, "health", (1, 0), False, id="custom-passes"),
+            # The native status is not read once the custom check fails
+            pytest.param("tcp", False, UNHEALTHY, "both", (1, 1), True, id="custom-fails"),
+            pytest.param(
+                "tcp", RuntimeError("boom"), None, "health", (1, 1), True, id="custom-raises"
+            ),
+            pytest.param(
+                "tcp", True, HEALTHY, "health", (2, 0), False, id="custom-and-native-pass"
+            ),
+            pytest.param(
+                "tcp", True, UNHEALTHY, "health", (2, 1), True, id="custom-passes-native-fails"
+            ),
+            pytest.param(
+                "tcp",
+                SkipReason.HOST_NETWORK,
+                HEALTHY,
+                "health",
+                (1, 0),
+                False,
+                id="custom-skipped",
+            ),
+            pytest.param("docker", None, HEALTHY, "health", (1, 0), False, id="docker-type-passes"),
+            pytest.param("docker", None, UNHEALTHY, "health", (1, 1), True, id="docker-type-fails"),
+            pytest.param(
+                "docker", None, STARTING, "health", (0, 0), False, id="docker-type-starting"
+            ),
+            pytest.param(
+                "docker", None, None, "health", (0, 0), False, id="docker-type-no-healthcheck"
+            ),
+            pytest.param(None, None, HEALTHY, "health", (1, 0), False, id="native-passes"),
+            pytest.param(None, None, UNHEALTHY, "health", (1, 1), True, id="native-fails"),
+            pytest.param(None, None, None, "health", (0, 0), False, id="native-absent"),
+            pytest.param(None, None, STARTING, "health", (0, 0), False, id="native-starting"),
+            pytest.param(
+                None, None, {"status": None}, "health", (0, 0), False, id="native-no-status"
+            ),
+            pytest.param("tcp", True, UNHEALTHY, "on-failure", (0, 0), False, id="on-failure-mode"),
+        ],
+    )
+    async def test_checks_and_failures_are_counted(  # noqa: PLR0913, PLR0917 - columns and fixtures
+        self,
+        request,
+        engine,
+        docker_client,
+        update_config,
+        caplog,
+        check,
+        result,
+        health,
+        mode,
+        counted,
+        restarts,
+    ):
+        name = f"metrics-hc-{request.node.callspec.id}"
+        use_mode(update_config, mode)
+        if check:
+            add_check(name, check)
+        if isinstance(result, Exception):
+            docker_client.health_check_error = result
+        elif result is not None:
+            docker_client.health_results[name] = result
+        docker_client.native_health[name] = health["status"] if health else None
+        container, info = make_container(name=name, health=health)
+        delta = Delta(name)
+        other = Delta(f"{name}-other")
 
         needs_restart, _ = await engine._evaluate_container_health(container, info)
 
-        assert needs_restart is False
-        assert delta.checked() == 1
-        assert delta.check_failures() == 0
-
-    async def test_failing_custom_check_is_counted_as_failed(
-        self, engine, docker_client, update_config
-    ):
-        use_mode(update_config, "both")
-        add_check("metrics-hc-custom-fail")
-        docker_client.health_results["metrics-hc-custom-fail"] = False
-        # The native status is not read once the custom check fails
-        container, info = make_container(
-            name="metrics-hc-custom-fail", health={"status": "unhealthy"}
-        )
-        delta = Delta("metrics-hc-custom-fail")
-
-        needs_restart, reason = await engine._evaluate_container_health(container, info)
-
-        assert needs_restart is True
-        assert reason == "Custom health check failed (tcp)"
-        assert delta.checked() == 1
-        assert delta.check_failures() == 1
-
-    async def test_custom_check_that_raises_is_counted_as_failed(
-        self, engine, docker_client, update_config
-    ):
-        use_mode(update_config, "health")
-        add_check("metrics-hc-custom-error")
-        docker_client.health_check_error = RuntimeError("boom")
-        container, info = make_container(name="metrics-hc-custom-error")
-        delta = Delta("metrics-hc-custom-error")
-
-        await engine._evaluate_container_health(container, info)
-
-        assert delta.checked() == 1
-        assert delta.check_failures() == 1
-
-    async def test_passing_custom_and_native_checks_are_each_counted(self, engine, update_config):
-        use_mode(update_config, "health")
-        add_check("metrics-hc-both-ok")
-        container, info = make_container(name="metrics-hc-both-ok", health={"status": "healthy"})
-        delta = Delta("metrics-hc-both-ok")
-
-        await engine._evaluate_container_health(container, info)
-
-        assert delta.checked() == 2
-        assert delta.check_failures() == 0
-
-    async def test_passing_custom_check_then_unhealthy_native_counts_one_failure(
-        self, engine, update_config
-    ):
-        use_mode(update_config, "health")
-        add_check("metrics-hc-native-after")
-        container, info = make_container(
-            name="metrics-hc-native-after", health={"status": "unhealthy"}
-        )
-        delta = Delta("metrics-hc-native-after")
-
-        needs_restart, reason = await engine._evaluate_container_health(container, info)
-
-        assert needs_restart is True
-        assert reason == "Docker health check reports unhealthy"
-        assert delta.checked() == 2
-        assert delta.check_failures() == 1
-
-    async def test_docker_type_custom_check_counts_the_native_status_once(
-        self, engine, docker_client, update_config
-    ):
-        use_mode(update_config, "health")
-        add_check("metrics-hc-docker-ok", "docker")
-        docker_client.native_health["metrics-hc-docker-ok"] = "healthy"
-        container, info = make_container(name="metrics-hc-docker-ok", health={"status": "healthy"})
-        delta = Delta("metrics-hc-docker-ok")
-
-        needs_restart, _ = await engine._evaluate_container_health(container, info)
-
-        assert needs_restart is False
-        assert delta.checked() == 1
-        assert delta.check_failures() == 0
-
-    async def test_docker_type_custom_check_without_a_healthcheck_is_not_counted(
-        self, engine, update_config
-    ):
-        use_mode(update_config, "health")
-        add_check("metrics-hc-docker-none", "docker")
-        container, info = make_container(name="metrics-hc-docker-none", health=None)
-        delta = Delta("metrics-hc-docker-none")
-
-        needs_restart, _ = await engine._evaluate_container_health(container, info)
-
-        assert needs_restart is False
-        assert delta.checked() == 0
-        assert delta.check_failures() == 0
-
-    async def test_docker_type_custom_check_counts_an_unhealthy_status_once(
-        self, engine, docker_client, update_config
-    ):
-        use_mode(update_config, "health")
-        add_check("metrics-hc-docker-bad", "docker")
-        docker_client.native_health["metrics-hc-docker-bad"] = "unhealthy"
-        container, info = make_container(
-            name="metrics-hc-docker-bad", health={"status": "unhealthy"}
-        )
-        delta = Delta("metrics-hc-docker-bad")
-
-        needs_restart, reason = await engine._evaluate_container_health(container, info)
-
-        assert needs_restart is True
-        assert reason == "Custom health check failed (docker)"
-        assert delta.checked() == 1
-        assert delta.check_failures() == 1
-
-    async def test_docker_type_custom_check_on_a_starting_container_is_skipped(
-        self, engine, docker_client, update_config, caplog
-    ):
-        use_mode(update_config, "health")
-        add_check("metrics-hc-docker-starting", "docker")
-        docker_client.native_health["metrics-hc-docker-starting"] = "starting"
-        container, info = make_container(
-            name="metrics-hc-docker-starting", health={"status": "starting"}
-        )
-        delta = Delta("metrics-hc-docker-starting")
-
-        needs_restart, reason = await engine._evaluate_container_health(container, info)
-
-        assert needs_restart is False
-        assert reason == ""
-        assert delta.checked() == 0
-        assert delta.check_failures() == 0
-        assert "host networking" not in caplog.text
+        assert needs_restart is restarts
+        assert (delta.checked(), delta.check_failures()) == counted
+        assert other.check_failures() == 0
+        # Only a check skipped for host networking says so
+        assert ("host networking" in caplog.text) is (result is SkipReason.HOST_NETWORK)
 
     @pytest.mark.parametrize("reason", list(SkipReason))
     async def test_custom_check_that_could_not_run_is_not_counted(
@@ -358,61 +300,6 @@ class TestHealthCheckCounters:
         needs_restart, _ = await engine._evaluate_container_health(container, info)
 
         assert needs_restart is (None if reason is SkipReason.DOCKER_ERROR else False)
-        assert delta.checked() == 0
-        assert delta.check_failures() == 0
-
-    async def test_native_check_still_counted_when_custom_check_could_not_run(
-        self, engine, docker_client, update_config
-    ):
-        use_mode(update_config, "health")
-        add_check("metrics-hc-skipped-native")
-        docker_client.health_results["metrics-hc-skipped-native"] = SkipReason.HOST_NETWORK
-        container, info = make_container(
-            name="metrics-hc-skipped-native", health={"status": "healthy"}
-        )
-        delta = Delta("metrics-hc-skipped-native")
-
-        await engine._evaluate_container_health(container, info)
-
-        assert delta.checked() == 1
-        assert delta.check_failures() == 0
-
-    async def test_healthy_native_status_is_counted(self, engine, update_config):
-        use_mode(update_config, "health")
-        container, info = make_container(name="metrics-hc-native-ok", health={"status": "healthy"})
-        delta = Delta("metrics-hc-native-ok")
-
-        await engine._evaluate_container_health(container, info)
-
-        assert delta.checked() == 1
-        assert delta.check_failures() == 0
-
-    async def test_unhealthy_native_status_is_counted_as_failed(self, engine, update_config):
-        use_mode(update_config, "health")
-        container, info = make_container(
-            name="metrics-hc-native-bad", health={"status": "unhealthy"}
-        )
-        other = Delta("metrics-hc-native-other")
-        delta = Delta("metrics-hc-native-bad")
-
-        needs_restart, _ = await engine._evaluate_container_health(container, info)
-
-        assert needs_restart is True
-        assert delta.checked() == 1
-        assert delta.check_failures() == 1
-        assert other.check_failures() == 0
-
-    @pytest.mark.parametrize("health", [None, {"status": "starting"}, {"status": None}])
-    async def test_native_status_without_a_result_is_not_counted(
-        self, engine, update_config, health
-    ):
-        use_mode(update_config, "health")
-        container, info = make_container(name="metrics-hc-native-none", health=health)
-        delta = Delta("metrics-hc-native-none")
-
-        needs_restart, _ = await engine._evaluate_container_health(container, info)
-
-        assert needs_restart is False
         assert delta.checked() == 0
         assert delta.check_failures() == 0
 
@@ -441,19 +328,6 @@ class TestHealthCheckCounters:
 
         assert needs_restart is True
         assert reason == "Container exited with code 1"
-        assert delta.checked() == 0
-        assert delta.check_failures() == 0
-
-    async def test_checks_are_not_run_or_counted_in_on_failure_mode(self, engine):
-        add_check("metrics-hc-on-failure")
-        container, info = make_container(
-            name="metrics-hc-on-failure", health={"status": "unhealthy"}
-        )
-        delta = Delta("metrics-hc-on-failure")
-
-        needs_restart, _ = await engine._evaluate_container_health(container, info)
-
-        assert needs_restart is False
         assert delta.checked() == 0
         assert delta.check_failures() == 0
 

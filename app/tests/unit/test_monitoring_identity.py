@@ -1,5 +1,5 @@
 """
-Unit tests for container identity and monitoring selection.
+Unit tests for container identity.
 
 The stable identifier defines the monitoring identity of a container across
 recreations. Restart counts, cooldowns, backoff and quarantine are recorded against
@@ -92,40 +92,11 @@ class TestStableIdentifier:
 
 
 class TestShouldMonitorContainer:
-    """``MonitoringEngine.should_monitor_container`` filtering behaviour."""
+    """
+    ``MonitoringEngine.should_monitor_container`` passes the stable ID on.
 
-    def test_label_matching_container_is_monitored_by_default(self, engine):
-        container, info = make_container(labels={"autoheal": "true"})
-
-        assert engine.should_monitor_container(container, info) is True
-
-    def test_container_without_label_is_not_monitored(self, engine):
-        container, info = make_container(labels={})
-
-        assert engine.should_monitor_container(container, info) is False
-
-    def test_include_all_monitors_unlabelled_containers(self, engine, update_config):
-        update_config(lambda c: setattr(c.monitor, "include_all", True))
-        container, info = make_container(labels={})
-
-        assert engine.should_monitor_container(container, info) is True
-
-    def test_explicit_exclusion_wins_over_selection(self, engine, update_config):
-        container, info = make_container(name="web", labels={"autoheal": "true"})
-
-        def _configure(config):
-            config.containers.selected.append("web")
-            config.containers.excluded.append("web")
-
-        update_config(_configure)
-
-        assert engine.should_monitor_container(container, info) is False
-
-    def test_explicit_selection_bypasses_label_filter(self, engine, update_config):
-        container, info = make_container(name="web", labels={})
-        update_config(lambda c: c.containers.selected.append("web"))
-
-        assert engine.should_monitor_container(container, info) is True
+    The filtering rules themselves are covered in test_selection.py.
+    """
 
     def test_selection_by_stable_id(self, engine, update_config):
         container, info = make_container(
@@ -138,47 +109,3 @@ class TestShouldMonitorContainer:
         update_config(lambda c: c.containers.selected.append("stack_web"))
 
         assert engine.should_monitor_container(container, info) is True
-
-    def test_blacklist_name_pattern_excludes_container(self, engine, update_config):
-        container, info = make_container(name="db-replica-1", labels={"autoheal": "true"})
-        update_config(lambda c: c.filters.blacklist_names.append("db-*"))
-
-        assert engine.should_monitor_container(container, info) is False
-
-    def test_blacklist_name_pattern_leaves_other_containers_monitored(self, engine, update_config):
-        container, info = make_container(name="web-1", labels={"autoheal": "true"})
-        update_config(lambda c: c.filters.blacklist_names.append("db-*"))
-
-        assert engine.should_monitor_container(container, info) is True
-
-    def test_whitelist_name_pattern_requires_a_match(self, engine, update_config):
-        matching, matching_info = make_container(name="web-1", labels={"autoheal": "true"})
-        other, other_info = make_container(name="worker-1", labels={"autoheal": "true"})
-        update_config(lambda c: c.filters.whitelist_names.append("web-*"))
-
-        assert engine.should_monitor_container(matching, matching_info) is True
-        assert engine.should_monitor_container(other, other_info) is False
-
-    def test_blacklist_label_excludes_container(self, engine, update_config):
-        container, info = make_container(labels={"autoheal": "true", "tier": "batch"})
-        update_config(lambda c: c.filters.blacklist_labels.append({"tier": "batch"}))
-
-        assert engine.should_monitor_container(container, info) is False
-
-    def test_blacklist_label_leaves_non_matching_containers_monitored(self, engine, update_config):
-        container, info = make_container(labels={"autoheal": "true", "tier": "prod"})
-        update_config(lambda c: c.filters.blacklist_labels.append({"tier": "batch"}))
-
-        assert engine.should_monitor_container(container, info) is True
-
-    def test_whitelist_label_requires_a_match(self, engine, update_config):
-        matching, matching_info = make_container(
-            name="web", labels={"autoheal": "true", "tier": "prod"}
-        )
-        other, other_info = make_container(
-            name="worker", labels={"autoheal": "true", "tier": "dev"}
-        )
-        update_config(lambda c: c.filters.whitelist_labels.append({"tier": "prod"}))
-
-        assert engine.should_monitor_container(matching, matching_info) is True
-        assert engine.should_monitor_container(other, other_info) is False

@@ -8,8 +8,8 @@ rather than through an HTTP client - ``config_manager`` is isolated per test
 Uptime-Kuma client so no outbound HTTP request is ever attempted.
 """
 
-from typing import Any, override
-from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
+from typing import override
+from unittest.mock import MagicMock, PropertyMock, call, create_autospec, patch
 
 import docker.errors
 import pytest
@@ -29,7 +29,9 @@ from app.api.routes.uptime_kuma import (
 )
 from app.config.config_manager import UptimeKumaConfig, UptimeKumaMapping, config_manager
 from app.docker_client.docker_client_wrapper import DockerClientWrapper
+from app.monitor.uptime_kuma_monitor import UptimeKumaMonitor
 from app.tests.unit.conftest import FakeDockerClient, FakeUptimeKumaClient, make_container
+from app.uptime_kuma.uptime_kuma_client import UptimeKumaClient
 
 
 @pytest.fixture
@@ -38,6 +40,13 @@ def wired_api(monkeypatch, docker_client, engine):
     monkeypatch.setattr("app.api.state.docker_client", docker_client)
     monkeypatch.setattr("app.api.state.monitoring_engine", engine)
     return docker_client, engine
+
+
+def _patch_client(monkeypatch, client: object) -> MagicMock:
+    """Make the routes build ``client``; a wrong constructor call raises and calls are recorded."""
+    client_class = create_autospec(UptimeKumaClient, return_value=client)
+    monkeypatch.setattr("app.uptime_kuma.uptime_kuma_client.UptimeKumaClient", client_class)
+    return client_class
 
 
 class WrapperLikeDockerClient(FakeDockerClient):
@@ -62,10 +71,7 @@ def wrapper_like_api(monkeypatch, engine):
 class TestUptimeKumaConnection:
     async def test_successful_connection_reports_monitor_count(self, monkeypatch):
         fake_client = FakeUptimeKumaClient(connect_result=True, monitors=[{"id": 1}, {"id": 2}])
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
+        _patch_client(monkeypatch, fake_client)
 
         result = await api_test_uptime_kuma_connection(
             {"server_url": "http://kuma.example", "api_token": "token"}
@@ -76,26 +82,17 @@ class TestUptimeKumaConnection:
         assert fake_client.close_calls == 1
 
     async def test_connection_test_strips_surrounding_whitespace(self, monkeypatch):
-        captured = []
-
-        def build_client(*args):
-            captured.append(args)
-            return FakeUptimeKumaClient(connect_result=True)
-
-        monkeypatch.setattr("app.uptime_kuma.uptime_kuma_client.UptimeKumaClient", build_client)
+        client_class = _patch_client(monkeypatch, FakeUptimeKumaClient(connect_result=True))
 
         await api_test_uptime_kuma_connection(
             {"server_url": " http://kuma.example\n", "api_token": "\ttoken ", "username": " user "}
         )
 
-        assert captured == [("http://kuma.example", "token", "user")]
+        client_class.assert_called_once_with("http://kuma.example", "token", "user")
 
     async def test_failed_monitor_fetch_reports_failure(self, monkeypatch):
         fake_client = FakeUptimeKumaClient(connect_result=True, get_all_monitors_fails=True)
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
+        _patch_client(monkeypatch, fake_client)
 
         result = await api_test_uptime_kuma_connection(
             {"server_url": "http://kuma.example", "api_token": "token"}
@@ -108,10 +105,7 @@ class TestUptimeKumaConnection:
 
     async def test_empty_monitor_list_reports_success(self, monkeypatch):
         fake_client = FakeUptimeKumaClient(connect_result=True, monitors=[])
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
+        _patch_client(monkeypatch, fake_client)
 
         result = await api_test_uptime_kuma_connection(
             {"server_url": "http://kuma.example", "api_token": "token"}
@@ -125,16 +119,13 @@ class TestUptimeKumaConnection:
 
     async def test_failed_connection_reports_failure_without_raising(self, monkeypatch):
         fake_client = FakeUptimeKumaClient(connect_result=False)
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
+        _patch_client(monkeypatch, fake_client)
 
         result = await api_test_uptime_kuma_connection({"server_url": "http://kuma.example"})
 
         assert result["success"] is False
 
-    async def test_client_error_reports_connection_error(self, monkeypatch):
+    async def test_client_error_reports_connection_error(self, monkeypatch, caplog):
         monkeypatch.setattr(
             "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
             MagicMock(side_effect=RuntimeError("connection exploded http://kuma.example token")),
@@ -144,6 +135,8 @@ class TestUptimeKumaConnection:
 
         # The exception type only: its text can carry the server URL or token.
         assert result == {"success": False, "message": "Connection error: RuntimeError"}
+        assert "Uptime-Kuma connection test failed: RuntimeError" in caplog.text
+        assert "connection exploded" not in caplog.text
 
 
 def _store_kuma_credentials(server_url: str = "http://kuma.example") -> None:
@@ -151,17 +144,6 @@ def _store_kuma_credentials(server_url: str = "http://kuma.example") -> None:
     config.uptime_kuma.server_url = server_url
     config.uptime_kuma.api_token = "stored-token"
     config_manager.update_config(config)
-
-
-def _record_clients(monkeypatch) -> list[tuple[Any, ...]]:
-    captured = []
-
-    def build_client(*args):
-        captured.append(args)
-        return FakeUptimeKumaClient(connect_result=True)
-
-    monkeypatch.setattr("app.uptime_kuma.uptime_kuma_client.UptimeKumaClient", build_client)
-    return captured
 
 
 @pytest.mark.asyncio
@@ -178,28 +160,28 @@ class TestUptimeKumaMaskedToken:
     )
     async def test_connection_test_uses_the_stored_token(self, monkeypatch, stored_url, sent_url):
         _store_kuma_credentials(stored_url)
-        captured = _record_clients(monkeypatch)
+        client_class = _patch_client(monkeypatch, FakeUptimeKumaClient(connect_result=True))
 
         result = await api_test_uptime_kuma_connection(
             {"server_url": sent_url, "api_token": "********", "username": "user"}
         )
 
         assert result["success"] is True
-        assert captured == [("http://kuma.example", "stored-token", "user")]
+        client_class.assert_called_once_with("http://kuma.example", "stored-token", "user")
 
     async def test_connection_test_rejects_the_masked_token_for_a_non_string_url(self, monkeypatch):
         _store_kuma_credentials()
-        captured = _record_clients(monkeypatch)
+        client_class = _patch_client(monkeypatch, FakeUptimeKumaClient(connect_result=True))
 
         with pytest.raises(HTTPException) as exc_info:
             await api_test_uptime_kuma_connection({"server_url": 123, "api_token": "********"})
 
         assert exc_info.value.status_code == 422
-        assert captured == []
+        client_class.assert_not_called()
 
     async def test_connection_test_rejects_the_masked_token_for_another_url(self, monkeypatch):
         _store_kuma_credentials()
-        captured = _record_clients(monkeypatch)
+        client_class = _patch_client(monkeypatch, FakeUptimeKumaClient(connect_result=True))
 
         with pytest.raises(HTTPException) as exc_info:
             await api_test_uptime_kuma_connection(
@@ -208,11 +190,11 @@ class TestUptimeKumaMaskedToken:
 
         assert exc_info.value.status_code == 422
         assert exc_info.value.detail.startswith("uptime_kuma.api_token: ")
-        assert captured == []
+        client_class.assert_not_called()
 
     async def test_enable_saves_the_stored_token_not_the_placeholder(self, wired_api, monkeypatch):
         _store_kuma_credentials()
-        captured = _record_clients(monkeypatch)
+        client_class = _patch_client(monkeypatch, FakeUptimeKumaClient(connect_result=True))
 
         await enable_uptime_kuma_integration(
             get_docker_client(),
@@ -221,11 +203,11 @@ class TestUptimeKumaMaskedToken:
 
         saved = config_manager.get_config().uptime_kuma
         assert (saved.enabled, saved.api_token) == (True, "stored-token")
-        assert captured == [("http://kuma.example", "stored-token", "")]
+        client_class.assert_called_once_with("http://kuma.example", "stored-token", "")
 
     async def test_enable_rejects_the_masked_token_for_another_url(self, wired_api, monkeypatch):
         _store_kuma_credentials()
-        captured = _record_clients(monkeypatch)
+        client_class = _patch_client(monkeypatch, FakeUptimeKumaClient(connect_result=True))
         before = config_manager.get_config().uptime_kuma
 
         with pytest.raises(HTTPException) as exc_info:
@@ -236,7 +218,7 @@ class TestUptimeKumaMaskedToken:
 
         assert exc_info.value.status_code == 422
         assert exc_info.value.detail.startswith("uptime_kuma.api_token: ")
-        assert captured == []
+        client_class.assert_not_called()
         assert config_manager.get_config().uptime_kuma == before
 
     async def test_enable_does_not_undo_a_token_rotated_while_fetching(
@@ -250,10 +232,7 @@ class TestUptimeKumaMaskedToken:
                 update_config(lambda c: setattr(c.uptime_kuma, "api_token", "rotated-token"))
                 return await super().get_all_monitors()
 
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: RotatingClient(connect_result=True),
-        )
+        _patch_client(monkeypatch, RotatingClient(connect_result=True))
 
         with pytest.raises(HTTPException) as exc_info:
             await enable_uptime_kuma_integration(
@@ -274,10 +253,7 @@ class TestUptimeKumaMaskedToken:
                 update_config(lambda c: setattr(c.uptime_kuma, "api_token", ""))
                 return await super().get_all_monitors()
 
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: ClearingClient(connect_result=True),
-        )
+        _patch_client(monkeypatch, ClearingClient(connect_result=True))
 
         with pytest.raises(HTTPException) as exc_info:
             await enable_uptime_kuma_integration(
@@ -289,7 +265,7 @@ class TestUptimeKumaMaskedToken:
 
     async def test_enable_saves_a_new_token_for_a_new_url(self, wired_api, monkeypatch):
         _store_kuma_credentials()
-        captured = _record_clients(monkeypatch)
+        client_class = _patch_client(monkeypatch, FakeUptimeKumaClient(connect_result=True))
 
         await enable_uptime_kuma_integration(
             get_docker_client(), {"server_url": "http://new.example", "api_token": "new-token"}
@@ -297,7 +273,7 @@ class TestUptimeKumaMaskedToken:
 
         saved = config_manager.get_config().uptime_kuma
         assert (saved.server_url, saved.api_token) == ("http://new.example", "new-token")
-        assert captured == [("http://new.example", "new-token", "")]
+        client_class.assert_called_once_with("http://new.example", "new-token", "")
 
 
 @pytest.mark.asyncio
@@ -309,10 +285,7 @@ class TestUptimeKumaIntegration:
         fake_client = FakeUptimeKumaClient(
             monitors=[{"friendly_name": "web"}, {"friendly_name": "unrelated"}]
         )
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
+        _patch_client(monkeypatch, fake_client)
 
         result = await enable_uptime_kuma_integration(
             get_docker_client(), {"server_url": "http://kuma.example", "api_token": "token"}
@@ -378,13 +351,7 @@ class TestUptimeKumaIntegration:
         assert config_manager.get_config().uptime_kuma.model_dump() == before
 
     async def test_enable_strips_surrounding_whitespace_before_saving(self, wired_api, monkeypatch):
-        captured = []
-
-        def build_client(*args):
-            captured.append(args)
-            return FakeUptimeKumaClient()
-
-        monkeypatch.setattr("app.uptime_kuma.uptime_kuma_client.UptimeKumaClient", build_client)
+        client_class = _patch_client(monkeypatch, FakeUptimeKumaClient())
 
         await enable_uptime_kuma_integration(
             get_docker_client(),
@@ -395,7 +362,7 @@ class TestUptimeKumaIntegration:
         assert saved.server_url == "http://kuma.example"
         assert saved.api_token == "token"
         assert saved.username == "user"
-        assert captured == [("http://kuma.example", "token", "user")]
+        client_class.assert_called_once_with("http://kuma.example", "token", "user")
 
     @pytest.mark.parametrize(
         ("sent", "saved"), [({"auto_restart_on_down": False}, False), ({}, True)]
@@ -404,10 +371,7 @@ class TestUptimeKumaIntegration:
         self, wired_api, monkeypatch, update_config, sent, saved
     ):
         update_config(lambda c: setattr(c.uptime_kuma, "auto_restart_on_down", not saved))
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *_args: FakeUptimeKumaClient(),
-        )
+        _patch_client(monkeypatch, FakeUptimeKumaClient())
 
         await enable_uptime_kuma_integration(get_docker_client(), {**ENABLE_BODY, **sent})
 
@@ -429,10 +393,7 @@ class TestUptimeKumaIntegration:
         docker_client.add_container(container, info)
         assert info["stable_id"] == "vpn-apps_trawl"
         fake_client = FakeUptimeKumaClient(monitors=[{"friendly_name": "Trawl"}])
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
+        _patch_client(monkeypatch, fake_client)
 
         result = await enable_uptime_kuma_integration(
             get_docker_client(), {"server_url": "http://kuma.example", "api_token": "token"}
@@ -483,10 +444,7 @@ class TestUptimeKumaIntegration:
                 {"friendly_name": "newsvc"},
             ]
         )
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
+        _patch_client(monkeypatch, fake_client)
 
         result = await enable_uptime_kuma_integration(
             get_docker_client(), {"server_url": "http://kuma.example", "api_token": "token"}
@@ -534,10 +492,7 @@ class TestUptimeKumaIntegration:
         fake_client = ConcurrentChangeClient(
             monitors=[{"friendly_name": "web"}, {"friendly_name": "db"}]
         )
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
+        _patch_client(monkeypatch, fake_client)
 
         result = await enable_uptime_kuma_integration(
             get_docker_client(), {"server_url": "http://kuma.example", "api_token": "token"}
@@ -565,10 +520,7 @@ class TestUptimeKumaIntegration:
         ]
         config_manager.update_config(config)
         fake_client = FakeUptimeKumaClient(get_all_monitors_fails=True)
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
+        _patch_client(monkeypatch, fake_client)
 
         with pytest.raises(HTTPException) as exc_info:
             await enable_uptime_kuma_integration(
@@ -585,10 +537,7 @@ class TestUptimeKumaIntegration:
 
     async def test_enable_with_genuinely_empty_monitor_list_succeeds(self, wired_api, monkeypatch):
         fake_client = FakeUptimeKumaClient(monitors=[])
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
+        _patch_client(monkeypatch, fake_client)
 
         result = await enable_uptime_kuma_integration(
             get_docker_client(), {"server_url": "http://kuma.example", "api_token": "token"}
@@ -611,10 +560,7 @@ class TestUptimeKumaIntegration:
         fake_client = FakeUptimeKumaClient(
             get_all_monitors_error=RuntimeError("server unavailable")
         )
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
+        _patch_client(monkeypatch, fake_client)
 
         with pytest.raises(RuntimeError, match="server unavailable"):
             await get_uptime_kuma_monitors()
@@ -626,10 +572,7 @@ class TestUptimeKumaIntegration:
         config.uptime_kuma.enabled = True
         config_manager.update_config(config)
         fake_client = FakeUptimeKumaClient(get_all_monitors_fails=True)
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
+        _patch_client(monkeypatch, fake_client)
 
         with pytest.raises(HTTPException) as exc_info:
             await get_uptime_kuma_monitors()
@@ -642,10 +585,7 @@ class TestUptimeKumaIntegration:
         config.uptime_kuma.enabled = True
         config_manager.update_config(config)
         fake_client = FakeUptimeKumaClient(monitors=[])
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
+        _patch_client(monkeypatch, fake_client)
 
         result = await get_uptime_kuma_monitors()
 
@@ -653,27 +593,23 @@ class TestUptimeKumaIntegration:
 
     async def test_get_monitors_returns_fetched_monitors(self, monkeypatch):
         config = config_manager.get_config()
-        config.uptime_kuma.enabled = True
+        config.uptime_kuma = UptimeKumaConfig(
+            enabled=True, server_url="http://kuma.example", username="user", api_token="token"
+        )
         config_manager.update_config(config)
         monitors = [{"friendly_name": "web"}]
-        fake_client = FakeUptimeKumaClient(monitors=monitors)
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
+        client_class = _patch_client(monkeypatch, FakeUptimeKumaClient(monitors=monitors))
 
         result = await get_uptime_kuma_monitors()
 
+        client_class.assert_called_once_with("http://kuma.example", "token", "user")
         assert result == {"monitors": monitors}
 
     async def test_enable_client_error_propagates(self, wired_api, monkeypatch):
         fake_client = FakeUptimeKumaClient(
             get_all_monitors_error=RuntimeError("server unavailable")
         )
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
+        _patch_client(monkeypatch, fake_client)
 
         with pytest.raises(RuntimeError, match="server unavailable"):
             await enable_uptime_kuma_integration(
@@ -684,14 +620,9 @@ class TestUptimeKumaIntegration:
 
     async def test_enable_restarts_initialized_monitor(self, wired_api, monkeypatch):
         _docker_client, engine = wired_api
-        engine.uptime_kuma_monitor = MagicMock()
-        engine.uptime_kuma_monitor.stop = AsyncMock()
-        engine.uptime_kuma_monitor.start = AsyncMock()
+        engine.uptime_kuma_monitor = create_autospec(UptimeKumaMonitor, instance=True)
         fake_client = FakeUptimeKumaClient()
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: fake_client,
-        )
+        _patch_client(monkeypatch, fake_client)
 
         result = await enable_uptime_kuma_integration(
             get_docker_client(), {"server_url": "http://kuma.example", "api_token": "token"}
@@ -700,6 +631,7 @@ class TestUptimeKumaIntegration:
         assert result["success"] is True
         engine.uptime_kuma_monitor.stop.assert_awaited_once_with()
         engine.uptime_kuma_monitor.start.assert_awaited_once_with()
+        assert engine.uptime_kuma_monitor.mock_calls == [call.stop(), call.start()]
 
     async def test_create_and_list_and_delete_mapping(self, wired_api):
         docker_client, _engine = wired_api
@@ -898,8 +830,7 @@ class TestUptimeKumaIntegration:
         config = config_manager.get_config()
         config.uptime_kuma.enabled = True
         config_manager.update_config(config)
-        engine.uptime_kuma_monitor = MagicMock()
-        engine.uptime_kuma_monitor.stop = AsyncMock()
+        engine.uptime_kuma_monitor = create_autospec(UptimeKumaMonitor, instance=True)
 
         await disable_uptime_kuma_integration()
 
@@ -931,12 +862,8 @@ def _seed_mappings():
 
 @pytest.fixture
 def kuma_monitors(monkeypatch):
-    monkeypatch.setattr(
-        "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-        lambda *a, **k: FakeUptimeKumaClient(
-            monitors=[{"friendly_name": "web"}, {"friendly_name": "db"}]
-        ),
-    )
+    monitors = [{"friendly_name": "web"}, {"friendly_name": "db"}]
+    _patch_client(monkeypatch, FakeUptimeKumaClient(monitors=monitors))
 
 
 @pytest.fixture
@@ -1063,10 +990,7 @@ class TestUptimeKumaEnableDockerFailures:
                 name=name, container_id=cid * 64, status=status, labels=labels
             )
             wrapper_like_api.add_container(container, info)
-        monkeypatch.setattr(
-            "app.uptime_kuma.uptime_kuma_client.UptimeKumaClient",
-            lambda *a, **k: FakeUptimeKumaClient(monitors=[{"friendly_name": "Trawl"}]),
-        )
+        _patch_client(monkeypatch, FakeUptimeKumaClient(monitors=[{"friendly_name": "Trawl"}]))
 
         result = await enable_uptime_kuma_integration(get_docker_client(), dict(ENABLE_BODY))
 
