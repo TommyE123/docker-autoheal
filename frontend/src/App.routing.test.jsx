@@ -71,7 +71,6 @@ function expectOnlyStubsVisible(visibleStubs) {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks();
   getSystemStatus.mockResolvedValue({ data: STATUS });
 });
 

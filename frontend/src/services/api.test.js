@@ -70,7 +70,7 @@ describe("api service", () => {
     expect(lastCall().url).toBe("/api/events?limit=100");
   });
 
-  it("passes an abort signal through to fetch for events, containers and system status", async () => {
+  it("passes an abort signal through to fetch for the polled requests", async () => {
     const { signal } = new AbortController();
 
     await api.getEvents(50, {}, { signal });
@@ -80,6 +80,9 @@ describe("api service", () => {
     expect(lastCall().init.signal).toBe(signal);
 
     await api.getSystemStatus({ signal });
+    expect(lastCall().init.signal).toBe(signal);
+
+    await api.getQuarantine({ signal });
     expect(lastCall().init.signal).toBe(signal);
   });
 
@@ -344,4 +347,52 @@ describe("api endpoint wrappers", () => {
       }
     },
   );
+});
+
+describe("notification service names in URLs", () => {
+  const config = { interval_seconds: 30 };
+
+  it.each([
+    [
+      "updateNotificationService",
+      () => api.updateNotificationService("discord", config),
+      "put",
+      "/notifications/services/discord",
+    ],
+    [
+      "updateNotificationService with # and ?",
+      () => api.updateNotificationService("Discord #1?", config),
+      "put",
+      "/notifications/services/Discord%20%231%3F",
+    ],
+    [
+      "deleteNotificationService",
+      () => api.deleteNotificationService("discord"),
+      "delete",
+      "/notifications/services/discord",
+    ],
+    [
+      "deleteNotificationService with # and ?",
+      () => api.deleteNotificationService("Discord #1?"),
+      "delete",
+      "/notifications/services/Discord%20%231%3F",
+    ],
+    [
+      "testNotificationService",
+      () => api.testNotificationService("discord"),
+      "post",
+      "/notifications/test/discord",
+    ],
+    [
+      "testNotificationService with # and ?",
+      () => api.testNotificationService("Discord #1?"),
+      "post",
+      "/notifications/test/Discord%20%231%3F",
+    ],
+  ])("%s sends the encoded name", async (_name, call, method, path) => {
+    await call();
+    const { url, init } = lastCall();
+    expect(url).toBe(`/api${path}`);
+    expect(init.method).toBe(method.toUpperCase());
+  });
 });

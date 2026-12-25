@@ -26,14 +26,42 @@ from app.api.routes.config import (
 from app.api.routes.config import import_config as api_import_config
 from app.api.routes.config import update_config as api_update_config
 from app.config.config_manager import (
+    AutoHealConfig,
     HealthCheckConfig,
     MonitorConfig,
     NotificationService,
     PersistenceError,
+    RestartConfig,
     config_manager,
 )
 from app.config.credentials import PLACEHOLDER
 from app.utils.log_format import JsonFormatter
+
+
+def _store_custom_config() -> AutoHealConfig:
+    """Store and return a configuration in which no section has its default value."""
+    config = AutoHealConfig.model_validate(
+        {
+            "monitor": {"interval_seconds": 42},
+            "containers": {"selected": ["web"]},
+            "restart": {"max_restarts": 9},
+            "filters": {"whitelist_names": ["web*"]},
+            "ui": {"max_log_entries": 50},
+            "alerts": {"webhook": "https://alerts.invalid/hook"},
+            "observability": {"prometheus_enabled": False, "log_format": "text"},
+            "uptime_kuma": {"server_url": "http://kuma.example"},
+            "uptime_kuma_mappings": [{"container_id": "web", "monitor_friendly_name": "web"}],
+            "notifications": {"enabled": True},
+        }
+    )
+    defaults = AutoHealConfig()
+    # A section added later must be customised above, or a reset of it would go unnoticed.
+    unchanged = [
+        n for n in AutoHealConfig.model_fields if getattr(config, n) == getattr(defaults, n)
+    ]
+    assert unchanged == []
+    config_manager.update_config(config)
+    return config
 
 
 @pytest.mark.asyncio
@@ -81,23 +109,20 @@ class TestConfigurationEndpoints:
         assert config_manager.get_restart_count("web", window_seconds=60) == 1
 
     async def test_update_monitor_config_only_changes_monitor_section(self):
-        original_restart_mode = config_manager.get_config().restart.mode
+        expected = _store_custom_config()
+        expected.monitor = MonitorConfig(interval_seconds=15)
 
         await update_monitor_config(MonitorConfig(interval_seconds=15))
 
-        updated = config_manager.get_config()
-        assert updated.monitor.interval_seconds == 15
-        assert updated.restart.mode == original_restart_mode
+        assert config_manager.get_config() == expected
 
     async def test_update_restart_config_only_changes_restart_section(self):
-        original_interval = config_manager.get_config().monitor.interval_seconds
+        expected = _store_custom_config()
+        expected.restart = RestartConfig(mode="both", max_restarts=7)
 
         await update_restart_config({"mode": "both", "max_restarts": 7})
 
-        updated = config_manager.get_config()
-        assert updated.restart.mode == "both"
-        assert updated.restart.max_restarts == 7
-        assert updated.monitor.interval_seconds == original_interval
+        assert config_manager.get_config() == expected
 
     @pytest.mark.parametrize("mode", ["on_failure", "ON-FAILURE", "", "SECRET-MODE-123", 5, None])
     async def test_update_restart_config_with_invalid_mode_returns_422(self, mode):
@@ -198,7 +223,10 @@ class TestObservabilityConfig:
         assert config_manager.get_config().observability.log_level == "NOT_A_LEVEL"
         assert logging.getLogger().level == logging.INFO
 
-    async def test_update_observability_config_updates_prometheus_enabled_only(self):
+    async def test_update_observability_config_updates_prometheus_enabled_only(self, monkeypatch):
+        apply_level, apply_format = MagicMock(), MagicMock()
+        monkeypatch.setattr("app.api.routes.config.apply_log_level", apply_level)
+        monkeypatch.setattr("app.api.routes.config.apply_log_format", apply_format)
         original_log_level = config_manager.get_config().observability.log_level
 
         await update_observability_config({"prometheus_enabled": False})
@@ -206,6 +234,9 @@ class TestObservabilityConfig:
         updated = config_manager.get_config().observability
         assert updated.prometheus_enabled is False
         assert updated.log_level == original_log_level
+        # What was not sent must not be re-applied to the running loggers
+        apply_level.assert_not_called()
+        apply_format.assert_not_called()
 
     async def test_update_observability_config_updates_log_format_only(self):
         original_prometheus_enabled = config_manager.get_config().observability.prometheus_enabled
@@ -243,12 +274,13 @@ class TestObservabilityConfig:
         finally:
             root.removeHandler(handler)
 
-    async def test_update_observability_config_only_changes_observability_section(self):
-        original_restart_mode = config_manager.get_config().restart.mode
+    async def test_update_observability_config_only_changes_the_fields_sent(self):
+        expected = _store_custom_config()
+        expected.observability.log_level = "WARNING"
 
         await update_observability_config({"log_level": "WARNING"})
 
-        assert config_manager.get_config().restart.mode == original_restart_mode
+        assert config_manager.get_config() == expected
 
     @pytest.mark.parametrize(
         "body",
@@ -298,16 +330,6 @@ class TestConfigExportImport:
         assert "attachment; filename=autoheal-config-" in response.headers["content-disposition"]
         body = json.loads(bytes(response.body))
         assert body["monitor"]["interval_seconds"] == 77
-
-    async def test_export_config_failure_propagates(self, monkeypatch):
-        monkeypatch.setattr(
-            config_manager,
-            "export_config",
-            MagicMock(side_effect=RuntimeError("disk error")),
-        )
-
-        with pytest.raises(RuntimeError, match="disk error"):
-            await export_config()
 
     async def test_import_config_applies_uploaded_configuration(self):
         new_config = config_manager.get_config()

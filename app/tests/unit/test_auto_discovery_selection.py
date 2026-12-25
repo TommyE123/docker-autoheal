@@ -9,6 +9,7 @@ import pytest
 
 from app.config.config_manager import config_manager
 from app.monitor.auto_discovery import AutoDiscovery
+from app.tests.unit.conftest import make_container
 
 STABLE_ID = "stack_web"
 CONTAINER_ID = "a" * 64
@@ -85,3 +86,50 @@ class TestSelectLabelledContainer:
         update_config(mutate)
 
         assert _select() is True
+
+
+COMPOSE_LABELS = {
+    "autoheal": "true",
+    "com.docker.compose.project": "stack",
+    "com.docker.compose.service": "web",
+}
+
+
+async def _scan(engine, container):
+    await engine._auto_discovery.scan_existing_containers()
+
+
+async def _start_event(engine, container):
+    await engine._auto_discovery.process_start_event(
+        {"Actor": {"ID": container.id, "Attributes": {"name": container.name}}}
+    )
+
+
+@pytest.mark.asyncio
+class TestDiscoveryPaths:
+    """The scan and the start event pass each of a container's identifiers to the selection."""
+
+    @pytest.mark.parametrize("identifier", [NAME, CONTAINER_ID])
+    @pytest.mark.parametrize("discover", [_scan, _start_event])
+    async def test_compose_container_excluded_by_name_or_id_is_not_added(
+        self, engine, docker_client, update_config, discover, identifier
+    ):
+        update_config(lambda config: setattr(config.containers, "excluded", [identifier]))
+        container, info = make_container(
+            name=NAME, container_id=CONTAINER_ID, labels=COMPOSE_LABELS
+        )
+        docker_client.add_container(container, info)
+
+        await discover(engine, container)
+
+        assert config_manager.get_config().containers.selected == []
+
+    async def test_startup_scan_ignores_stopped_containers(self, engine, docker_client):
+        running, running_info = make_container(name="web")
+        stopped, stopped_info = make_container(name="old", container_id="b" * 64, status="exited")
+        docker_client.add_container(running, running_info)
+        docker_client.add_container(stopped, stopped_info)
+
+        await engine._auto_discovery.scan_existing_containers()
+
+        assert config_manager.get_config().containers.selected == ["web"]

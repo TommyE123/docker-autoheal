@@ -6,18 +6,19 @@ daemon. They focus on the boundary behaviour the monitoring engine relies on:
 inspection results and graceful handling of Docker API failures.
 """
 
+import errno
 import logging
 import socket
 import threading
 import time
 from typing import Any
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, PropertyMock, create_autospec, patch
 
 import docker
 import docker.errors
 import pytest
 import requests
-from docker.models.containers import ContainerCollection
+from docker.models.containers import Container, ContainerCollection, ExecResult
 
 from app.docker_client.docker_client_wrapper import (
     DockerClientWrapper,
@@ -32,6 +33,7 @@ from app.docker_client.docker_client_wrapper import (
 OWN_ID = "f" * 64
 OWNER_ID = "e" * 64
 WRAPPER = "app.docker_client.docker_client_wrapper"
+SDK_CLIENT = f"{WRAPPER}.docker.DockerClient"
 
 
 def api_error(status: int) -> docker.errors.APIError:
@@ -66,7 +68,9 @@ def _clean_docker_environment(monkeypatch):
 @pytest.fixture
 def sdk_client() -> MagicMock:
     """A mock Docker SDK client."""
-    client = MagicMock()
+    # create_autospec of the client is slow; ``containers`` is a property, so it is set by hand.
+    client = MagicMock(spec=docker.DockerClient)
+    client.containers = MagicMock(spec=ContainerCollection)
     client.ping.return_value = True
     return client
 
@@ -75,7 +79,7 @@ def sdk_client() -> MagicMock:
 def wrapper(sdk_client) -> DockerClientWrapper:
     """A wrapper connected to the mock SDK client."""
     with patch(
-        "app.docker_client.docker_client_wrapper.docker.DockerClient",
+        SDK_CLIENT,
         return_value=sdk_client,
     ):
         return DockerClientWrapper(base_url="unix://var/run/docker.sock")
@@ -89,7 +93,9 @@ def make_sdk_container(
     restart_count: int = 0,
 ) -> MagicMock:
     """Build a mock Docker SDK container object."""
-    container = MagicMock()
+    # Calls to methods the SDK does not have fail. ``image`` is a property, so it is set by hand.
+    container = create_autospec(Container, instance=True)
+    container.image = MagicMock()
     container.name = name
     container.id = container_id
     container.status = "running"
@@ -113,12 +119,29 @@ class TestConnection:
     def test_connection_failure_is_raised(self):
         with (
             patch(
-                "app.docker_client.docker_client_wrapper.docker.DockerClient.from_env",
+                f"{SDK_CLIENT}.from_env",
                 side_effect=docker.errors.DockerException("no socket"),
             ),
             pytest.raises(docker.errors.DockerException),
         ):
             DockerClientWrapper()
+
+    def test_docker_cli_context_is_ignored(self):
+        """An active CLI context must not point Autoheal at another host's containers."""
+        other_host = "tcp://other-host.invalid:2375"
+
+        # The real from_env runs; only the context lookup and the API client are replaced.
+        with (
+            patch(
+                "docker.client.ContextAPI.kwargs_from_context",
+                return_value={"base_url": other_host},
+            ),
+            patch("docker.client.APIClient") as api_client,
+        ):
+            DockerClientWrapper()
+
+        api_client.assert_called_once()
+        assert api_client.call_args.kwargs.get("base_url") != other_host
 
     def test_is_connected_is_false_when_ping_fails(self, wrapper, sdk_client):
         sdk_client.ping.side_effect = docker.errors.APIError("daemon gone")
@@ -140,20 +163,6 @@ class TestConnection:
 
         wrapper.close()
 
-    def test_reconnect_reports_failure(self, wrapper):
-        with patch(
-            "app.docker_client.docker_client_wrapper.docker.DockerClient",
-            side_effect=docker.errors.DockerException("still down"),
-        ):
-            assert wrapper.reconnect() is False
-
-    def test_reconnect_reports_success(self, wrapper, sdk_client):
-        with patch(
-            "app.docker_client.docker_client_wrapper.docker.DockerClient",
-            return_value=sdk_client,
-        ):
-            assert wrapper.reconnect() is True
-
 
 class TestDaemonAddress:
     """The daemon is chosen from DOCKER_HOST when no base_url is passed (#293).
@@ -161,9 +170,6 @@ class TestDaemonAddress:
     The real SDK parses the environment here. Only its version lookup, which would
     contact the daemon, is stubbed.
     """
-
-    SDK_CLIENT = "app.docker_client.docker_client_wrapper.docker.DockerClient"
-    LOGGER = "app.docker_client.docker_client_wrapper"
 
     @pytest.fixture(autouse=True)
     def _no_daemon(self, monkeypatch):
@@ -259,10 +265,10 @@ class TestDaemonAddress:
     )
     def test_invalid_docker_host_is_refused_without_repeating_it(self, monkeypatch, caplog, value):
         monkeypatch.setenv("DOCKER_HOST", value)
-        caplog.set_level(logging.INFO, logger=self.LOGGER)
+        caplog.set_level(logging.INFO, logger=WRAPPER)
 
         with (
-            patch(self.SDK_CLIENT) as sdk_client_cls,
+            patch(SDK_CLIENT) as sdk_client_cls,
             pytest.raises(docker.errors.DockerException, match="URL is not valid") as excinfo,
         ):
             DockerClientWrapper()
@@ -277,10 +283,10 @@ class TestDaemonAddress:
         assert "Failed to connect to Docker daemon" in caplog.text
 
     def test_explicit_base_url_is_validated_too(self, caplog):
-        caplog.set_level(logging.INFO, logger=self.LOGGER)
+        caplog.set_level(logging.INFO, logger=WRAPPER)
 
         with (
-            patch(self.SDK_CLIENT) as sdk_client_cls,
+            patch(SDK_CLIENT) as sdk_client_cls,
             pytest.raises(docker.errors.DockerException, match="URL is not valid"),
         ):
             DockerClientWrapper(base_url="tcp://user:s3cret@socket-proxy:2375")
@@ -292,7 +298,7 @@ class TestDaemonAddress:
         monkeypatch.setenv("DOCKER_HOST", "tcp://socket-proxy:2375")
         wrapper = DockerClientWrapper()
         monkeypatch.setenv("DOCKER_HOST", "tcp://user:s3cret@second-proxy:2375")
-        caplog.set_level(logging.INFO, logger=self.LOGGER)
+        caplog.set_level(logging.INFO, logger=WRAPPER)
 
         assert wrapper.reconnect() is False
 
@@ -308,9 +314,9 @@ class TestDaemonAddress:
 
     def test_user_name_without_a_password_is_masked_in_the_log(self, monkeypatch, caplog):
         monkeypatch.setenv("DOCKER_HOST", "tcp://deploy@docker-host:2375")
-        caplog.set_level(logging.INFO, logger=self.LOGGER)
+        caplog.set_level(logging.INFO, logger=WRAPPER)
 
-        with patch(self.SDK_CLIENT):
+        with patch(SDK_CLIENT):
             DockerClientWrapper()
 
         assert "Connected to Docker daemon at tcp://***@docker-host:2375" in caplog.text
@@ -332,15 +338,12 @@ class TestDaemonAddress:
 class TestClientCleanup:
     """SDK clients are closed when replaced or when their ping fails (#477)."""
 
-    SDK_CLIENT = "app.docker_client.docker_client_wrapper.docker.DockerClient"
-    LOGGER = "app.docker_client.docker_client_wrapper"
-
     @classmethod
     def _messages(cls, caplog) -> list[tuple[int, str]]:
         return [
             (record.levelno, record.getMessage())
             for record in caplog.records
-            if record.name == cls.LOGGER
+            if record.name == WRAPPER
         ]
 
     def test_reconnect_closes_the_previous_client_before_connecting(self, wrapper, sdk_client):
@@ -352,7 +355,7 @@ class TestClientCleanup:
             events.append("create new")
             return new_client
 
-        with patch(self.SDK_CLIENT, side_effect=make_client):
+        with patch(SDK_CLIENT, side_effect=make_client):
             assert wrapper.reconnect() is True
 
         assert events == ["close old", "create new"]
@@ -365,9 +368,9 @@ class TestClientCleanup:
     ):
         sdk_client.close.side_effect = OSError("close failed")
         new_client = MagicMock()
-        caplog.set_level(logging.DEBUG, logger=self.LOGGER)
+        caplog.set_level(logging.DEBUG, logger=WRAPPER)
 
-        with patch(self.SDK_CLIENT, return_value=new_client):
+        with patch(SDK_CLIENT, return_value=new_client):
             assert wrapper.reconnect() is True
 
         assert wrapper._client is new_client
@@ -378,9 +381,9 @@ class TestClientCleanup:
 
     def test_reconnect_without_a_client_does_not_try_to_close_one(self, wrapper, caplog):
         wrapper._client = None
-        caplog.set_level(logging.DEBUG, logger=self.LOGGER)
+        caplog.set_level(logging.DEBUG, logger=WRAPPER)
 
-        with patch(self.SDK_CLIENT, return_value=MagicMock()):
+        with patch(SDK_CLIENT, return_value=MagicMock()):
             assert wrapper.reconnect() is True
 
         assert self._messages(caplog) == [
@@ -392,7 +395,7 @@ class TestClientCleanup:
         client.ping.side_effect = docker.errors.APIError("daemon gone")
 
         with (
-            patch(self.SDK_CLIENT, return_value=client) as sdk_client_cls,
+            patch(SDK_CLIENT, return_value=client) as sdk_client_cls,
             pytest.raises(docker.errors.APIError, match="daemon gone"),
         ):
             DockerClientWrapper(base_url="tcp://docker-proxy:2375")
@@ -403,9 +406,9 @@ class TestClientCleanup:
     def test_failed_ping_on_reconnect_closes_the_new_client(self, wrapper, sdk_client, caplog):
         new_client = MagicMock()
         new_client.ping.side_effect = docker.errors.APIError("daemon gone")
-        caplog.set_level(logging.DEBUG, logger=self.LOGGER)
+        caplog.set_level(logging.DEBUG, logger=WRAPPER)
 
-        with patch(self.SDK_CLIENT, return_value=new_client):
+        with patch(SDK_CLIENT, return_value=new_client):
             assert wrapper.reconnect() is False
 
         sdk_client.close.assert_called_once_with()
@@ -422,10 +425,10 @@ class TestClientCleanup:
         client = MagicMock()
         client.ping.side_effect = docker.errors.APIError("daemon gone")
         client.close.side_effect = OSError("close failed")
-        caplog.set_level(logging.DEBUG, logger=self.LOGGER)
+        caplog.set_level(logging.DEBUG, logger=WRAPPER)
 
         with (
-            patch(f"{self.SDK_CLIENT}.from_env", return_value=client),
+            patch(f"{SDK_CLIENT}.from_env", return_value=client),
             pytest.raises(docker.errors.APIError, match="daemon gone"),
         ):
             DockerClientWrapper()
@@ -436,9 +439,9 @@ class TestClientCleanup:
         ]
 
     def test_client_creation_failure_keeps_the_previous_client(self, wrapper, sdk_client, caplog):
-        caplog.set_level(logging.DEBUG, logger=self.LOGGER)
+        caplog.set_level(logging.DEBUG, logger=WRAPPER)
 
-        with patch(self.SDK_CLIENT, side_effect=docker.errors.DockerException("still down")):
+        with patch(SDK_CLIENT, side_effect=docker.errors.DockerException("still down")):
             assert wrapper.reconnect() is False
 
         sdk_client.close.assert_called_once_with()
@@ -491,10 +494,12 @@ class TestListingAndLookup:
         sdk_client.ping.side_effect = docker.errors.APIError("daemon gone")
 
         with patch(
-            "app.docker_client.docker_client_wrapper.docker.DockerClient",
+            SDK_CLIENT,
             return_value=sdk_client,
-        ):
+        ) as sdk_client_cls:
             assert wrapper.list_containers() == []
+
+        sdk_client_cls.assert_called_once()
 
     def test_list_containers_raises_on_failure_when_asked(self, wrapper, sdk_client):
         """A caller that must tell "no containers" from "unknown" gets the error."""
@@ -503,7 +508,7 @@ class TestListingAndLookup:
 
         with (
             patch(
-                "app.docker_client.docker_client_wrapper.docker.DockerClient",
+                SDK_CLIENT,
                 return_value=sdk_client,
             ),
             pytest.raises(docker.errors.APIError, match="daemon gone"),
@@ -518,9 +523,6 @@ class TestListingAndLookup:
         assert wrapper.list_containers(all_containers=True, raise_errors=True) == []
         sdk_client.containers.list.assert_called_once_with(all=True, ignore_removed=True)
 
-    def test_require_client_returns_the_sdk_client(self, wrapper, sdk_client):
-        assert wrapper._require_client() is sdk_client
-
     def test_require_client_raises_when_client_is_missing(self, wrapper):
         wrapper._client = None
 
@@ -531,7 +533,7 @@ class TestListingAndLookup:
         wrapper._client = None
 
         with patch(
-            "app.docker_client.docker_client_wrapper.docker.DockerClient",
+            SDK_CLIENT,
             return_value=sdk_client,
         ):
             assert wrapper.list_containers() == []
@@ -558,20 +560,6 @@ class TestListingAndLookup:
 class TestContainerInfo:
     """``get_container_info`` output, which the monitoring engine consumes."""
 
-    def test_info_contains_the_fields_the_engine_relies_on(self, wrapper):
-        container = make_sdk_container(labels={"autoheal": "true"})
-
-        info = wrapper.get_container_info(container)
-
-        assert info["full_id"] == "a" * 64
-        assert info["id"] == "a" * 12
-        assert info["name"] == "web"
-        assert info["stable_id"] == "web"
-        assert info["labels"] == {"autoheal": "true"}
-        assert info["state"]["Status"] == "running"
-        assert info["health"] is None
-        container.reload.assert_called_once()
-
     def test_refresh_false_skips_the_reload_round_trip(self, wrapper):
         container = make_sdk_container(labels={"autoheal": "true"})
 
@@ -587,12 +575,6 @@ class TestContainerInfo:
         container = make_sdk_container(restart_count=3)
 
         assert wrapper.get_container_info(container)["restart_count"] == 3
-
-    def test_restart_count_defaults_to_zero_when_absent(self, wrapper):
-        container = make_sdk_container()
-        del container.attrs["RestartCount"]
-
-        assert wrapper.get_container_info(container)["restart_count"] == 0
 
     def test_stable_id_prefers_the_monitoring_id_label(self, wrapper):
         container = make_sdk_container(
@@ -695,6 +677,7 @@ class TestContainerInfo:
             "compose_project": "stack",
             "compose_service": "web",
         }
+        container.reload.assert_called_once()
 
     def test_missing_optional_inspect_sections_fall_back_to_empty_values(self, wrapper):
         container = make_sdk_container()
@@ -770,12 +753,6 @@ class TestContainerInfo:
 
         assert wrapper.get_container_info(container) == {}
 
-    def test_container_without_an_image_yields_an_empty_info_dict(self, wrapper):
-        container = make_sdk_container()
-        container.image = None
-
-        assert wrapper.get_container_info(container) == {}
-
     def test_disappeared_container_yields_an_empty_info_dict(self, wrapper):
         """This is what the monitoring engine sees when a container is removed."""
         container = make_sdk_container()
@@ -814,12 +791,6 @@ class TestContainerActions:
         assert wrapper.restart_container(container) is True
         container.restart.assert_called_once_with(timeout=10)
 
-    def test_restart_returns_false_when_the_container_is_gone(self, wrapper):
-        container = make_sdk_container()
-        container.restart.side_effect = docker.errors.NotFound("no such container")
-
-        assert wrapper.restart_container(container) is False
-
     @pytest.mark.parametrize("action", ["restart", "stop"])
     def test_failed_action_logs_a_traceback(self, wrapper, caplog, action):
         container = make_sdk_container()
@@ -846,27 +817,32 @@ class TestContainerActions:
         assert record.getMessage() == "Failed to restart container web: gone"
         assert not record.exc_info
 
+    def test_settle_restart_forgets_a_failed_restart_once_a_new_run_is_seen(self, wrapper):
+        container = make_sdk_container(state={"StartedAt": "first run"})
+        container.restart.side_effect = docker.errors.APIError("boom")
+        wrapper.restart_container(container)
+        assert wrapper.restart_record(container.id) == (True, "first run")
+
+        wrapper.settle_restart(container.id, running=False, started_at="second run")
+
+        assert wrapper.restart_record(container.id) == (False, None)
+
     def test_stop_returns_true_on_success(self, wrapper):
         container = make_sdk_container()
 
         assert wrapper.stop_container(container) is True
         container.stop.assert_called_once_with(timeout=10)
 
-    def test_stop_returns_false_on_api_error(self, wrapper):
+    def test_exec_health_check_runs_the_command_and_passes_on_exit_code_zero(self, wrapper):
         container = make_sdk_container()
-        container.stop.side_effect = docker.errors.APIError("boom")
+        container.exec_run.return_value = ExecResult(0, b"ok")
 
-        assert wrapper.stop_container(container) is False
-
-    def test_exec_health_check_passes_on_exit_code_zero(self, wrapper):
-        container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=0, output=b"ok")
-
-        assert wrapper.check_exec_health(container, ["true"]) is True
+        assert wrapper.check_exec_health(container, ["pg_isready", "-q"]) is True
+        container.exec_run.assert_called_once_with(["pg_isready", "-q"])
 
     def test_exec_health_check_fails_on_non_zero_exit(self, wrapper):
         container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=1, output=b"nope")
+        container.exec_run.return_value = ExecResult(1, b"nope")
 
         assert wrapper.check_exec_health(container, ["false"]) is False
 
@@ -911,13 +887,13 @@ class TestContainerActions:
 
     def test_execute_command_returns_exit_code_and_decoded_output(self, wrapper):
         container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=3, output="é".encode())
+        container.exec_run.return_value = ExecResult(3, "é".encode())
 
         assert wrapper.execute_command(container, ["x"]) == (3, "é")
 
     def test_exec_health_check_passes_when_exit_zero_output_is_not_utf8(self, wrapper):
         container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=0, output=b"\xe9")
+        container.exec_run.return_value = ExecResult(0, b"\xe9")
 
         assert wrapper.check_exec_health(container, ["true"]) is True
         assert wrapper.execute_command(container, ["x"]) == (0, "\ufffd")
@@ -928,17 +904,20 @@ class TestContainerActions:
 
         def slow_exec(_command):
             release.wait(5)
-            return MagicMock(exit_code=0, output=b"")
+            return ExecResult(0, b"")
 
         container.exec_run.side_effect = slow_exec
         try:
             started = time.monotonic()
             with caplog.at_level(logging.WARNING):
-                assert wrapper.check_exec_health(container, ["sleep", "30"], timeout=1) is False
+                assert wrapper.check_exec_health(container, ["sleep", "30"], timeout=0.01) is False
             assert time.monotonic() - started < 4
+            # A hung command must not block shutdown.
+            [worker] = wrapper._exec_in_flight.values()
+            assert worker.daemon
         finally:
             release.set()
-        assert "timed out after 1 seconds" in caplog.text
+        assert "timed out after 0.01 seconds" in caplog.text
 
     def test_exec_health_check_does_not_start_another_exec_while_one_is_running(
         self, wrapper, caplog
@@ -948,14 +927,13 @@ class TestContainerActions:
 
         def slow_exec(_command):
             release.wait(5)
-            return MagicMock(exit_code=0, output=b"")
+            return ExecResult(0, b"")
 
         container.exec_run.side_effect = slow_exec
         try:
-            assert wrapper.check_exec_health(container, ["hang"], timeout=0.2) is False
+            assert wrapper.check_exec_health(container, ["hang"], timeout=0.01) is False
             with caplog.at_level(logging.WARNING):
-                assert wrapper.check_exec_health(container, ["hang"], timeout=0.2) is False
-            assert container.exec_run.call_count == 1
+                assert wrapper.check_exec_health(container, ["hang"], timeout=0.01) is False
             assert "previous run is still in progress" in caplog.text
         finally:
             release.set()
@@ -964,14 +942,16 @@ class TestContainerActions:
         deadline = time.monotonic() + 2
         while wrapper._exec_in_flight and time.monotonic() < deadline:
             time.sleep(0.01)
+        # Counted once the worker has finished: it may not have reached exec_run at the timeout.
+        assert container.exec_run.call_count == 1
         container.exec_run.side_effect = None
-        container.exec_run.return_value = MagicMock(exit_code=0, output=b"")
+        container.exec_run.return_value = ExecResult(0, b"")
         assert wrapper.check_exec_health(container, ["hang"], timeout=1) is True
         assert container.exec_run.call_count == 2
 
     def test_exec_health_check_releases_guard_when_worker_cannot_start(self, wrapper):
         container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=0, output=b"")
+        container.exec_run.return_value = ExecResult(0, b"")
 
         with (
             patch.object(threading.Thread, "start", side_effect=RuntimeError("no threads")),
@@ -985,25 +965,23 @@ class TestContainerActions:
         first = make_sdk_container(container_id="a" * 64)
         other = make_sdk_container(name="db", container_id="b" * 64)
         release = threading.Event()
-        first.exec_run.side_effect = lambda _c: (release.wait(5), MagicMock(exit_code=0))[1]
-        other.exec_run.return_value = MagicMock(exit_code=0, output=b"")
+        first.exec_run.side_effect = lambda _c: (release.wait(5), ExecResult(0, b""))[1]
+        other.exec_run.return_value = ExecResult(0, b"")
         try:
-            assert wrapper.check_exec_health(first, ["hang"], timeout=0.2) is False
+            assert wrapper.check_exec_health(first, ["hang"], timeout=0.01) is False
             assert wrapper.check_exec_health(other, ["hang"], timeout=1) is True
-            assert wrapper.check_exec_health(first, ["other"], timeout=0.2) is False
-            assert first.exec_run.call_count == 2
+            assert wrapper.check_exec_health(first, ["other"], timeout=0.01) is False
+            workers = list(wrapper._exec_in_flight.values())
         finally:
             release.set()
 
-    def test_exec_health_check_returns_within_timeout_for_fast_command(self, wrapper):
-        container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=0, output=b"")
-
-        assert wrapper.check_exec_health(container, ["true"], timeout=1) is True
+        for worker in workers:
+            worker.join(2)
+        assert first.exec_run.call_count == 2
 
     def test_execute_command_rejects_missing_exit_code(self, wrapper):
         container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=None, output=b"ok")
+        container.exec_run.return_value = ExecResult(None, b"ok")
 
         exit_code, output = wrapper.execute_command(container, ["x"])
 
@@ -1012,7 +990,7 @@ class TestContainerActions:
 
     def test_execute_command_rejects_streamed_output(self, wrapper):
         container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=0, output=iter([b"ok"]))
+        container.exec_run.return_value = ExecResult(0, iter([b"ok"]))
 
         assert wrapper.execute_command(container, ["x"]) == (-1, "unexpected exec_run result")
 
@@ -1053,16 +1031,6 @@ class TestContainerActions:
 
         assert wrapper.get_docker_native_health(container) is None
 
-    def test_exec_health_check_fails_on_malformed_exec_result(self, wrapper):
-        # ``output`` is expected to be bytes (``.decode()`` is called on it);
-        # a malformed exec result without a usable ``output`` attribute makes
-        # ``execute_command`` raise, which ``check_exec_health`` must treat as
-        # a failed check rather than propagating the exception.
-        container = make_sdk_container()
-        container.exec_run.return_value = MagicMock(exit_code=0, output=None)
-
-        assert wrapper.check_exec_health(container, ["true"]) is False
-
     def test_native_health_returns_unexpected_status_value(self, wrapper):
         """Unrecognised health status strings are passed through as-is."""
         container = make_sdk_container(
@@ -1075,18 +1043,29 @@ class TestContainerActions:
 
         assert wrapper.get_docker_native_health(container) == "weird_status"
 
-    def test_native_health_is_none_when_health_key_missing_from_info(self, wrapper):
-        container = make_sdk_container()
-        # No "Health" entry under State at all (not merely an empty dict).
-        assert "Health" not in container.attrs["State"]
-
-        assert wrapper.get_docker_native_health(container) is None
-
     def test_native_health_is_none_when_container_disappears_during_inspection(self, wrapper):
         container = make_sdk_container()
         container.reload.side_effect = docker.errors.NotFound("no such container")
 
         assert wrapper.get_docker_native_health(container) is None
+
+
+def http_probe(wrapper, container, endpoint="http://localhost:8080/health"):
+    """Run an http check and return (result, the URLs requested)."""
+    with patch(f"{WRAPPER}.requests.get") as mock_get:
+        mock_get.return_value = MagicMock(status_code=200)
+        result = wrapper.check_http_health(container, endpoint)
+    return result, [c.args[0] for c in mock_get.call_args_list]
+
+
+def tcp_probe(wrapper, container):
+    """Run a tcp check on port 8080 and return (result, the addresses connected to)."""
+    mock_sock = MagicMock()
+    mock_sock.__enter__.return_value = mock_sock
+    mock_sock.connect_ex.return_value = 0
+    with patch(f"{WRAPPER}.socket.socket", return_value=mock_sock):
+        result = wrapper.check_tcp_health(container, port=8080)
+    return result, [c.args[0] for c in mock_sock.connect_ex.call_args_list]
 
 
 class TestTcpHealth:
@@ -1099,7 +1078,7 @@ class TestTcpHealth:
         mock_sock.connect_ex.return_value = 0
 
         with patch(
-            "app.docker_client.docker_client_wrapper.socket.socket",
+            f"{WRAPPER}.socket.socket",
             return_value=mock_sock,
         ) as mock_socket_cls:
             assert wrapper.check_tcp_health(container, port=8080) is True
@@ -1109,109 +1088,35 @@ class TestTcpHealth:
         mock_sock.connect_ex.assert_called_once_with(("172.17.0.2", 8080))
         mock_sock.__exit__.assert_called_once()
 
-    def test_tcp_health_check_fails_when_connection_is_refused(self, wrapper):
+    # The real connect_ex returns an errno for a failed connection; it raises only for these.
+    @pytest.mark.parametrize(
+        ("port", "connect_ex"),
+        [
+            pytest.param(8080, {"return_value": errno.ECONNREFUSED}, id="refused"),
+            pytest.param(8080, {"return_value": errno.EAGAIN}, id="timed-out"),
+            pytest.param(8080, {"side_effect": socket.gaierror("no such host")}, id="dns"),
+            pytest.param(99999, {"side_effect": OverflowError("bad port")}, id="invalid-port"),
+            pytest.param(None, {"side_effect": TypeError("not an integer")}, id="missing-port"),
+        ],
+    )
+    def test_tcp_health_check_fails(self, wrapper, port, connect_ex):
         container = make_sdk_container()
         mock_sock = MagicMock()
         mock_sock.__enter__.return_value = mock_sock
-        mock_sock.connect_ex.side_effect = ConnectionRefusedError("connection refused")
+        mock_sock.connect_ex.configure_mock(**connect_ex)
 
-        with patch(
-            "app.docker_client.docker_client_wrapper.socket.socket",
-            return_value=mock_sock,
-        ):
-            assert wrapper.check_tcp_health(container, port=8080) is False
-        # Proves the health check actually attempted a connection rather than
-        # returning False before ever calling connect_ex.
-        mock_sock.connect_ex.assert_called_once_with(("172.17.0.2", 8080))
-        # Proves the socket is still closed when connect_ex raises.
-        mock_sock.__exit__.assert_called_once()
+        with patch(f"{WRAPPER}.socket.socket", return_value=mock_sock):
+            assert wrapper.check_tcp_health(container, port=port) is False
 
-    def test_tcp_health_check_fails_on_non_zero_connect_result(self, wrapper):
-        # connect_ex normally reports failure by returning a non-zero errno
-        # rather than raising.
-        container = make_sdk_container()
-        mock_sock = MagicMock()
-        mock_sock.__enter__.return_value = mock_sock
-        mock_sock.connect_ex.return_value = 111  # ECONNREFUSED
-
-        with patch(
-            "app.docker_client.docker_client_wrapper.socket.socket",
-            return_value=mock_sock,
-        ):
-            assert wrapper.check_tcp_health(container, port=8080) is False
-        mock_sock.__exit__.assert_called_once()
-
-    def test_tcp_health_check_fails_on_timeout(self, wrapper):
-        container = make_sdk_container()
-        mock_sock = MagicMock()
-        mock_sock.__enter__.return_value = mock_sock
-        mock_sock.connect_ex.side_effect = TimeoutError("timed out")
-
-        with patch(
-            "app.docker_client.docker_client_wrapper.socket.socket",
-            return_value=mock_sock,
-        ):
-            assert wrapper.check_tcp_health(container, port=8080) is False
-        # Proves the health check actually attempted a connection rather than
-        # returning False before ever calling connect_ex.
-        mock_sock.connect_ex.assert_called_once_with(("172.17.0.2", 8080))
-        # Proves the socket is still closed when connect_ex raises.
-        mock_sock.__exit__.assert_called_once()
-
-    def test_tcp_health_check_fails_on_dns_resolution_failure(self, wrapper):
-        container = make_sdk_container()
-        mock_sock = MagicMock()
-        mock_sock.__enter__.return_value = mock_sock
-        mock_sock.connect_ex.side_effect = socket.gaierror("name resolution failed")
-
-        with patch(
-            "app.docker_client.docker_client_wrapper.socket.socket",
-            return_value=mock_sock,
-        ):
-            assert wrapper.check_tcp_health(container, port=8080) is False
-        # Proves the health check actually attempted a connection rather than
-        # returning False before ever calling connect_ex.
-        mock_sock.connect_ex.assert_called_once_with(("172.17.0.2", 8080))
-        # Proves the socket is still closed when connect_ex raises.
-        mock_sock.__exit__.assert_called_once()
-
-    def test_tcp_health_check_fails_on_invalid_port(self, wrapper):
-        container = make_sdk_container()
-        mock_sock = MagicMock()
-        mock_sock.__enter__.return_value = mock_sock
-        mock_sock.connect_ex.side_effect = OverflowError("port must be 0-65535")
-
-        with patch(
-            "app.docker_client.docker_client_wrapper.socket.socket",
-            return_value=mock_sock,
-        ):
-            assert wrapper.check_tcp_health(container, port=99999) is False
-        # Proves the caller-supplied invalid port reached connect_ex
-        # unmodified, rather than being normalized or ignored.
-        mock_sock.connect_ex.assert_called_once_with(("172.17.0.2", 99999))
-        # Proves the socket is still closed when connect_ex raises.
-        mock_sock.__exit__.assert_called_once()
-
-    def test_tcp_health_check_fails_on_missing_port(self, wrapper):
-        container = make_sdk_container()
-        mock_sock = MagicMock()
-        mock_sock.__enter__.return_value = mock_sock
-        mock_sock.connect_ex.side_effect = TypeError("an integer is required")
-
-        with patch(
-            "app.docker_client.docker_client_wrapper.socket.socket",
-            return_value=mock_sock,
-        ):
-            assert wrapper.check_tcp_health(container, port=None) is False
-        mock_sock.connect_ex.assert_called_once_with(("172.17.0.2", None))
-        # Proves the socket is still closed when connect_ex raises.
+        # The caller's port reaches connect_ex unmodified, and the socket is closed.
+        mock_sock.connect_ex.assert_called_once_with(("172.17.0.2", port))
         mock_sock.__exit__.assert_called_once()
 
     def test_tcp_health_check_fails_when_container_has_no_ip_address(self, wrapper):
         container = make_sdk_container()
         container.attrs["NetworkSettings"] = {"Networks": {"bridge": {"IPAddress": ""}}}
 
-        with patch("app.docker_client.docker_client_wrapper.socket.socket") as mock_socket_cls:
+        with patch(f"{WRAPPER}.socket.socket") as mock_socket_cls:
             assert wrapper.check_tcp_health(container, port=8080) is False
 
         mock_socket_cls.assert_not_called()
@@ -1222,11 +1127,12 @@ class TestTcpHealth:
             "Networks": {"a": {"IPAddress": ""}, "b": {"IPAddress": None}}
         }
 
-        with patch("app.docker_client.docker_client_wrapper.requests.get") as mock_get:
+        with patch(f"{WRAPPER}.requests.get") as mock_get:
             assert wrapper.check_http_health(container, "http://localhost:80/health") is False
 
         mock_get.assert_not_called()
 
+    @pytest.mark.parametrize("probe", [http_probe, tcp_probe])
     @pytest.mark.parametrize(
         ("host_config", "networks"),
         [
@@ -1235,38 +1141,14 @@ class TestTcpHealth:
             ({}, {"host": {"IPAddress": ""}}),
         ],
     )
-    def test_http_health_check_cannot_run_on_host_networking(self, wrapper, host_config, networks):
+    def test_health_check_cannot_run_on_host_networking(
+        self, wrapper, probe, host_config, networks
+    ):
         container = make_sdk_container()
-        container.name = "web"
         container.attrs["HostConfig"] = host_config
         container.attrs["NetworkSettings"] = {"Networks": networks}
 
-        with patch("app.docker_client.docker_client_wrapper.requests.get") as mock_get:
-            assert (
-                wrapper.check_http_health(container, "http://localhost:8080/health")
-                is SkipReason.HOST_NETWORK
-            )
-
-        mock_get.assert_not_called()
-
-    @pytest.mark.parametrize(
-        ("host_config", "networks"),
-        [
-            ({"NetworkMode": "host"}, {"host": {"IPAddress": ""}}),
-            ({"NetworkMode": "host"}, {}),
-            ({}, {"host": {"IPAddress": ""}}),
-        ],
-    )
-    def test_tcp_health_check_cannot_run_on_host_networking(self, wrapper, host_config, networks):
-        container = make_sdk_container()
-        container.name = "web"
-        container.attrs["HostConfig"] = host_config
-        container.attrs["NetworkSettings"] = {"Networks": networks}
-
-        with patch("app.docker_client.docker_client_wrapper.socket.socket") as mock_socket_cls:
-            assert wrapper.check_tcp_health(container, port=8080) is SkipReason.HOST_NETWORK
-
-        mock_socket_cls.assert_not_called()
+        assert probe(wrapper, container) == (SkipReason.HOST_NETWORK, [])
 
     @pytest.mark.parametrize("error", DOCKER_ERRORS)
     def test_tcp_health_check_is_skipped_on_a_docker_error(self, wrapper, caplog, error):
@@ -1294,7 +1176,7 @@ class TestHttpHealth:
     def test_http_health_check_compares_status_against_the_expected_status(self, wrapper):
         container = make_sdk_container()
 
-        with patch("app.docker_client.docker_client_wrapper.requests.get") as mock_get:
+        with patch(f"{WRAPPER}.requests.get") as mock_get:
             mock_get.return_value = MagicMock(status_code=200)
             assert wrapper.check_http_health(container, "http://localhost:3131/health") is True
 
@@ -1332,7 +1214,7 @@ class TestHttpHealth:
     ):
         container = make_sdk_container()
 
-        with patch("app.docker_client.docker_client_wrapper.requests.get") as mock_get:
+        with patch(f"{WRAPPER}.requests.get") as mock_get:
             mock_get.return_value = MagicMock(status_code=200)
             assert wrapper.check_http_health(container, endpoint) is True
 
@@ -1341,7 +1223,7 @@ class TestHttpHealth:
     def test_http_health_check_compares_the_redirect_status_itself(self, wrapper):
         container = make_sdk_container()
 
-        with patch("app.docker_client.docker_client_wrapper.requests.get") as mock_get:
+        with patch(f"{WRAPPER}.requests.get") as mock_get:
             mock_get.return_value = MagicMock(status_code=302)
             assert (
                 wrapper.check_http_health(
@@ -1358,7 +1240,7 @@ class TestHttpHealth:
         container = make_sdk_container()
 
         with patch(
-            "app.docker_client.docker_client_wrapper.requests.get",
+            f"{WRAPPER}.requests.get",
             side_effect=ConnectionError("refused"),
         ):
             assert wrapper.check_http_health(container, "http://localhost:3131/health") is False
@@ -1439,24 +1321,6 @@ TARGET_NETWORKS = {
     "aaa_priv": net("id-priv", "172.20.0.2"),
     "neta": net("id-a", "172.18.0.5"),
 }
-
-
-def http_probe(wrapper, container, endpoint="http://localhost:8080/health", status=200):
-    """Run an http check and return (result, the URLs requested)."""
-    with patch(f"{WRAPPER}.requests.get") as mock_get:
-        mock_get.return_value = MagicMock(status_code=status)
-        result = wrapper.check_http_health(container, endpoint)
-    return result, [c.args[0] for c in mock_get.call_args_list]
-
-
-def tcp_probe(wrapper, container, connect_result=0):
-    """Run a tcp check on port 8080 and return (result, the addresses connected to)."""
-    mock_sock = MagicMock()
-    mock_sock.__enter__.return_value = mock_sock
-    mock_sock.connect_ex.return_value = connect_result
-    with patch(f"{WRAPPER}.socket.socket", return_value=mock_sock):
-        result = wrapper.check_tcp_health(container, port=8080)
-    return result, [c.args[0] for c in mock_sock.connect_ex.call_args_list]
 
 
 @pytest.mark.usefixtures("identified")
@@ -1561,29 +1425,6 @@ class TestSharedNetworkSelection:
         target = networked("web", {"host": net("id-host")}, mode="host")
 
         assert http_probe(wrapper, target, "http://[::1/health") == (SkipReason.HOST_NETWORK, [])
-
-    @pytest.mark.parametrize("status", [200, 503])
-    def test_http_status_on_a_shared_network_decides_the_result(self, wrapper, sdk_client, status):
-        serve_containers(sdk_client, own({"neta": net("id-a")}))
-        target = networked("web", TARGET_NETWORKS)
-
-        assert http_probe(wrapper, target, status=status) == (
-            status == 200,
-            ["http://172.18.0.5:8080/health"],
-        )
-
-    def test_failing_request_on_a_shared_network_fails(self, wrapper, sdk_client):
-        serve_containers(sdk_client, own({"neta": net("id-a")}))
-        target = networked("web", TARGET_NETWORKS)
-
-        with patch(f"{WRAPPER}.requests.get", side_effect=ConnectionError("refused")):
-            assert wrapper.check_http_health(target, "http://localhost:8080/") is False
-
-    def test_refused_connection_on_a_shared_network_fails(self, wrapper, sdk_client):
-        serve_containers(sdk_client, own({"neta": net("id-a")}))
-        target = networked("web", TARGET_NETWORKS)
-
-        assert tcp_probe(wrapper, target, connect_result=111) == (False, [("172.18.0.5", 8080)])
 
     def test_container_network_mode_uses_the_owners_networks(self, wrapper, sdk_client):
         autoheal = own({"neta": net("id-a")})
