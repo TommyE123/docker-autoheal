@@ -117,26 +117,6 @@ class TestNotificationsConfig:
         assert config.enabled is True
         assert [service.name for service in config.services] == ["Hook"]
 
-    async def test_get_notifications_config_error_propagates(self, monkeypatch):
-        monkeypatch.setattr(
-            config_manager,
-            "get_config",
-            MagicMock(side_effect=RuntimeError("config unavailable")),
-        )
-
-        with pytest.raises(RuntimeError, match="config unavailable"):
-            await get_notifications_config()
-
-    async def test_update_notifications_config_persistence_error_propagates(self, monkeypatch):
-        monkeypatch.setattr(
-            config_manager,
-            "update_config",
-            MagicMock(side_effect=RuntimeError("disk error")),
-        )
-
-        with pytest.raises(RuntimeError, match="disk error"):
-            await update_notifications_config({"enabled": True})
-
 
 @pytest.mark.asyncio
 class TestNotificationServiceCrud:
@@ -271,23 +251,6 @@ class TestNotificationServiceCrud:
         assert "tk_leak_check" not in exc_info.value.detail
         assert config_manager.get_config().notifications.model_dump() == before
 
-    async def test_update_notification_service_persistence_error_propagates(self, monkeypatch):
-        await add_notification_service(
-            {
-                "name": "Webhook",
-                "type": "webhook",
-                "url": "https://example.invalid/hook",
-            }
-        )
-        monkeypatch.setattr(
-            config_manager,
-            "update_config",
-            MagicMock(side_effect=RuntimeError("disk error")),
-        )
-
-        with pytest.raises(RuntimeError, match="disk error"):
-            await update_notification_service("Webhook", {"type": "webhook"})
-
     async def test_delete_notification_service_removes_only_the_named_service(self):
         for name in ("First", "Second", "Third"):
             await add_notification_service(
@@ -306,22 +269,29 @@ class TestNotificationServiceCrud:
 
         assert exc_info.value.status_code == 404
 
-    async def test_delete_notification_service_persistence_error_propagates(self, monkeypatch):
-        await add_notification_service(
-            {
-                "name": "Webhook",
-                "type": "webhook",
-                "url": "https://example.invalid/hook",
-            }
-        )
-        monkeypatch.setattr(
-            config_manager,
-            "update_config",
-            MagicMock(side_effect=RuntimeError("disk error")),
-        )
 
-        with pytest.raises(RuntimeError, match="disk error"):
-            await delete_notification_service("Webhook")
+_HOOK = {"name": "Webhook", "type": "webhook", "url": "https://example.invalid/hook"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("route", "arguments"),
+    [
+        (update_notifications_config, ({"enabled": True},)),
+        (add_notification_service, ({**_HOOK, "name": "Other"},)),
+        (update_notification_service, ("Webhook", {"type": "webhook"})),
+        (delete_notification_service, ("Webhook",)),
+    ],
+    ids=["update-config", "add-service", "update-service", "delete-service"],
+)
+async def test_persistence_error_propagates(monkeypatch, route, arguments):
+    await add_notification_service(dict(_HOOK))
+    monkeypatch.setattr(
+        config_manager, "update_config", MagicMock(side_effect=RuntimeError("disk error"))
+    )
+
+    with pytest.raises(RuntimeError, match="disk error"):
+        await route(*arguments)
 
 
 @pytest.mark.asyncio
@@ -363,20 +333,6 @@ class TestNotificationServiceTest:
         assert exc_info.value.status_code == 400
         assert exc_info.value.detail == "Service 'Webhook' not found"
 
-    async def test_manager_error_returns_500(self, monkeypatch):
-        monkeypatch.setattr(
-            "app.api.state.notification_manager.test_notification",
-            AsyncMock(
-                side_effect=RuntimeError("manager unavailable https://example.invalid/secret")
-            ),
-        )
-
-        with pytest.raises(HTTPException) as exc_info:
-            await api_test_notification_service("Webhook")
-
-        assert exc_info.value.status_code == 500
-        assert exc_info.value.detail == "Failed to send test notification, see logs"
-
     @pytest.mark.parametrize(
         ("route", "manager_method", "argument"),
         [
@@ -389,7 +345,7 @@ class TestNotificationServiceTest:
         ],
         ids=["saved", "unsaved"],
     )
-    async def test_manager_error_is_not_logged_with_its_text(
+    async def test_manager_error_returns_generic_500_and_logs_only_its_type(
         self, monkeypatch, caplog, route, manager_method, argument
     ):
         monkeypatch.setattr(
@@ -397,9 +353,11 @@ class TestNotificationServiceTest:
             AsyncMock(side_effect=RuntimeError("boom https://example.invalid/secret")),
         )
 
-        with pytest.raises(HTTPException):
+        with pytest.raises(HTTPException) as exc_info:
             await route(argument)
 
+        assert exc_info.value.status_code == 500
+        assert exc_info.value.detail == "Failed to send test notification, see logs"
         assert "secret" not in caplog.text
         assert "RuntimeError" in caplog.text
 
@@ -448,17 +406,4 @@ class TestUnsavedNotificationServiceTest:
             )
 
         assert exc_info.value.status_code == 422
-        assert "secret-hook" not in str(exc_info.value.detail)
-
-    async def test_manager_error_returns_generic_500(self, monkeypatch):
-        monkeypatch.setattr(
-            "app.api.state.notification_manager.send_test",
-            AsyncMock(side_effect=RuntimeError("boom secret-hook")),
-        )
-
-        with pytest.raises(HTTPException) as exc_info:
-            await api_test_unsaved_notification_service(dict(self.PAYLOAD))
-
-        assert exc_info.value.status_code == 500
-        assert exc_info.value.detail == "Failed to send test notification, see logs"
         assert "secret-hook" not in str(exc_info.value.detail)

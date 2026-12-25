@@ -16,71 +16,13 @@ deployment's first boot.
 """
 
 import json
-from typing import Any, get_args, get_origin
 lazy from pathlib import Path
-
-import pytest
-from pydantic import BaseModel
 
 from app.config.config_manager import (
     AutoHealConfig,
     ConfigManager,
-    NotificationService,
 )
 from app.config.init_defaults import get_default_config
-
-
-def _assert_keys_match_model_fields(
-    data: dict[str, Any], model: type[BaseModel], path: str
-) -> None:
-    """Recursively assert data's keys exactly match model's fields, at every level.
-
-    Pydantic v2's default `extra` behaviour is to silently ignore an unknown
-    field, and a field that's simply absent falls back to its own default -
-    neither raises. So AutoHealConfig(**sections) would quietly drop a
-    typo'd/renamed/stray key in get_default_config(), or quietly paper over
-    an omitted one, without the empty-dir equality test above necessarily
-    catching it (it only compares the fully-constructed objects, so it
-    can't distinguish "correctly defaulted" from "silently defaulted
-    because the hand-maintained dict forgot this field"). Checking for
-    exact key-set equality - not just "every present key is valid" - at
-    every level, not only the top, is what makes this catch a missing or
-    unknown *nested* field (e.g. notifications.enabled) too, not only a
-    top-level section. Recurses into a nested dict whose corresponding
-    field is itself a BaseModel (e.g. restart.backoff).
-    """
-    fields = model.model_fields
-    data_keys = set(data.keys())
-    field_keys = set(fields.keys())
-    assert data_keys == field_keys, (
-        f"{path} does not exactly match {model.__name__}'s fields - "
-        f"missing: {sorted(field_keys - data_keys)}, unknown: {sorted(data_keys - field_keys)}"
-    )
-    for key, value in data.items():
-        field_type = fields[key].annotation
-        if isinstance(value, dict):
-            if isinstance(field_type, type) and issubclass(field_type, BaseModel):
-                _assert_keys_match_model_fields(value, field_type, f"{path}.{key}")
-        elif isinstance(value, list) and get_origin(field_type) is list:
-            item_types = get_args(field_type)
-            if (
-                len(item_types) == 1
-                and isinstance(item_types[0], type)
-                and issubclass(item_types[0], BaseModel)
-            ):
-                for index, item in enumerate(value):
-                    _assert_keys_match_model_fields(item, item_types[0], f"{path}.{key}[{index}]")
-
-
-def _valid_top_level_config() -> dict[str, Any]:
-    """get_default_config()'s current output, minus custom_health_checks
-    (which is popped and parsed separately, never a field of AutoHealConfig
-    itself) - a known-good baseline the meta-tests below deliberately
-    corrupt in one specific way each, so each failure is isolated to the
-    thing it's meant to prove the helper catches."""
-    return {
-        key: value for key, value in get_default_config().items() if key != "custom_health_checks"
-    }
 
 
 def _redirect_manager_paths(monkeypatch, data_dir: Path) -> None:
@@ -132,65 +74,8 @@ def test_get_default_config_is_derived_from_autohealconfig():
         **AutoHealConfig().model_dump(mode="json"),
         "custom_health_checks": {},
     }
-    assert AutoHealConfig.model_validate(_valid_top_level_config()) == AutoHealConfig()
-
-
-def test_schema_parity_helper_detects_an_unknown_top_level_key():
-    """Proves the guard above actually fires on drift, rather than
-    vacuously passing: an extra, unrecognized top-level key must be
-    rejected."""
-    data = _valid_top_level_config()
-    data["monitorrr"] = {}
-
-    with pytest.raises(AssertionError, match="monitorrr"):
-        _assert_keys_match_model_fields(data, AutoHealConfig, "root")
-
-
-def test_schema_parity_helper_detects_a_missing_top_level_key():
-    """Proves the guard would have caught the actual bug this issue fixes:
-    get_default_config() silently omitting an entire top-level section
-    (notifications) that AutoHealConfig defines."""
-    data = _valid_top_level_config()
-    del data["notifications"]
-
-    with pytest.raises(AssertionError, match="notifications"):
-        _assert_keys_match_model_fields(data, AutoHealConfig, "root")
-
-
-def test_schema_parity_helper_detects_an_unknown_nested_key():
-    """A misspelled/extra key nested inside a section (not just at the top
-    level) must also be rejected."""
-    data = _valid_top_level_config()
-    data["monitor"] = {**data["monitor"], "interval_secondz": 30}
-
-    with pytest.raises(AssertionError, match="interval_secondz"):
-        _assert_keys_match_model_fields(data, AutoHealConfig, "root")
-
-
-def test_schema_parity_helper_detects_a_missing_nested_key():
-    """The nested counterpart to the missing-top-level-key test above: a
-    section present but missing one of its own fields (e.g.
-    notifications.enabled) must be rejected too - the original version of
-    this helper only checked that *present* nested keys were valid, which
-    would have missed this direction of drift entirely."""
-    data = _valid_top_level_config()
-    data["notifications"] = {
-        key: value for key, value in data["notifications"].items() if key != "enabled"
-    }
-
-    with pytest.raises(AssertionError, match="enabled"):
-        _assert_keys_match_model_fields(data, AutoHealConfig, "root")
-
-
-def test_schema_parity_helper_detects_a_missing_list_model_key():
-    """A model nested inside a list must be checked just like a direct model field."""
-    data = _valid_top_level_config()
-    service = NotificationService(name="test", type="webhook").model_dump()
-    del service["url"]
-    data["notifications"]["services"] = [service]
-
-    with pytest.raises(AssertionError, match="url"):
-        _assert_keys_match_model_fields(data, AutoHealConfig, "root")
+    del config["custom_health_checks"]
+    assert AutoHealConfig.model_validate(config) == AutoHealConfig()
 
 
 def test_first_boot_survives_config_json_missing_a_field(monkeypatch, tmp_path):
@@ -240,3 +125,16 @@ def test_first_boot_ignores_an_unknown_extra_top_level_section(monkeypatch, tmp_
 
     assert manager.get_config().monitor.interval_seconds == 999
     assert not hasattr(manager.get_config(), "totally_unknown_section")
+
+
+def test_second_start_on_the_fallback_data_dir_keeps_state(monkeypatch, tmp_path):
+    """With /data unusable, a restart must reuse the existing ./data directory."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "blocker").write_text("a file, not a directory")
+    _redirect_manager_paths(monkeypatch, tmp_path / "blocker" / "data")
+    ConfigManager().quarantine_container("web")
+
+    restarted = ConfigManager()
+
+    assert restarted.CONFIG_FILE.parent == Path("data")
+    assert restarted.is_quarantined("web")

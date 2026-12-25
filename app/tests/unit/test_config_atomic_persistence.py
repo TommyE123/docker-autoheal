@@ -82,40 +82,6 @@ def _interrupted_dump(obj, fp, **kwargs):
 
 
 @pytest.mark.parametrize("case", PERSISTENCE_CASES)
-def test_interrupted_write_keeps_previous_file(isolated_config_manager, monkeypatch, case):
-    file_attribute, first_save, second_save = PERSISTENCE_CASES[case]
-    manager = isolated_config_manager
-    path: Path = getattr(manager, file_attribute)
-
-    first_save(manager)
-    good_bytes = path.read_bytes()
-    assert json.loads(good_bytes) is not None
-
-    monkeypatch.setattr(config_manager_module.json, "dump", _interrupted_dump)
-    with pytest.raises(PersistenceError):
-        second_save(manager)
-
-    assert path.read_bytes() == good_bytes
-    assert list(path.parent.glob(f".{path.name}.*")) == [], "temporary file was left behind"
-
-
-def test_interrupted_config_write_does_not_reset_settings_on_next_load(
-    isolated_config_manager, monkeypatch
-):
-    manager = isolated_config_manager
-    _save_config(manager, 45)
-
-    # Scoped context: a bare monkeypatch.undo() would also revert the autouse
-    # fixtures' patches (asyncio.sleep, notification manager) mid-test.
-    with monkeypatch.context() as patch_context:
-        patch_context.setattr(config_manager_module.json, "dump", _interrupted_dump)
-        with pytest.raises(PersistenceError):
-            _save_config(manager, 99)
-
-    assert manager._load_config().monitor.interval_seconds == 45
-
-
-@pytest.mark.parametrize("case", PERSISTENCE_CASES)
 def test_write_is_flushed_to_disk_before_replacing_the_file(
     isolated_config_manager, monkeypatch, case
 ):
@@ -170,9 +136,9 @@ def test_symlinked_file_is_written_through_not_replaced(isolated_config_manager)
     assert json.loads(real_file.read_text())["monitor"]["interval_seconds"] == 45
 
 
-@pytest.mark.parametrize("failing_step", ["fsync", "replace"])
+@pytest.mark.parametrize("failing_step", ["dump", "fsync", "replace"])
 @pytest.mark.parametrize("case", PERSISTENCE_CASES)
-def test_failure_after_serialisation_keeps_previous_file_and_cleans_up(
+def test_failed_write_keeps_previous_file_and_cleans_up(
     isolated_config_manager, monkeypatch, case, failing_step
 ):
     file_attribute, first_save, second_save = PERSISTENCE_CASES[case]
@@ -181,11 +147,15 @@ def test_failure_after_serialisation_keeps_previous_file_and_cleans_up(
 
     first_save(manager)
     good_bytes = path.read_bytes()
+    assert json.loads(good_bytes) is not None
 
     def failing(*args, **kwargs):
         raise OSError(5, "Input/output error")
 
-    monkeypatch.setattr(os, failing_step, failing)
+    if failing_step == "dump":
+        monkeypatch.setattr(config_manager_module.json, "dump", _interrupted_dump)
+    else:
+        monkeypatch.setattr(os, failing_step, failing)
     with pytest.raises(PersistenceError):
         second_save(manager)
 
