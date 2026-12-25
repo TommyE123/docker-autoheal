@@ -34,10 +34,6 @@ const activeStatus = {
   maintenance_mode: false,
 };
 
-beforeEach(() => {
-  vi.clearAllMocks();
-});
-
 // TanStack Query reads document.visibilityState and listens for
 // visibilitychange bubbling up to window.
 const setTabVisibility = (state) => {

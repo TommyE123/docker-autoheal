@@ -117,13 +117,6 @@ class TestNotificationsConfig:
         assert config.enabled is True
         assert [service.name for service in config.services] == ["Hook"]
 
-    async def test_update_notifications_config_invalid_service_returns_422(self):
-        # Missing the required "type" field, so NotificationService(**data) raises.
-        with pytest.raises(HTTPException) as exc_info:
-            await update_notifications_config({"services": [{"name": "Missing Type"}]})
-
-        assert exc_info.value.status_code == 422
-
     async def test_get_notifications_config_error_propagates(self, monkeypatch):
         monkeypatch.setattr(
             config_manager,

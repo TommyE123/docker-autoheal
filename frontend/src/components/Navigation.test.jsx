@@ -34,6 +34,23 @@ describe("Navigation", () => {
     expect(screen.getByText("3/5 monitored")).toBeInTheDocument();
   });
 
+  it.each([
+    [true, "success"],
+    [false, "danger"],
+  ])(
+    "colours the badge by the Docker connection (connected: %s)",
+    (connected, variant) => {
+      renderAt("/containers", {
+        monitoring_active: true,
+        docker_connected: connected,
+        monitored_containers: 3,
+        total_containers: 5,
+      });
+
+      expect(screen.getByText("Active")).toHaveClass(`bg-${variant}`);
+    },
+  );
+
   it("shows Inactive when monitoring is not active", () => {
     renderAt("/containers", {
       monitoring_active: false,

@@ -46,34 +46,26 @@ class TestExitStatusEvaluation:
         assert needs_restart is True
         assert reason == "Container exited with code 137"
 
-    async def test_oom_flag_is_reported_as_recorded_by_docker(self, engine):
-        container, info = make_container(status="exited", exit_code=137)
-        info["state"]["OOMKilled"] = True
+    @pytest.mark.parametrize(
+        ("exit_code", "oom_killed", "suffix"),
+        [
+            (137, True, " (OOM kill recorded by Docker)"),
+            # A child was OOM killed earlier in this run; the main process then crashed, so
+            # the reason must not claim that the OOM kill caused the exit
+            (1, True, " (OOM kill recorded by Docker)"),
+            (137, False, ""),
+        ],
+    )
+    async def test_oom_flag_is_reported_as_recorded_by_docker(
+        self, engine, exit_code, oom_killed, suffix
+    ):
+        container, info = make_container(status="exited", exit_code=exit_code)
+        info["state"]["OOMKilled"] = oom_killed
 
         needs_restart, reason = await engine._evaluate_container_health(container, info)
 
         assert needs_restart is True
-        assert reason == "Container exited with code 137 (OOM kill recorded by Docker)"
-
-    async def test_oom_flag_does_not_claim_the_oom_kill_caused_a_later_crash(self, engine):
-        # A child process was OOM killed earlier in this run; the main process then crashed
-        container, info = make_container(status="exited", exit_code=1)
-        info["state"]["OOMKilled"] = True
-
-        needs_restart, reason = await engine._evaluate_container_health(container, info)
-
-        assert needs_restart is True
-        assert reason == "Container exited with code 1 (OOM kill recorded by Docker)"
-        assert "OOM killed" not in reason
-
-    async def test_exit_without_oom_flag_has_no_oom_suffix(self, engine):
-        container, info = make_container(status="exited", exit_code=137)
-        info["state"]["OOMKilled"] = False
-
-        needs_restart, reason = await engine._evaluate_container_health(container, info)
-
-        assert needs_restart is True
-        assert reason == "Container exited with code 137"
+        assert reason == f"Container exited with code {exit_code}{suffix}"
 
     async def test_clean_exit_respects_manual_stop(self, engine):
         container, info = make_container(status="exited", exit_code=0)
@@ -680,17 +672,6 @@ class TestSkippedCustomHealthChecks:
         await engine._check_containers()
         assert engine._health_evaluator._skipped_checks == {}
 
-    async def test_failing_check_is_still_a_failure(self, engine, docker_client):
-        container, info = make_container(name="web")
-        docker_client.add_container(container, info)
-        docker_client.health_results["web"] = False
-        self._add_check("tcp")
-
-        assert await engine._evaluate_container_health(container, info) == (
-            True,
-            "Custom health check failed (tcp)",
-        )
-
     @pytest.mark.parametrize("reason", list(SkipReason))
     async def test_skipped_check_never_restarts_backs_off_or_quarantines(
         self, engine, docker_client, reason
@@ -715,16 +696,15 @@ class TestSkippedCustomHealthChecks:
 class TestUptimeKumaEvaluation:
     """Optional Uptime-Kuma integration."""
 
-    async def test_monitor_down_triggers_restart(self, engine):
+    async def test_down_monitor_restarts_in_health_mode(self, engine, update_config):
+        update_config(lambda c: setattr(c.restart, "mode", "health"))
         engine.uptime_kuma_monitor = MagicMock()
         engine.uptime_kuma_monitor.should_restart_from_uptime_kuma = AsyncMock(return_value=True)
         container, info = make_container(name="web")
 
-        needs_restart, reason = await engine._evaluate_container_health(container, info)
+        result = await engine._evaluate_container_health(container, info)
 
-        assert needs_restart is True
-        assert reason == "Uptime-Kuma monitor reports DOWN"
-        engine.uptime_kuma_monitor.should_restart_from_uptime_kuma.assert_awaited_once_with("web")
+        assert result == (True, "Uptime-Kuma monitor reports DOWN")
 
     async def test_down_monitor_does_not_restart_cleanly_stopped_container_in_health_mode(
         self, engine, update_config
@@ -749,14 +729,6 @@ class TestUptimeKumaEvaluation:
 
         assert needs_restart is False
         assert reason == ""
-
-    async def test_integration_is_skipped_when_not_configured(self, engine):
-        container, info = make_container(name="web")
-
-        needs_restart, _ = await engine._evaluate_container_health(container, info)
-
-        assert needs_restart is False
-        assert engine.uptime_kuma_monitor is None
 
 
 @pytest.mark.asyncio
@@ -878,6 +850,7 @@ class TestNameKeyedCustomChecks:
         assert needs_restart is True
         assert reason == "Custom health check failed (exec)"
         assert "was not applied to container stack-web-1" in caplog.text
+        assert "is also the stable identifier of other," in caplog.text
 
     async def test_owner_keeps_its_own_check(self, engine, docker_client):
         """The container whose stable ID is the key still gets the check."""

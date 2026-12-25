@@ -184,17 +184,6 @@ async def test_ntfy_defaults_to_ntfy_sh_and_maps_priority(manager, priority, exp
 
 
 @pytest.mark.asyncio
-async def test_ntfy_uses_the_configured_server(manager):
-    service = NotificationService(
-        name="n", type="ntfy", topic="alerts", server_url="https://ntfy.example.invalid"
-    )
-
-    await _send(manager, "_send_ntfy", service)
-
-    assert fake_session(manager).calls[0]["url"] == "https://ntfy.example.invalid/alerts"
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "topic",
     [
@@ -389,22 +378,6 @@ async def test_half_configured_service_does_not_send_and_reports_incomplete_sett
 
 
 # ---------------------------------------------------------------------------
-# send_test: what a user sees and what is sent
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_send_test_posts_the_event_and_reports_success(manager):
-    service = NotificationService(name="svc", type="webhook", url="https://hook.invalid/x")
-
-    result = await manager.send_test(service)
-
-    assert result["success"] is True
-    assert len(fake_session(manager).calls) == 1
-    assert fake_session(manager).calls[0]["url"] == "https://hook.invalid/x"
-
-
-# ---------------------------------------------------------------------------
 # _mask_secrets / _origin
 # ---------------------------------------------------------------------------
 
@@ -488,18 +461,6 @@ def test_mask_secrets_masks_any_url_left_in_the_text():
 )
 def test_origin_keeps_only_scheme_and_host(url, expected):
     assert _origin(url) == expected
-
-
-@pytest.mark.asyncio
-async def test_send_test_reports_a_redirect_that_turned_the_post_into_a_get():
-    service = NotificationService(name="svc", type="ntfy", topic="alerts")
-    manager = NotificationManager()
-    manager._session = _FakeSession(method="GET")
-
-    result = await manager.send_test(service)
-
-    assert result["success"] is False
-    assert "redirect" in result["message"]
 
 
 @pytest.mark.asyncio

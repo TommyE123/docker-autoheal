@@ -34,7 +34,11 @@ describe("UptimeKumaMappings", () => {
     const containerSelect = screen.getByLabelText("Container");
     const monitorSelect = screen.getByLabelText("Monitor");
     await user.selectOptions(containerSelect, "d0c4e7aa9912");
+    expect(addButton).toBeDisabled();
+    await user.selectOptions(containerSelect, "");
     await user.selectOptions(monitorSelect, "web-monitor");
+    expect(addButton).toBeDisabled();
+    await user.selectOptions(containerSelect, "d0c4e7aa9912");
 
     expect(addButton).toBeEnabled();
     await user.click(addButton);
@@ -43,6 +47,46 @@ describe("UptimeKumaMappings", () => {
       container_id: "d0c4e7aa9912",
       monitor_friendly_name: "web-monitor",
     });
+    expect(containerSelect).toHaveValue("");
+    expect(monitorSelect).toHaveValue("");
+  });
+
+  it("marks only auto-mapped rows as Auto and disables mapped monitors", () => {
+    render(
+      <UptimeKumaMappings
+        mappings={[
+          {
+            container_id: "a",
+            monitor_friendly_name: "auto-mon",
+            auto_mapped: true,
+          },
+          {
+            container_id: "m",
+            monitor_friendly_name: "manual-mon",
+            auto_mapped: false,
+          },
+        ]}
+        monitors={[
+          { friendly_name: "auto-mon" },
+          { friendly_name: "manual-mon" },
+          { friendly_name: "free-mon" },
+        ]}
+        containers={[]}
+        onAddMapping={vi.fn()}
+        onDeleteMapping={vi.fn()}
+      />,
+    );
+
+    const row = (name) => screen.getByRole("row", { name: new RegExp(name) });
+    expect(row("auto-mon")).toHaveTextContent("Auto");
+    expect(row("manual-mon")).toHaveTextContent("Manual");
+    expect(row("manual-mon")).not.toHaveTextContent("Auto");
+    for (const name of ["auto-mon", "manual-mon"]) {
+      expect(
+        screen.getByRole("option", { name: `${name} - (Mapped)` }),
+      ).toBeDisabled();
+    }
+    expect(screen.getByRole("option", { name: "free-mon" })).toBeEnabled();
   });
 
   it("calls onDeleteMapping with the mapped container id when Delete is clicked", async () => {
