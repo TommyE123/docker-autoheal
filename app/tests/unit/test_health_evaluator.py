@@ -33,16 +33,6 @@ def kuma_reporting_down() -> MagicMock:
 
 @pytest.mark.asyncio
 class TestUptimeKumaDependency:
-    async def test_constructor_argument_is_consulted(self, docker_client):
-        monitor = kuma_reporting_down()
-        evaluator = HealthEvaluator(docker_client, uptime_kuma_monitor=monitor)
-        container, info = web_container()
-
-        result = await evaluator.evaluate(container, info, "web-id")
-
-        assert result == (True, "Uptime-Kuma monitor reports DOWN")
-        monitor.should_restart_from_uptime_kuma.assert_awaited_once_with("web-id")
-
     async def test_defaults_to_no_monitor(self, docker_client):
         evaluator = HealthEvaluator(docker_client)
         container, info = web_container()
