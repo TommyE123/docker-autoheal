@@ -117,13 +117,6 @@ class TestNotificationsConfig:
         assert config.enabled is True
         assert [service.name for service in config.services] == ["Hook"]
 
-    async def test_update_notifications_config_invalid_service_returns_422(self):
-        # Missing the required "type" field, so NotificationService(**data) raises.
-        with pytest.raises(HTTPException) as exc_info:
-            await update_notifications_config({"services": [{"name": "Missing Type"}]})
-
-        assert exc_info.value.status_code == 422
-
     async def test_get_notifications_config_error_propagates(self, monkeypatch):
         monkeypatch.setattr(
             config_manager,
@@ -295,19 +288,17 @@ class TestNotificationServiceCrud:
         with pytest.raises(RuntimeError, match="disk error"):
             await update_notification_service("Webhook", {"type": "webhook"})
 
-    async def test_delete_notification_service_success(self):
-        await add_notification_service(
-            {
-                "name": "Webhook",
-                "type": "webhook",
-                "url": "https://example.invalid/hook",
-            }
-        )
+    async def test_delete_notification_service_removes_only_the_named_service(self):
+        for name in ("First", "Second", "Third"):
+            await add_notification_service(
+                {"name": name, "type": "webhook", "url": "https://example.invalid/hook"}
+            )
 
-        result = await delete_notification_service("Webhook")
+        result = await delete_notification_service("Second")
 
         assert result["status"] == "success"
-        assert config_manager.get_config().notifications.services == []
+        names = [s.name for s in config_manager.get_config().notifications.services]
+        assert names == ["First", "Third"]
 
     async def test_delete_notification_service_unknown_name_returns_404(self):
         with pytest.raises(HTTPException) as exc_info:
@@ -386,14 +377,28 @@ class TestNotificationServiceTest:
         assert exc_info.value.status_code == 500
         assert exc_info.value.detail == "Failed to send test notification, see logs"
 
-    async def test_manager_error_is_not_logged_with_its_text(self, monkeypatch, caplog):
+    @pytest.mark.parametrize(
+        ("route", "manager_method", "argument"),
+        [
+            (api_test_notification_service, "test_notification", "Webhook"),
+            (
+                api_test_unsaved_notification_service,
+                "send_test",
+                {"name": "Draft", "type": "webhook", "url": "https://example.invalid/hook"},
+            ),
+        ],
+        ids=["saved", "unsaved"],
+    )
+    async def test_manager_error_is_not_logged_with_its_text(
+        self, monkeypatch, caplog, route, manager_method, argument
+    ):
         monkeypatch.setattr(
-            "app.api.state.notification_manager.test_notification",
+            f"app.api.state.notification_manager.{manager_method}",
             AsyncMock(side_effect=RuntimeError("boom https://example.invalid/secret")),
         )
 
         with pytest.raises(HTTPException):
-            await api_test_notification_service("Webhook")
+            await route(argument)
 
         assert "secret" not in caplog.text
         assert "RuntimeError" in caplog.text

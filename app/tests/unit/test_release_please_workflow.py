@@ -138,7 +138,17 @@ def test_api_version_is_bumped_by_release_please_and_matches_the_manifest():
 
 
 def test_docker_job_only_runs_when_a_release_was_actually_created():
-    assert "needs.release-please.outputs.release_created == 'true'" in WORKFLOW
+    # Whole lines, so that neither a commented-out nor a widened condition passes
+    assert re.search(
+        r"^    if: needs\.release-please\.outputs\.release_created == 'true'$",
+        _job_block(WORKFLOW, "docker-release"),
+        re.MULTILINE,
+    )
+    assert re.search(
+        r"^      release_created: \$\{\{ steps\.release\.outputs\.release_created \}\}$",
+        _job_block(WORKFLOW, "release-please"),
+        re.MULTILINE,
+    )
 
 
 def test_beta_job_runs_after_release_please_regardless_of_release_creation():
