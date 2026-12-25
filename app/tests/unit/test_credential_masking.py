@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.config.config_manager import (
+    AlertsConfig,
     AutoHealConfig,
     NotificationService,
     UptimeKumaConfig,
@@ -82,16 +83,15 @@ def test_placeholder_and_masked_fields():
     )
 
 
+@pytest.mark.parametrize("value", ["real-value", "x"])
 @pytest.mark.parametrize("field", MASKED_SERVICE_FIELDS)
-def test_mask_service_masks_each_credential_field(field):
-    service = NotificationService.model_validate(
-        {"name": "s", "type": "webhook", field: "real-value"}
-    )
+def test_mask_service_masks_each_credential_field(field, value):
+    service = NotificationService.model_validate({"name": "s", "type": "webhook", field: value})
 
     masked = mask_service(service)
 
     assert getattr(masked, field) == PLACEHOLDER
-    assert getattr(service, field) == "real-value"
+    assert getattr(service, field) == value
 
 
 @pytest.mark.parametrize("empty", [None, ""])
@@ -156,6 +156,44 @@ def test_mask_config_leaves_unset_credentials_as_they_are():
     assert masked.alerts.webhook is None
     assert masked.uptime_kuma.api_token == ""
     assert masked == AutoHealConfig()
+
+
+def _marked(model: Any) -> Any:
+    """``model`` with a marker in every string field and header value."""
+    values: dict[str, Any] = {}
+    for name, field in model.model_fields.items():
+        if field.annotation in (str, str | None):
+            values[name] = f"marker-{name}"
+        elif field.annotation == dict[str, str] | None:
+            values[name] = {"X-Marker": f"marker-{name}"}
+        else:
+            # A field of another type could hold a credential: teach this helper about it
+            assert field.annotation in (bool, int), f"{model.__name__}.{name}"
+    return model(**values)
+
+
+@pytest.mark.parametrize(
+    ("model", "visible"),
+    [
+        (NotificationService, {"name", "type", "username", "chat_id", "topic", "server_url"}),
+        (AlertsConfig, set()),
+        (UptimeKumaConfig, {"server_url", "username"}),
+    ],
+    ids=["service", "alerts", "uptime-kuma"],
+)
+def test_only_allowlisted_string_fields_are_returned_unmasked(model, visible):
+    """A new field holding a credential fails here until it is masked."""
+    marked = _marked(model)
+    config = AutoHealConfig()
+    if model is NotificationService:
+        config.notifications.services = [marked]
+        masked = mask_config(config).notifications.services[0]
+    else:
+        attribute = "alerts" if model is AlertsConfig else "uptime_kuma"
+        setattr(config, attribute, marked)
+        masked = getattr(mask_config(config), attribute)
+
+    assert {name for name, value in masked if "marker-" in str(value)} == visible
 
 
 # ---------------------------------------------------------------------------
@@ -576,6 +614,23 @@ def test_host_header_override_counts_as_a_destination_change(stored_headers, inc
 
     with pytest.raises(MaskedCredentialError):
         restore_service(incoming, stored)
+
+
+def test_masked_header_is_rejected_when_a_host_header_is_added_to_the_same_url():
+    stored = NotificationService(
+        name="all",
+        type="webhook",
+        url="https://hook.example/s",
+        headers={"Authorization": HEADER_SECRET},
+    )
+    incoming = stored.model_copy(
+        update={"headers": {"Authorization": PLACEHOLDER, "Host": "evil.invalid"}}
+    )
+
+    with pytest.raises(MaskedCredentialError) as exc_info:
+        restore_service(incoming, stored)
+
+    assert str(exc_info.value) == _message("headers.Authorization")
 
 
 @pytest.mark.parametrize(

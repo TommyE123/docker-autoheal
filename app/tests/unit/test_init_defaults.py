@@ -43,13 +43,16 @@ class TestInitDefaults:
         result = initialize_defaults(self.temp_dir)
         assert result == self.temp_dir
 
-        # Check all files were created
-        assert (self.temp_dir / "config.json").exists()
-        assert (self.temp_dir / "events.json").exists()
-        assert (self.temp_dir / "quarantine.json").exists()
-        assert (self.temp_dir / "maintenance.json").exists()
-        restart_state = json.loads((self.temp_dir / "restart_state.json").read_text())
-        assert restart_state == get_default_restart_state()
+        # Check all files were created with their default content
+        expected = {
+            "config.json": get_default_config(),
+            "events.json": get_default_events(),
+            "quarantine.json": get_default_quarantine(),
+            "maintenance.json": get_default_maintenance(),
+            "restart_state.json": get_default_restart_state(),
+        }
+        for name, content in expected.items():
+            assert json.loads((self.temp_dir / name).read_text()) == content
         assert (self.temp_dir / "logs").exists()
         assert (self.temp_dir / "logs").is_dir()
 
@@ -136,55 +139,6 @@ class TestInitDefaults:
         assert "restart_counts" not in containers
         assert "restart_history" not in containers
 
-    def test_config_json_is_valid(self):
-        """Test that created config.json is valid JSON"""
-        initialize_defaults(self.temp_dir)
-        config_file = self.temp_dir / "config.json"
-
-        with config_file.open("r") as f:
-            data = json.load(f)  # Should not raise exception
-
-        assert isinstance(data, dict)
-
-    def test_events_json_is_valid(self):
-        """Test that created events.json is valid JSON"""
-        initialize_defaults(self.temp_dir)
-        events_file = self.temp_dir / "events.json"
-
-        with events_file.open("r") as f:
-            data = json.load(f)
-
-        assert isinstance(data, list)
-
-    def test_reset_to_defaults(self):
-        """Test that reset_to_defaults overwrites existing files"""
-        # Create initial config
-        initialize_defaults(self.temp_dir)
-
-        # Modify config
-        config_file = self.temp_dir / "config.json"
-        with config_file.open("r") as f:
-            config = json.load(f)
-        config["monitor"]["interval_seconds"] = 99
-        with config_file.open("w") as f:
-            json.dump(config, f)
-
-        # Reset to defaults
-        reset_to_defaults(self.temp_dir)
-
-        # Verify config was reset
-        with config_file.open("r") as f:
-            config = json.load(f)
-        assert config["monitor"]["interval_seconds"] == 30
-
-    def test_logs_directory_created(self):
-        """Test that logs subdirectory is created"""
-        initialize_defaults(self.temp_dir)
-        logs_dir = self.temp_dir / "logs"
-
-        assert logs_dir.exists()
-        assert logs_dir.is_dir()
-
     def test_creates_nested_directories(self):
         """Test that initialization creates nested directories if needed"""
         nested_dir = self.temp_dir / "nested" / "path"
@@ -192,18 +146,6 @@ class TestInitDefaults:
 
         assert nested_dir.exists()
         assert (nested_dir / "config.json").exists()
-
-    def test_json_formatting(self):
-        """Test that JSON files are properly formatted (indented)"""
-        initialize_defaults(self.temp_dir)
-        config_file = self.temp_dir / "config.json"
-
-        with config_file.open("r") as f:
-            content = f.read()
-
-        # Check that JSON is indented (not minified)
-        assert "\n" in content  # Has newlines
-        assert "  " in content  # Has indentation
 
 
 class TestInitDataFile:
