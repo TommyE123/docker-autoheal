@@ -22,7 +22,7 @@ from app.api.errors import (
     get_docker_client,
     invalid_input_as_422,
 )
-from app.config.config_manager import AutoHealEvent, config_manager
+from app.config.config_manager import AutoHealEvent, HealthCheckConfig, config_manager
 from app.config.credentials import MaskedCredentialError
 from app.docker_client.docker_client_wrapper import DockerClientWrapper
 from app.tests.unit.conftest import make_container
@@ -80,26 +80,61 @@ class TestUnexpectedErrors:
         assert SECRET not in text
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("error_type", [RuntimeError, ValueError])
     @pytest.mark.parametrize(
-        ("method", "path", "broken_method"),
+        ("method", "path", "payload", "broken_method"),
         [
-            ("GET", "/api/events", "get_events"),
-            ("DELETE", "/api/events", "clear_events"),
-            ("POST", "/api/maintenance/enable", "enable_maintenance_mode"),
-            ("GET", "/api/config/export", "export_config"),
-            ("GET", "/api/notifications/config", "get_config"),
+            ("GET", "/api/events", None, "get_events"),
+            ("DELETE", "/api/events", None, "clear_events"),
+            ("POST", "/api/maintenance/enable", None, "enable_maintenance_mode"),
+            ("POST", "/api/maintenance/disable", None, "disable_maintenance_mode"),
+            ("GET", "/api/maintenance/status", None, "get_maintenance_start_time"),
+            ("GET", "/api/config/export", None, "export_config"),
+            ("GET", "/api/notifications/config", None, "get_config"),
+            (
+                "POST",
+                "/api/healthchecks",
+                {"container_id": "web", "check_type": "docker"},
+                "add_custom_health_check",
+            ),
+            ("GET", "/api/healthchecks/web", None, "get_custom_health_check"),
+            ("DELETE", "/api/healthchecks/web", None, "remove_custom_health_check"),
         ],
     )
-    async def test_internal_exception_text_is_not_returned(
-        self, monkeypatch, method, path, broken_method
+    async def test_internal_exception_text_is_not_returned(  # noqa: PLR0913, PLR0917 - columns and fixtures
+        self,
+        monkeypatch,
+        caplog,
+        docker_client,
+        engine,
+        method,
+        path,
+        payload,
+        broken_method,
+        error_type,
     ):
-        monkeypatch.setattr(config_manager, broken_method, _boom)
+        # The health check routes need a container, and the delete a stored check.
+        docker_client.add_container(*make_container(name="web"))
+        monkeypatch.setattr("app.api.state.docker_client", docker_client)
+        monkeypatch.setattr("app.api.state.monitoring_engine", engine)
+        config_manager.add_custom_health_check(
+            HealthCheckConfig(container_id="web", check_type="docker")
+        )
 
-        status, text = await _call(method, path)
+        def fail(*_args, **_kwargs):
+            raise error_type(SECRET)
+
+        monkeypatch.setattr(config_manager, broken_method, fail)
+
+        with caplog.at_level(logging.ERROR, logger="app.api.errors"):
+            status, text = await _call(method, path, payload)
 
         assert status == 500
         assert json.loads(text) == {"detail": INTERNAL_ERROR_DETAIL}
         assert SECRET not in text
+        record = next(r for r in caplog.records if r.name == "app.api.errors")
+        assert record.exc_info is not None
+        assert record.exc_info[0] is error_type
 
     @pytest.mark.asyncio
     async def test_failure_is_logged_with_request_and_traceback(self, monkeypatch, caplog):

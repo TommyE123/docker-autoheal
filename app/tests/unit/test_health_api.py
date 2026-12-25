@@ -10,6 +10,8 @@ and the fake Docker client/monitoring engine mean no real Docker daemon is
 ever touched.
 """
 
+from datetime import datetime, timedelta
+
 import pytest
 
 from app.api import state
@@ -52,6 +54,11 @@ class TestHealthCheck:
         assert result["docker_connected"] is True
         assert result["monitoring_active"] is True
 
+    async def test_timestamp_is_utc(self, uninitialized_api):
+        result = await health_check()
+
+        assert datetime.fromisoformat(result["timestamp"]).utcoffset() == timedelta(0)
+
     async def test_init_api_updates_shared_state(self, monkeypatch, docker_client, engine):
         monkeypatch.setattr(state, "docker_client", None)
         monkeypatch.setattr(state, "monitoring_engine", None)
@@ -81,12 +88,31 @@ class TestSystemStatus:
         assert status.quarantined_containers == 1
         assert status.docker_connected is True
 
-    async def test_docker_failure_propagates(self, wired_api):
-        docker_client, _engine = wired_api
-        docker_client.list_containers_error = RuntimeError("daemon unreachable")
+    async def test_reports_maintenance_disconnection_and_a_running_engine(self, wired_api):
+        docker_client, engine = wired_api
+        docker_client.connected = False
+        engine._running = True
+        docker_client.add_container(*make_container(name="web"))
+        docker_client.add_container(
+            *make_container(name="db", container_id="b" * 64, status="exited")
+        )
+        docker_client.add_container(
+            *make_container(name="scratch", container_id="c" * 64, labels={})
+        )
+        config_manager.quarantine_container("scratch")
+        config_manager.enable_maintenance_mode()
 
-        with pytest.raises(RuntimeError, match="daemon unreachable"):
-            await get_system_status()
+        status = await get_system_status()
+
+        assert status.maintenance_mode is True
+        start_time = config_manager.get_maintenance_start_time()
+        assert start_time is not None
+        assert status.maintenance_start_time == start_time.isoformat()
+        assert status.monitoring_active is True
+        assert status.docker_connected is False
+        assert status.total_containers == 3
+        assert status.monitored_containers == 2
+        assert status.quarantined_containers == 1
 
     async def test_uninspectable_container_is_not_counted_as_monitored(self, wired_api):
         docker_client, _engine = wired_api

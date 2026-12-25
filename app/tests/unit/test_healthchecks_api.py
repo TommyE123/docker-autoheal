@@ -13,7 +13,6 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
-from pydantic import ValidationError
 
 from app.api.errors import get_docker_client
 from app.api.routes.healthchecks import (
@@ -204,214 +203,38 @@ class TestHealthCheckManagement:
     async def test_list_health_checks_empty_by_default(self):
         assert await list_health_checks() == {}
 
-    async def test_add_health_check_rejects_when_container_inspection_fails(
-        self, wired_api, monkeypatch
+    @pytest.mark.parametrize(
+        ("fault", "detail"),
+        [
+            ("inspection", "Unable to inspect container"),
+            ("stable_id", "Unable to resolve container stable identifier"),
+            ("no_engine", "Unable to resolve container stable identifier"),
+        ],
+    )
+    @pytest.mark.parametrize("route", ["add", "get", "delete"])
+    async def test_unidentifiable_container_returns_500(
+        self, wired_api, monkeypatch, route, fault, detail
     ):
-        docker_client, _engine = wired_api
-        container, info = make_container(name="web", container_id="a" * 64)
-        docker_client.add_container(container, info)
-
-        # Make get_container_info return empty dict to simulate inspection failure
-        original_get_info = docker_client.get_container_info
-        docker_client.get_container_info = lambda c: {}
-
-        with pytest.raises(HTTPException) as exc_info:
-            await add_health_check(
-                get_docker_client(),
-                HealthCheckConfig(container_id="web", check_type="tcp", tcp_port=8080),
-            )
-
-        docker_client.get_container_info = original_get_info
-        assert exc_info.value.status_code == 500
-        assert "Unable to inspect container" in exc_info.value.detail
-
-    async def test_add_health_check_rejects_when_stable_id_cannot_be_resolved(self, wired_api):
         docker_client, engine = wired_api
-        container, info = make_container(name="web", container_id="a" * 64)
-        docker_client.add_container(container, info)
-
-        # Make get_stable_identifier return None
-        original_get_stable = engine.get_stable_identifier
-        engine.get_stable_identifier = lambda info: None
-
-        with pytest.raises(HTTPException) as exc_info:
-            await add_health_check(
-                get_docker_client(),
-                HealthCheckConfig(container_id="web", check_type="tcp", tcp_port=8080),
-            )
-
-        engine.get_stable_identifier = original_get_stable
-        assert exc_info.value.status_code == 500
-        assert "Unable to resolve container stable identifier" in exc_info.value.detail
-
-    async def test_get_health_check_rejects_when_container_inspection_fails(self, wired_api):
-        docker_client, _engine = wired_api
-        container, info = make_container(name="web", container_id="a" * 64)
-        docker_client.add_container(container, info)
-
-        # Make get_container_info return empty dict to simulate inspection failure
-        original_get_info = docker_client.get_container_info
-        docker_client.get_container_info = lambda c: {}
+        docker_client.add_container(*make_container(name="web", container_id="a" * 64))
+        if fault == "inspection":
+            monkeypatch.setattr(docker_client, "get_container_info", lambda _container: {})
+        elif fault == "stable_id":
+            monkeypatch.setattr(engine, "get_stable_identifier", lambda _info: None)
+        else:
+            monkeypatch.setattr("app.api.state.monitoring_engine", None)
+        new_check = HealthCheckConfig(container_id="web", check_type="tcp", tcp_port=8080)
+        calls = {
+            "add": lambda: add_health_check(get_docker_client(), new_check),
+            "get": lambda: get_health_check(get_docker_client(), "web"),
+            "delete": lambda: delete_health_check(get_docker_client(), "web"),
+        }
 
         with pytest.raises(HTTPException) as exc_info:
-            await get_health_check(get_docker_client(), "web")
-
-        docker_client.get_container_info = original_get_info
-        assert exc_info.value.status_code == 500
-        assert "Unable to inspect container" in exc_info.value.detail
-
-    async def test_get_health_check_rejects_when_stable_id_cannot_be_resolved(self, wired_api):
-        docker_client, engine = wired_api
-        container, info = make_container(name="web", container_id="a" * 64)
-        docker_client.add_container(container, info)
-
-        # Make get_stable_identifier return None
-        original_get_stable = engine.get_stable_identifier
-        engine.get_stable_identifier = lambda info: None
-
-        with pytest.raises(HTTPException) as exc_info:
-            await get_health_check(get_docker_client(), "web")
-
-        engine.get_stable_identifier = original_get_stable
-        assert exc_info.value.status_code == 500
-        assert "Unable to resolve container stable identifier" in exc_info.value.detail
-
-    async def test_delete_health_check_rejects_when_container_inspection_fails(self, wired_api):
-        docker_client, _engine = wired_api
-        container, info = make_container(name="web", container_id="a" * 64)
-        docker_client.add_container(container, info)
-
-        # Make get_container_info return empty dict to simulate inspection failure
-        original_get_info = docker_client.get_container_info
-        docker_client.get_container_info = lambda c: {}
-
-        with pytest.raises(HTTPException) as exc_info:
-            await delete_health_check(get_docker_client(), "web")
-
-        docker_client.get_container_info = original_get_info
-        assert exc_info.value.status_code == 500
-        assert "Unable to inspect container" in exc_info.value.detail
-
-    async def test_delete_health_check_rejects_when_stable_id_cannot_be_resolved(self, wired_api):
-        docker_client, engine = wired_api
-        container, info = make_container(name="web", container_id="a" * 64)
-        docker_client.add_container(container, info)
-
-        # Make get_stable_identifier return None
-        original_get_stable = engine.get_stable_identifier
-        engine.get_stable_identifier = lambda info: None
-
-        with pytest.raises(HTTPException) as exc_info:
-            await delete_health_check(get_docker_client(), "web")
-
-        engine.get_stable_identifier = original_get_stable
-        assert exc_info.value.status_code == 500
-        assert "Unable to resolve container stable identifier" in exc_info.value.detail
-
-    async def test_add_health_check_handles_unexpected_error_in_config_manager(
-        self, wired_api, monkeypatch
-    ):
-        docker_client, _engine = wired_api
-        container, info = make_container(name="web", container_id="a" * 64)
-        docker_client.add_container(container, info)
-
-        # Mock config_manager.add_custom_health_check to raise an exception
-        def mock_add_raises(health_check):
-            raise ValueError("Unexpected config error")
-
-        monkeypatch.setitem(vars(config_manager), "add_custom_health_check", mock_add_raises)
-
-        with pytest.raises(ValueError, match="Unexpected config error"):
-            await add_health_check(
-                get_docker_client(),
-                HealthCheckConfig(container_id="web", check_type="tcp", tcp_port=8080),
-            )
-
-    async def test_get_health_check_handles_unexpected_error(self, wired_api, monkeypatch):
-        docker_client, _engine = wired_api
-        container, info = make_container(name="web", container_id="a" * 64)
-        docker_client.add_container(container, info)
-
-        # Mock config_manager.get_custom_health_check to raise an exception
-        def mock_get_raises(container_id):
-            raise ValueError("Unexpected config error")
-
-        monkeypatch.setitem(vars(config_manager), "get_custom_health_check", mock_get_raises)
-
-        with pytest.raises(ValueError, match="Unexpected config error"):
-            await get_health_check(get_docker_client(), "web")
-
-    async def test_delete_health_check_handles_unexpected_error(self, wired_api, monkeypatch):
-        docker_client, _engine = wired_api
-        container, info = make_container(name="web", container_id="a" * 64)
-        docker_client.add_container(container, info)
-        # A stored check, so the delete reaches remove_custom_health_check
-        config_manager.add_custom_health_check(
-            HealthCheckConfig(container_id="web", check_type="tcp", tcp_port=8080)
-        )
-
-        # Mock config_manager.remove_custom_health_check to raise an exception
-        def mock_remove_raises(container_id):
-            raise ValueError("Unexpected config error")
-
-        monkeypatch.setitem(vars(config_manager), "remove_custom_health_check", mock_remove_raises)
-
-        with pytest.raises(ValueError, match="Unexpected config error"):
-            await delete_health_check(get_docker_client(), "web")
-
-    async def test_add_health_check_rejects_when_monitoring_engine_not_initialized(
-        self, monkeypatch, docker_client
-    ):
-        docker_client_val = docker_client
-        container, info = make_container(name="web", container_id="a" * 64)
-        docker_client_val.add_container(container, info)
-
-        # Set docker_client but not monitoring_engine
-        monkeypatch.setattr("app.api.state.docker_client", docker_client_val)
-        monkeypatch.setattr("app.api.state.monitoring_engine", None)
-
-        with pytest.raises(HTTPException) as exc_info:
-            await add_health_check(
-                get_docker_client(),
-                HealthCheckConfig(container_id="web", check_type="tcp", tcp_port=8080),
-            )
+            await calls[route]()
 
         assert exc_info.value.status_code == 500
-        assert "Unable to resolve container stable identifier" in exc_info.value.detail
-
-    async def test_get_health_check_rejects_when_monitoring_engine_not_initialized(
-        self, monkeypatch, docker_client
-    ):
-        docker_client_val = docker_client
-        container, info = make_container(name="web", container_id="a" * 64)
-        docker_client_val.add_container(container, info)
-
-        # Set docker_client but not monitoring_engine
-        monkeypatch.setattr("app.api.state.docker_client", docker_client_val)
-        monkeypatch.setattr("app.api.state.monitoring_engine", None)
-
-        with pytest.raises(HTTPException) as exc_info:
-            await get_health_check(get_docker_client(), "web")
-
-        assert exc_info.value.status_code == 500
-        assert "Unable to resolve container stable identifier" in exc_info.value.detail
-
-    async def test_delete_health_check_rejects_when_monitoring_engine_not_initialized(
-        self, monkeypatch, docker_client
-    ):
-        docker_client_val = docker_client
-        container, info = make_container(name="web", container_id="a" * 64)
-        docker_client_val.add_container(container, info)
-
-        # Set docker_client but not monitoring_engine
-        monkeypatch.setattr("app.api.state.docker_client", docker_client_val)
-        monkeypatch.setattr("app.api.state.monitoring_engine", None)
-
-        with pytest.raises(HTTPException) as exc_info:
-            await delete_health_check(get_docker_client(), "web")
-
-        assert exc_info.value.status_code == 500
-        assert "Unable to resolve container stable identifier" in exc_info.value.detail
+        assert detail in exc_info.value.detail
 
 
 INVALID_CHECKS = [
@@ -464,11 +287,6 @@ INVALID_CHECKS = [
 
 
 class TestHealthCheckValidation:
-    @pytest.mark.parametrize(("fields", "expected"), INVALID_CHECKS)
-    def test_model_rejects_check_missing_required_field(self, fields, expected):
-        with pytest.raises(ValidationError, match=expected):
-            HealthCheckConfig(container_id="web", **fields)
-
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("fields", "expected"), INVALID_CHECKS)
     async def test_post_returns_422_and_stores_nothing(self, wired_api, fields, expected):

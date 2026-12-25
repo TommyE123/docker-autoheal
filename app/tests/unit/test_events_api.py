@@ -9,7 +9,7 @@ risks clearing a real installation's event history.
 
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -80,32 +80,12 @@ def test_events_api_preserves_legacy_naive_timestamp_text(isolated_config_manage
     assert events[0]["timestamp"] == naive_timestamp
 
 
-def test_get_events_failure_propagates(isolated_config_manager, monkeypatch):
-    def explode(*_args, **_kwargs):
-        raise RuntimeError("event log unreadable")
-
-    monkeypatch.setattr(isolated_config_manager, "get_events", explode)
-
-    with pytest.raises(RuntimeError, match="event log unreadable"):
-        asyncio.run(get_events())
-
-
-def test_clear_events_failure_propagates(isolated_config_manager, monkeypatch):
-    def explode(*_args, **_kwargs):
-        raise RuntimeError("event log locked")
-
-    monkeypatch.setattr(isolated_config_manager, "clear_events", explode)
-
-    with pytest.raises(RuntimeError, match="event log locked"):
-        asyncio.run(clear_events())
-
-
 def _seed(manager, *specs):
     """Add one event per ``(container_name, event_type)`` pair, oldest first."""
     for index, (name, event_type) in enumerate(specs):
         manager.add_event(
             AutoHealEvent(
-                timestamp=datetime(2024, 1, 1, 12, index, tzinfo=UTC),
+                timestamp=datetime(2024, 1, 1, 12, tzinfo=UTC) + timedelta(minutes=index),
                 container_id=f"id-{index}",
                 container_name=name,
                 event_type=event_type,
@@ -201,6 +181,14 @@ def test_no_filters_returns_the_most_recent_events_up_to_limit(isolated_config_m
     events = asyncio.run(get_events(limit=2))
 
     assert [e["container_name"] for e in events] == ["b", "c"]
+
+
+def test_default_limit_is_the_most_recent_100_events(isolated_config_manager):
+    _seed(isolated_config_manager, *[("web", "restart")] * 101)
+
+    events = asyncio.run(get_events())
+
+    assert [e["restart_count"] for e in events] == list(range(1, 101))
 
 
 @pytest.mark.asyncio
