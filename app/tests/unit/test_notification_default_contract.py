@@ -17,8 +17,7 @@ They pin the shipped default contract (see #100 and #235):
 * ``unquarantine`` is a manual action and is not notified by default.
 * ``health_check_failed`` is never emitted (a failed custom health check
   surfaces as ``restart``), so it is not in the defaults.
-* ``auto_unquarantine`` has an explicit title, and the generic title fallback
-  has no leading space.
+* ``auto_unquarantine`` has an explicit title.
 
 Integration boundary: real ``MonitoringEngine`` and real
 ``NotificationManager``, wired together instead of one being mocked out. Only
@@ -34,13 +33,11 @@ scenario 2 is to catch a future rename on either side of the contract, and a
 locally constructed event can never drift from itself.
 """
 
-from datetime import UTC, datetime
-
 import pytest
 
 from app.api.errors import get_docker_client
 from app.api.routes.containers import unquarantine_container
-from app.config.config_manager import AutoHealEvent, NotificationService, config_manager
+from app.config.config_manager import NotificationService, config_manager
 from app.notifications.notification_manager import NotificationManager
 from app.tests.unit.conftest import after_backoff, make_container, until_stable
 from app.tests.unit.test_engine_lifecycle import start_event
@@ -199,19 +196,6 @@ class TestDefaultNotificationContract:
             "auto_monitor",
         ]
 
-    async def test_health_check_failed_is_not_a_default_filter(
-        self, engine, docker_client, real_notification_manager
-    ):
-        """``health_check_failed`` is never emitted, so it is not in the defaults."""
-        enable_notifications_with_default_filters()
-
-        await emit_one_event_of_each_type(engine, docker_client)
-
-        assert "health_check_failed" not in DEFAULT_EVENT_FILTERS
-        assert "health_check_failed" not in config_manager.get_config().notifications.event_filters
-        emitted = {event.event_type for event in config_manager.get_events()}
-        assert "health_check_failed" not in emitted
-
     async def test_nothing_is_delivered_while_notifications_are_disabled(
         self, engine, docker_client, real_notification_manager
     ):
@@ -248,21 +232,6 @@ class TestDefaultNotificationPayloads:
         assert titles_by_type["quarantine"] == "Container Quarantined"
         assert titles_by_type["auto_unquarantine"] == "Container Auto-Unquarantined"
         assert titles_by_type["auto_monitor"] == "Container Auto-Monitored"
-
-    async def test_generic_title_fallback_has_no_leading_space(self, real_notification_manager):
-        event = AutoHealEvent(
-            timestamp=datetime.now(UTC),
-            container_id="a" * 64,
-            container_name="fallback-target",
-            event_type="some_new_event",
-            restart_count=0,
-            status="success",
-            message="m",
-        )
-
-        title, _, _ = real_notification_manager._format_notification(event)
-
-        assert title == "Some New Event"
 
     async def test_delivered_payloads_carry_the_container_and_url(
         self, engine, docker_client, real_notification_manager

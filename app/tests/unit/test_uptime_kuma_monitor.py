@@ -12,7 +12,7 @@ depends on real timing.
 import asyncio
 import logging
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, create_autospec
 
 import pytest
 
@@ -38,6 +38,13 @@ def _add_mapping(container_id: str, monitor_friendly_name: str):
         UptimeKumaMapping(container_id=container_id, monitor_friendly_name=monitor_friendly_name)
     )
     config_manager.update_config(config)
+
+
+def _patch_client(monkeypatch, client: object) -> MagicMock:
+    """Make the monitor build ``client``; a wrong constructor call raises and calls are recorded."""
+    client_class = create_autospec(UptimeKumaClient, return_value=client)
+    monkeypatch.setattr(uptime_kuma_monitor_module, "UptimeKumaClient", client_class)
+    return client_class
 
 
 def _install_client(monitor: UptimeKumaMonitor, fake_client: FakeUptimeKumaClient) -> None:
@@ -67,29 +74,42 @@ class TestStart:
         assert monitor.client is None
         assert monitor._running is False
 
-    async def test_enabled_but_unconfigured_leaves_client_unset(self):
+    @pytest.mark.parametrize(
+        ("server_url", "api_token"),
+        [("", ""), ("http://kuma.example", ""), ("", "token")],
+        ids=["neither", "url-only", "token-only"],
+    )
+    async def test_enabled_but_unconfigured_leaves_client_unset(
+        self, monkeypatch, server_url, api_token
+    ):
         config = config_manager.get_config()
         config.uptime_kuma.enabled = True
+        config.uptime_kuma.server_url = server_url
+        config.uptime_kuma.api_token = api_token
         config_manager.update_config(config)
+        client_class = _patch_client(monkeypatch, FakeUptimeKumaClient())
         monitor = UptimeKumaMonitor()
 
         await monitor.start()
 
+        client_class.assert_not_called()
         assert monitor.client is None
         assert monitor._running is False
 
     async def test_successful_connect_builds_cache_and_starts_loop(self, monkeypatch):
         _enable_uptime_kuma()
+        config = config_manager.get_config()
+        config.uptime_kuma.username = "user"
+        config_manager.update_config(config)
         fake_client = FakeUptimeKumaClient(
             connect_result=True, monitors=[{"friendly_name": "web", "status": 1}]
         )
-        monkeypatch.setattr(
-            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: fake_client
-        )
+        client_class = _patch_client(monkeypatch, fake_client)
         monitor = UptimeKumaMonitor()
 
         await monitor.start()
 
+        client_class.assert_called_once_with("http://kuma.example", "token", "user")
         assert monitor.client is fake_client
         assert monitor._monitor_cache == {"web": {"friendly_name": "web", "status": 1}}
         assert monitor._running is True
@@ -101,9 +121,7 @@ class TestStart:
     async def test_failed_connect_does_not_start_loop(self, monkeypatch):
         _enable_uptime_kuma()
         fake_client = FakeUptimeKumaClient(connect_result=False)
-        monkeypatch.setattr(
-            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: fake_client
-        )
+        _patch_client(monkeypatch, fake_client)
         monitor = UptimeKumaMonitor()
 
         await monitor.start()
@@ -121,9 +139,7 @@ class TestStart:
         fake_client = FakeUptimeKumaClient(
             connect_result=False, monitors=[{"friendly_name": "Web", "status": 0}]
         )
-        monkeypatch.setattr(
-            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: fake_client
-        )
+        _patch_client(monkeypatch, fake_client)
         monitor = UptimeKumaMonitor()
         await monitor.start()
 
@@ -143,9 +159,7 @@ class TestStart:
             return False
 
         client_a.connect = _connect_a
-        monkeypatch.setattr(
-            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: client_a
-        )
+        _patch_client(monkeypatch, client_a)
 
         await monitor.start()
 
@@ -158,10 +172,7 @@ class TestStart:
         _enable_uptime_kuma()
         first = FakeUptimeKumaClient(connect_result=True)
         second = FakeUptimeKumaClient(connect_result=True)
-        clients = iter([first, second])
-        monkeypatch.setattr(
-            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: next(clients)
-        )
+        _patch_client(monkeypatch, first).side_effect = [first, second]
         monitor = UptimeKumaMonitor()
 
         await monitor.start()
@@ -193,7 +204,7 @@ class TestStart:
             monitor.client = cast("UptimeKumaClient", newer)
 
         previous.close = _suspended_close
-        monkeypatch.setattr(uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: first)
+        _patch_client(monkeypatch, first)
 
         await monitor.start()
 
@@ -209,9 +220,7 @@ class TestStart:
             raise RuntimeError("close failed")
 
         fake_client.close = _failing_close
-        monkeypatch.setattr(
-            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: fake_client
-        )
+        _patch_client(monkeypatch, fake_client)
         monitor = UptimeKumaMonitor()
 
         await monitor.start()  # must not raise
@@ -227,9 +236,7 @@ class TestStart:
             raise RuntimeError("boom")
 
         fake_client.connect = _raise
-        monkeypatch.setattr(
-            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: fake_client
-        )
+        _patch_client(monkeypatch, fake_client)
         monitor = UptimeKumaMonitor()
 
         await monitor.start()  # must not raise
@@ -243,9 +250,7 @@ class TestStart:
         fake_client = FakeUptimeKumaClient(
             connect_result=True, get_all_monitors_error=RuntimeError("boom")
         )
-        monkeypatch.setattr(
-            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: fake_client
-        )
+        _patch_client(monkeypatch, fake_client)
         monitor = UptimeKumaMonitor()
         monitor._refresh_monitor_cache = fake_client.get_all_monitors  # type: ignore[method-assign]
 
@@ -281,9 +286,7 @@ class TestStop:
     async def test_stop_cancels_running_task(self, monkeypatch):
         _enable_uptime_kuma()
         fake_client = FakeUptimeKumaClient(connect_result=True, monitors=[])
-        monkeypatch.setattr(
-            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: fake_client
-        )
+        _patch_client(monkeypatch, fake_client)
         monitor = UptimeKumaMonitor()
         await monitor.start()
         task = monitor._task
@@ -303,9 +306,7 @@ class TestStop:
         fake_client = FakeUptimeKumaClient(
             connect_result=True, monitors=[{"friendly_name": "Web", "status": 0}]
         )
-        monkeypatch.setattr(
-            uptime_kuma_monitor_module, "UptimeKumaClient", lambda *a, **k: fake_client
-        )
+        _patch_client(monkeypatch, fake_client)
         monitor = UptimeKumaMonitor()
         await monitor.start()
         await monitor.stop()
@@ -415,23 +416,6 @@ class TestUpdateStatusCache:
 
         assert monitor._container_status_cache == {}
         assert fake_client.get_all_monitors_calls == 0
-
-    async def test_caches_status_for_each_mapping(self):
-        _add_mapping("web", "Web Monitor")
-        _add_mapping("db", "DB Monitor")
-        monitor = UptimeKumaMonitor()
-        fake_client = FakeUptimeKumaClient(
-            monitors=[
-                {"friendly_name": "Web Monitor", "status": 1},
-                {"friendly_name": "DB Monitor", "status": 0},
-            ]
-        )
-        _install_client(monitor, fake_client)
-
-        await monitor._update_status_cache()
-
-        assert monitor._container_status_cache == {"web": 1, "db": 0}
-        assert fake_client.get_all_monitors_calls == 1
 
     async def test_fetches_metrics_once_regardless_of_mapping_count(self):
         """Regression test for #94: N mapped containers must not cause N /metrics fetches."""
@@ -1046,25 +1030,39 @@ class TestShouldRestartFromUptimeKuma:
 
 @pytest.mark.asyncio
 class TestMonitoringLoop:
-    async def test_calls_update_status_cache_each_iteration_until_stopped(self, monkeypatch):
+    async def test_refreshes_ahead_of_each_check_and_resyncs_after_an_error(self, monkeypatch):
+        """Each refresh is 20% of the interval ahead of its check; an error restarts the schedule."""
+        config = config_manager.get_config()
+        config.monitor.interval_seconds = 50
+        config_manager.update_config(config)
         monitor = UptimeKumaMonitor()
         monitor._running = True
-        calls = []
+        now = 1000.0
+        delays: list[float] = []
+        # (seconds each refresh takes, error it raises); the last one stops the loop
+        refreshes = iter([(5, None), (100, RuntimeError("transient failure")), (0, None)])
 
-        async def fake_sleep(_delay):
-            return None
+        async def fake_sleep(delay):
+            nonlocal now
+            delays.append(delay)
+            now += delay
 
         async def fake_update():
-            calls.append(1)
-            if len(calls) >= 2:
-                monitor._running = False
+            nonlocal now
+            duration, error = next(refreshes)
+            now += duration
+            if error:
+                raise error
+            monitor._running = len(delays) < 3
 
+        monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: now)
         monkeypatch.setattr(asyncio, "sleep", fake_sleep)
         monkeypatch.setattr(monitor, "_update_status_cache", fake_update)
 
         await monitor._monitoring_loop()
 
-        assert len(calls) == 2
+        # Without the resync the third sleep would be 0, as the second check is long overdue
+        assert delays == [40, 45, 40]
 
     async def test_loop_error_is_logged_with_a_traceback(self, monkeypatch, caplog):
         monitor = UptimeKumaMonitor()
@@ -1136,24 +1134,3 @@ class TestMonitoringLoop:
         release.set()
         await asyncio.wait({task}, timeout=5)
         assert task.cancelled()
-
-    async def test_error_in_update_status_cache_is_logged_and_loop_continues(self, monkeypatch):
-        monitor = UptimeKumaMonitor()
-        monitor._running = True
-        attempts = []
-
-        async def fake_sleep(_delay):
-            return None
-
-        async def flaky_update():
-            attempts.append(1)
-            if len(attempts) == 1:
-                raise RuntimeError("transient failure")
-            monitor._running = False
-
-        monkeypatch.setattr(asyncio, "sleep", fake_sleep)
-        monkeypatch.setattr(monitor, "_update_status_cache", flaky_update)
-
-        await monitor._monitoring_loop()
-
-        assert len(attempts) == 2

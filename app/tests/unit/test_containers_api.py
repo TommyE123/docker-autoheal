@@ -75,40 +75,88 @@ def test_stable_id_from_info(info, expected):
 
 @pytest.mark.asyncio
 class TestListContainers:
-    async def test_returns_container_info_with_default_fields(self, wired_api):
-        docker_client, _engine = wired_api
-        container, info = make_container(name="web")
-        docker_client.add_container(container, info)
-
-        result = await list_containers(get_docker_client())
-
-        assert len(result) == 1
-        assert result[0].name == "web"
-        assert result[0].monitored is True
-        assert result[0].quarantined is False
-        # Uptime-Kuma integration is disabled by default.
-        assert result[0].uptime_kuma_status == 5
-
-    async def test_reports_uptime_kuma_status_when_mapped(self, wired_api):
+    async def test_returns_a_full_row_for_each_inspectable_container(self, wired_api, monkeypatch):
         docker_client, engine = wired_api
-        container, info = make_container(name="web")
-        docker_client.add_container(container, info)
+        web = make_container(
+            name="web", container_id="a" * 64, stable_id="web-id", health={"status": "unhealthy"}
+        )
+        vanished, _ = make_container(name="vanished", container_id="b" * 64)
+        other = make_container(name="other", container_id="c" * 64, labels={"tier": "db"})
+        job = make_container(
+            name="job", container_id="d" * 64, status="exited", stable_id="job-id", exit_code=1
+        )
+        docker_client.add_container(*web)
+        # Listed but no longer inspectable, ahead of rows that must still be returned
+        docker_client._containers.append(vanished)
+        docker_client.add_container(*other)
+        docker_client.add_container(*job)
+        inspect = MagicMock(wraps=docker_client.get_container_info)
+        monkeypatch.setattr(docker_client, "get_container_info", inspect)
+
         config = config_manager.get_config()
         config.uptime_kuma.enabled = True
         config.uptime_kuma_mappings = [
-            UptimeKumaMapping(container_id="web", monitor_friendly_name="Web Monitor")
+            UptimeKumaMapping(container_id="web-id", monitor_friendly_name="Web Monitor"),
+            UptimeKumaMapping(container_id="job-id", monitor_friendly_name="Job Monitor"),
         ]
         config_manager.update_config(config)
+        statuses = {"web-id": 1, "job-id": 0}
         engine.uptime_kuma_monitor = MagicMock()
-        engine.uptime_kuma_monitor.is_container_mapped.return_value = True
-        engine.uptime_kuma_monitor.get_container_status.return_value = 1  # up
+        engine.uptime_kuma_monitor.is_container_mapped.side_effect = statuses.__contains__
+        engine.uptime_kuma_monitor.get_container_status.side_effect = statuses.get
+
+        def row(info, **expected):
+            copied = ("name", "image", "status", "state", "labels", "health")
+            return {
+                **{key: info[key] for key in copied},
+                "restart_count": 0,
+                "quarantined": False,
+                **expected,
+            }
+
+        rows = [
+            row(
+                web[1],
+                id="a" * 12,
+                stable_id="web-id",
+                monitored=True,
+                uptime_kuma_status=1,
+                uptime_kuma_monitor_name="Web Monitor",
+            ),
+            row(
+                other[1],
+                id="c" * 12,
+                stable_id="other",
+                monitored=False,
+                uptime_kuma_status=None,
+                uptime_kuma_monitor_name=None,
+            ),
+            row(
+                job[1],
+                id="d" * 12,
+                stable_id="job-id",
+                monitored=True,
+                uptime_kuma_status=0,
+                uptime_kuma_monitor_name="Job Monitor",
+            ),
+        ]
+
+        everything = await list_containers(get_docker_client(), include_stopped=True)
+        running = await list_containers(get_docker_client())
+
+        assert [r.model_dump() for r in everything] == rows
+        # Stopped containers are left out unless asked for
+        assert [r.model_dump() for r in running] == rows[:2]
+        # The listing has only just inspected each container
+        assert all(c.kwargs == {"refresh": False} for c in inspect.call_args_list)
+
+    async def test_reports_disabled_status_when_uptime_kuma_is_off(self, wired_api):
+        docker_client, _engine = wired_api
+        docker_client.add_container(*make_container(name="web"))
 
         result = await list_containers(get_docker_client())
 
-        assert result[0].uptime_kuma_status == 1
-        assert result[0].uptime_kuma_monitor_name == "Web Monitor"
-        # The stable ID is exposed so the UI can match mappings, which are stored under it
-        assert result[0].stable_id == "web"
+        assert result[0].uptime_kuma_status == 5
 
     async def test_reports_unknown_status_when_uptime_kuma_monitor_not_initialized(self, wired_api):
         docker_client, engine = wired_api
@@ -173,17 +221,6 @@ class TestListContainers:
 
         assert result[0].uptime_kuma_status == 1
         assert result[0].uptime_kuma_monitor_name is None
-
-    async def test_skips_containers_docker_could_not_inspect(self, wired_api):
-        docker_client, _engine = wired_api
-        # Registered with the client but with no info recorded, mirroring a
-        # container that disappeared between listing and inspection.
-        container, _info = make_container(name="vanished")
-        docker_client._containers.append(container)
-
-        result = await list_containers(get_docker_client())
-
-        assert result == []
 
     @pytest.mark.parametrize("include_stopped", [True, False])
     async def test_listing_asks_docker_to_raise_instead_of_returning_an_empty_list(

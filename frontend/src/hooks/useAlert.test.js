@@ -78,4 +78,46 @@ describe("useAlert", () => {
 
     expect(result.current.alert).toBeNull();
   });
+
+  it.each([
+    ["replaced by a newer one", () => {}],
+    ["cleared and followed by another", (hook) => hook.clearAlert()],
+  ])(
+    "does not let the timer of an alert that was %s close the newer alert",
+    (_name, between) => {
+      const { result } = renderHook(() => useAlert());
+
+      act(() => {
+        result.current.showAlert("danger", "Old");
+      });
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      act(() => {
+        between(result.current);
+        result.current.showAlert("danger", "New");
+      });
+      // Past the old alert's 5 seconds, short of the new one's
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+
+      expect(result.current.alert).toEqual({
+        variant: "danger",
+        message: "New",
+      });
+    },
+  );
+
+  it("cancels the pending timer on unmount", () => {
+    const { result, unmount } = renderHook(() => useAlert());
+    act(() => {
+      result.current.showAlert("success", "Saved");
+    });
+    expect(vi.getTimerCount()).toBe(1);
+
+    unmount();
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
