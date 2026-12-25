@@ -17,6 +17,7 @@ name-first layout.
 import asyncio
 from typing import Any
 
+import aiohttp
 import pytest
 
 from app.config.config_manager import UptimeKumaMapping, config_manager
@@ -135,6 +136,16 @@ class TestConnect:
         call = session.get_calls[0]
         assert call["headers"] == {"Authorization": client.auth_header}
         assert "auth" not in call
+
+    async def test_requests_the_metrics_path_with_a_ten_second_timeout(self, monkeypatch):
+        session = _patch_session(monkeypatch, response=_FakeResponse(200, METRICS_TEXT))
+        client = UptimeKumaClient("http://kuma.example/", "token")
+
+        await client.connect()
+
+        call = session.get_calls[0]
+        assert call["url"] == "http://kuma.example/metrics"
+        assert call["timeout"] == aiohttp.ClientTimeout(total=10)
 
     async def test_returns_true_when_monitor_status_present(self, monkeypatch):
         """Accept a successful response containing monitor status metrics."""

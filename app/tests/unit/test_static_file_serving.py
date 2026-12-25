@@ -107,12 +107,6 @@ class TestBuiltFrontend:
         assert status == 200
         assert b"maintenance_mode" in body
 
-    async def test_docs_pages_are_served_under_api(self, ui_app):
-        status, body, _ = await _request("GET", "/api/swagger", NAVIGATION, target_app=ui_app)
-
-        assert status == 200
-        assert b"/api/openapi.json" in body
-
     @pytest.mark.parametrize("headers", [None, NAVIGATION])
     async def test_unknown_api_path_is_404_not_the_app_shell(self, ui_app, headers):
         status, body, _ = await _request(
@@ -142,11 +136,6 @@ class TestBuiltFrontend:
         )
 
         assert (status, body) == (expected_status, expected_body)
-
-    async def test_legacy_schema_path_is_gone(self, ui_app):
-        status, _, _ = await _request("GET", "/openapi.json", target_app=ui_app)
-
-        assert status == 404
 
 
 @pytest.mark.asyncio

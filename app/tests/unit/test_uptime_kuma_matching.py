@@ -6,6 +6,9 @@ normalization, since a wrong auto-mapping could cause AutoHeal to act on
 the wrong container.
 """
 
+import itertools
+import random
+
 from app.uptime_kuma.matching import (
     ContainerNameInfo,
     MonitorInfo,
@@ -39,6 +42,9 @@ class TestNormalizeName:
         ]
         normalized = {normalize_name(v) for v in variants}
         assert len(normalized) == 1
+
+    def test_leading_and_trailing_separators_are_trimmed(self):
+        assert normalize_name(" -_Radarr_- ") == "radarr"
 
 
 class TestMatchUptimeKumaMonitors:
@@ -292,3 +298,52 @@ class TestParsedMonitorsReachTheMatcher:
 
         assert len(monitors) == 2
         assert result == []
+
+
+# Names that collide after normalization, stable IDs that collide as Compose replicas do.
+_NAMES = ["web", "Web", "web_1", "web-1", "db", "cache", "proxy"]
+_CONTAINER_POOL = list(
+    itertools.product(["s1", "s2", "s3", "s4", "s5", "s6"], _NAMES, [None, "web", "db", "proxy"])
+)
+
+
+def _pairs(results) -> list[tuple[str, str]]:
+    return sorted((r["container_id"], r["monitor_friendly_name"]) for r in results)
+
+
+def _assert_matching_is_safe(seed: int) -> None:
+    rng = random.Random(seed)  # noqa: S311 - reproducible test inputs, not security
+    containers = [_container(*rng.choice(_CONTAINER_POOL)) for _ in range(rng.randint(0, 5))]
+    monitors = [_monitor(rng.choice(_NAMES)) for _ in range(rng.randint(0, 5))]
+    case = f"seed={seed} containers={containers} monitors={monitors}"
+
+    pairs = _pairs(match_uptime_kuma_monitors(containers, monitors))
+
+    stable_ids = [c["stable_id"] for c in containers]
+    docker_names = [normalize_name(c["name"]) for c in containers]
+    monitor_names = [normalize_name(m["friendly_name"]) for m in monitors]
+    assert len({stable_id for stable_id, _ in pairs}) == len(pairs), case
+    assert len({monitor for _, monitor in pairs}) == len(pairs), case
+    for stable_id, monitor in pairs:
+        norm = normalize_name(monitor)
+        assert monitor_names.count(norm) == 1, case
+        # The monitor names this container, and a Docker name outranks a Compose service.
+        own = [c for c in containers if c["stable_id"] == stable_id]
+        own_names = [normalize_name(c["name"]) for c in own]
+        own_services = [normalize_name(c.get("compose_service") or "") for c in own]
+        assert norm in own_names or (norm in own_services and norm not in docker_names), case
+        assert docker_names.count(norm) <= 1, case
+    for stable_id, name in zip(stable_ids, docker_names, strict=True):
+        unique = stable_ids.count(stable_id) == docker_names.count(name) == 1
+        if unique and monitor_names.count(name) == 1:
+            assert (stable_id, monitors[monitor_names.index(name)]["friendly_name"]) in pairs, case
+
+    shuffled = match_uptime_kuma_monitors(
+        rng.sample(containers, len(containers)), rng.sample(monitors, len(monitors))
+    )
+    assert _pairs(shuffled) == pairs, case
+
+
+def test_matching_stays_safe_on_generated_inputs():
+    for seed in range(2000):
+        _assert_matching_is_safe(seed)
