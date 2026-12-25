@@ -666,6 +666,7 @@ class TestRestartBackoff:
     ):
         update_config(lambda c: setattr(c.restart, "cooldown_seconds", 0))
         update_config(lambda c: setattr(c.restart, "max_restarts", 10))
+        update_config(lambda c: setattr(c.restart.backoff, "multiplier", 3.0))
         container, info = make_container(name="web")
         docker_client.add_container(container, info)
         docker_client.restart_results["web"] = False
@@ -677,9 +678,9 @@ class TestRestartBackoff:
             elapse_backoff(engine, "web")
             await engine._handle_container_restart(container, info, "unhealthy")
 
-        assert delays == pytest.approx([10, 20, 40], abs=1)
+        assert delays == pytest.approx([10, 30, 90], abs=1)
         assert docker_client.restart_calls == ["web"] * 3
-        assert engine._recovery.backoff_delays["web"] == 80
+        assert engine._recovery.backoff_delays["web"] == 270
 
     async def test_backoff_is_skipped_when_disabled(
         self, engine, docker_client, recorded_sleeps, update_config
