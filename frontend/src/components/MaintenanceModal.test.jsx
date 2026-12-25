@@ -29,6 +29,17 @@ describe("MaintenanceModal", () => {
     expect(screen.getByText("00:00:08")).toBeInTheDocument();
   });
 
+  it("shows hours and minutes of a long maintenance window", () => {
+    const elapsedSeconds = 2 * 3600 + 3 * 60 + 4;
+    const startTime = new Date(
+      Date.now() - elapsedSeconds * 1000,
+    ).toISOString();
+
+    render(<MaintenanceModal show startTime={startTime} onDismiss={vi.fn()} />);
+
+    expect(screen.getByText("02:03:04")).toBeInTheDocument();
+  });
+
   it("calls onDismiss when the exit button is clicked", async () => {
     vi.useRealTimers();
     const user = userEvent.setup();

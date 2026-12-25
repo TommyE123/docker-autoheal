@@ -12,25 +12,77 @@ const baseConfig = {
 };
 
 describe("useConfigValidation", () => {
+  // Each case trips at most one rule, on one side of its threshold.
+  const configWith = (interval, restart) => ({
+    monitor: { interval_seconds: interval },
+    restart: { ...baseConfig.restart, ...restart },
+  });
+
   it.each([
-    [2, "Very short monitoring interval"],
-    [600, "Very long monitoring interval"],
-  ])(
-    "warns about a monitoring interval of %ss",
-    (intervalSeconds, expectedMessage) => {
-      const config = {
-        ...baseConfig,
-        monitor: { interval_seconds: intervalSeconds },
-      };
-      const { validateTimingConfiguration } = useConfigValidation(config);
+    [
+      "cooldown window",
+      10,
+      { cooldown_seconds: 40, max_restarts_window_seconds: 119 },
+      "3 restarts with 40s cooldown",
+    ],
+    [
+      "monitoring window",
+      40,
+      { max_restarts_window_seconds: 119 },
+      "3 monitoring cycles with 40s interval",
+    ],
+    [
+      "short restart window",
+      10,
+      { max_restarts_window_seconds: 59 },
+      "Short restart window",
+    ],
+    ["short monitoring interval", 4, {}, "Very short monitoring interval"],
+    [
+      "long monitoring interval",
+      301,
+      { max_restarts_window_seconds: 1000 },
+      "Very long monitoring interval",
+    ],
+  ])("applies the %s rule past its threshold", (_, interval, restart, text) => {
+    const result = useConfigValidation(
+      configWith(interval, restart),
+    ).validateTimingConfiguration();
 
-      const result = validateTimingConfiguration();
+    expect(result.isValid).toBe(false);
+    expect(result.errors).toEqual([expect.stringContaining(text)]);
+    expect(result.suggestions.length).toBeGreaterThan(0);
+  });
 
-      expect(result.isValid).toBe(false);
-      expect(result.errors.some((e) => e.includes(expectedMessage))).toBe(true);
-      expect(result.suggestions.length).toBeGreaterThan(0);
-    },
-  );
+  const slowBackoff = { initial_seconds: 100, multiplier: 3 };
+
+  it.each([
+    [
+      "a window equal to restarts times cooldown",
+      10,
+      { cooldown_seconds: 40, max_restarts_window_seconds: 120 },
+    ],
+    [
+      "a window equal to restarts times interval",
+      40,
+      { max_restarts_window_seconds: 120 },
+    ],
+    ["a 60s window", 10, { max_restarts_window_seconds: 60 }],
+    ["a 5s interval", 5, {}],
+    ["a 300s interval", 300, { max_restarts_window_seconds: 900 }],
+    ["disabled backoff", 30, { backoff: { ...slowBackoff, enabled: false } }],
+    [
+      "a backoff that does not grow",
+      30,
+      { backoff: { ...slowBackoff, enabled: true, multiplier: 1 } },
+    ],
+  ])("accepts %s", (_, interval, restart) => {
+    const { validateTimingConfiguration } = useConfigValidation(
+      configWith(interval, restart),
+    );
+
+    expect(validateTimingConfiguration().errors).toEqual([]);
+  });
 
   it("reports no errors for a well-formed configuration", () => {
     const { validateTimingConfiguration } = useConfigValidation(baseConfig);
@@ -39,20 +91,6 @@ describe("useConfigValidation", () => {
 
     expect(result.isValid).toBe(true);
     expect(result.errors).toHaveLength(0);
-  });
-
-  it("flags a restart window too small for the configured cooldown and restart count", () => {
-    const config = {
-      ...baseConfig,
-      restart: { ...baseConfig.restart, max_restarts_window_seconds: 5 },
-    };
-    const { validateTimingConfiguration } = useConfigValidation(config);
-
-    const result = validateTimingConfiguration();
-
-    expect(result.isValid).toBe(false);
-    expect(result.errors.some((e) => e.includes("too small"))).toBe(true);
-    expect(result.suggestions.length).toBeGreaterThan(0);
   });
 
   it("warns when exponential backoff would exceed the restart window", () => {

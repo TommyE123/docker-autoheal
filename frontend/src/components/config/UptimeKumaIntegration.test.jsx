@@ -14,7 +14,6 @@ describe("UptimeKumaIntegration", () => {
         onConfigChange={vi.fn()}
         onTestConnection={vi.fn()}
         onEnableIntegration={vi.fn()}
-        onDisableIntegration={vi.fn()}
         onAddMapping={vi.fn()}
         onDeleteMapping={vi.fn()}
         onShowDisableModal={vi.fn()}
@@ -40,7 +39,6 @@ describe("UptimeKumaIntegration", () => {
         onConfigChange={vi.fn()}
         onTestConnection={vi.fn()}
         onEnableIntegration={vi.fn()}
-        onDisableIntegration={vi.fn()}
         onAddMapping={vi.fn()}
         onDeleteMapping={vi.fn()}
         onShowDisableModal={onShowDisableModal}
@@ -68,7 +66,6 @@ describe("UptimeKumaIntegration", () => {
     onConfigChange: vi.fn(),
     onTestConnection: vi.fn(),
     onEnableIntegration: vi.fn(),
-    onDisableIntegration: vi.fn(),
     onAddMapping: vi.fn(),
     onDeleteMapping: vi.fn(),
     onShowDisableModal: vi.fn(),
