@@ -99,7 +99,12 @@ def test_mutation_updater_keeps_stale_result_and_badge_only_safeguards():
     assert '.status == \\"ahead\\"' in MUTATION_UPDATER
     assert 'all(. == \\"$BADGE_FILE\\")' in MUTATION_UPDATER
     assert "add-paths: .github/badges/mutation.json" in MUTATION_UPDATER
-    assert '[ "$files" = "$BADGE_FILE" ]' in MUTATION_UPDATER
+    # The badge-only guard must stop the step, and the merge stays bound to the exact head commit.
+    enable = _step_block(_job_block(MUTATION_UPDATER, "update"), "Enable auto-merge")
+    lines = [line.strip() for line in enable.splitlines()]
+    guard = next((line for line in lines if line.startswith('[ "$files" = "$BADGE_FILE" ]')), "")
+    assert "exit 1" in guard
+    assert 'gh pr merge "$PR" --auto --squash --match-head-commit "$SHA"' in lines
 
 
 def test_manifest_starts_from_the_actual_last_released_version():
@@ -182,22 +187,18 @@ def test_docker_publishing_targets_are_unchanged():
 
 
 def test_beta_job_only_keeps_beta_on_docker_hub_and_prunes_old_ghcr_beta_tags():
-    assert "type=raw,value=beta" in WORKFLOW
-    assert "type=raw,value=beta-{{sha}}" in WORKFLOW
-    assert "delete-tags:" in WORKFLOW
-    assert "beta-[0-9a-f]{7}" in WORKFLOW
-    assert "keep-n-tagged: 20" in WORKFLOW
-    assert "exclude-tags:" in WORKFLOW
-    assert "^beta$|^latest$" in WORKFLOW
-    assert "steps.meta-dockerhub.outputs.tags" in WORKFLOW
-    assert "steps.meta-ghcr.outputs.tags" in WORKFLOW
+    beta = _job_block(WORKFLOW, "beta-build")
+    # Exactly the beta tags, Docker Hub's then GHCR's: no latest and no release tag.
+    assert re.findall(r"type=raw,value=(\S+)", beta) == ["beta", "beta", "beta-{{sha}}"]
+    assert "steps.meta-dockerhub.outputs.tags" in beta
+    assert "steps.meta-ghcr.outputs.tags" in beta
 
-
-def test_release_please_uses_a_non_default_token_so_its_pr_gets_normal_checks():
-    # The default GITHUB_TOKEN is deliberately prevented by GitHub from
-    # triggering other workflow runs, so a Release PR authored with it never
-    # gets validate-title/unit-tests run and can never satisfy Protect Main.
-    assert "token: ${{ secrets.RELEASE_PLEASE_TOKEN }}" in WORKFLOW
+    # The cleanup deletes only old sha-tagged beta images; beta and latest are excluded.
+    cleanup = _step_block(beta, "Clean up old GHCR beta tags")
+    lines = [line.strip() for line in cleanup.splitlines()]
+    assert 'delete-tags: "^beta-[0-9a-f]{7}$"' in lines
+    assert "keep-n-tagged: 20" in lines
+    assert 'exclude-tags: "^beta$|^latest$"' in lines
 
 
 def test_weekly_workflow_is_dispatch_only_while_the_github_schedule_is_disabled():
@@ -215,10 +216,15 @@ def test_weekly_workflow_has_a_race_safe_concurrency_group():
 def test_weekly_workflow_matches_the_release_pr_by_repository_specific_characteristics():
     # Title/version is explicitly excluded as the selector since it changes
     # every release; match on the PR's stable, repository-specific shape.
-    assert '--base main --state open --label "autorelease: pending"' in AUTO_MERGE_WORKFLOW
-    assert '.headRefName == "release-please--branches--main"' in AUTO_MERGE_WORKFLOW
-    assert ".headRepositoryOwner.login == $owner" in AUTO_MERGE_WORKFLOW
-    assert ".headRepository.name == $repo" in AUTO_MERGE_WORKFLOW
+    step = _step_block(
+        _job_block(AUTO_MERGE_WORKFLOW, "auto-merge-release-pr"), "Find the Release Please PR"
+    )
+    lines = [line.strip() for line in step.splitlines()]
+    assert '--base main --state open --label "autorelease: pending"' in step
+    # Each condition is an `and`: an `or` would also match a PR from another owner or repo.
+    assert '.headRefName == "release-please--branches--main" and' in lines
+    assert ".headRepositoryOwner.login == $owner and" in lines
+    assert ".headRepository.name == $repo" in lines
 
 
 def test_weekly_workflow_does_not_match_on_author():
@@ -234,6 +240,12 @@ def test_weekly_workflow_fails_safely_on_multiple_matches_without_merging():
     assert 'count" -eq 1' in AUTO_MERGE_WORKFLOW
     assert "exit 1" in AUTO_MERGE_WORKFLOW
     assert "expected at most 1" in AUTO_MERGE_WORKFLOW
+    # Enabling auto-merge only runs when exactly one PR matched; otherwise it runs with no PR number.
+    enable = _step_block(
+        _job_block(AUTO_MERGE_WORKFLOW, "auto-merge-release-pr"),
+        "Enable auto-merge on the Release PR",
+    )
+    assert "if: steps.find.outputs.count == '1'" in [line.strip() for line in enable.splitlines()]
 
 
 def test_weekly_workflow_is_idempotent_when_auto_merge_already_enabled():
@@ -251,13 +263,29 @@ def test_weekly_workflow_delegates_to_native_auto_merge_only():
     assert "while" not in AUTO_MERGE_WORKFLOW
 
 
+def _without_comment_lines(text: str) -> str:
+    """The text with whole-line YAML comments removed, so commented-out config cannot match."""
+    return "".join(line + "\n" for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
 def _job_block(workflow: str, job: str) -> str:
     """Return the text of one top-level job, up to the next job or the end."""
     match = re.search(
         rf"^  {re.escape(job)}:\n(.*?)(?=^  \S|\Z)", workflow, re.MULTILINE | re.DOTALL
     )
     assert match, f"job {job!r} not found"
-    return match.group(1)
+    return _without_comment_lines(match.group(1))
+
+
+def _step_block(job: str, name: str) -> str:
+    """Return the text of one step of a job, up to the next step or the end of the job."""
+    match = re.search(
+        rf"^      - name: {re.escape(name)}\n(.*?)(?=^      - |\Z)",
+        job,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match, f"step {name!r} not found"
+    return _without_comment_lines(match.group(1))
 
 
 def test_weekly_workflow_uses_least_privilege_permissions():
@@ -267,30 +295,28 @@ def test_weekly_workflow_uses_least_privilege_permissions():
     job = _job_block(AUTO_MERGE_WORKFLOW, "auto-merge-release-pr")
     assert re.search(r"^    permissions: \{\}$", job, re.MULTILINE)
     assert not re.search(r"^\s*[\w-]+: (read|write)\b", job, re.MULTILINE)
-    # With no default-token permissions, the job only works on the PAT.
+    # With no default-token permissions, the job only works on the PAT. It must be the only
+    # GH_TOKEN the job binds, so no step can switch gh back to the default GITHUB_TOKEN.
     assert re.search(
         r"^      GH_TOKEN: \$\{\{ secrets\.RELEASE_PLEASE_TOKEN \}\}$", job, re.MULTILINE
     )
+    assert re.findall(r"^\s*GH_TOKEN: (.*)$", job, re.MULTILINE) == [
+        "${{ secrets.RELEASE_PLEASE_TOKEN }}"
+    ]
+    # The default token is not used anywhere in this workflow, in any job or step.
+    assert "secrets.GITHUB_TOKEN" not in AUTO_MERGE_WORKFLOW
 
 
 def test_release_please_job_holds_no_github_token_permissions():
     # The action authenticates with the RELEASE_PLEASE_TOKEN PAT, so the
-    # job grants the default token nothing.
+    # job grants the default token nothing. A Release PR opened with the
+    # default GITHUB_TOKEN never gets its validate-title or unit-tests runs.
     job = _job_block(WORKFLOW, "release-please")
     assert re.search(r"^    permissions: \{\}$", job, re.MULTILINE)
     assert not re.search(r"^\s*[\w-]+: (read|write)\b", job, re.MULTILINE)
     assert re.search(
         r"^          token: \$\{\{ secrets\.RELEASE_PLEASE_TOKEN \}\}$", job, re.MULTILINE
     )
-
-
-def test_weekly_workflow_enables_auto_merge_with_the_non_default_token():
-    # gh pr merge --auto authenticates via GH_TOKEN. The default
-    # GITHUB_TOKEN can have its resulting merge-completion push suppressed
-    # from triggering release-please.yml's own push trigger - the same
-    # class of problem release-please.yml itself was fixed for.
-    assert "GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}" in AUTO_MERGE_WORKFLOW
-    assert "GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}" not in AUTO_MERGE_WORKFLOW
 
 
 # Jobs that skip for a badge-only PR, per workflow. The smoke test has its own test below, and
