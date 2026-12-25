@@ -36,9 +36,14 @@ def test_dev_override_replaces_the_production_data_volume_with_its_own():
     # The base file mounts ./data (production config and labels). The override must replace that
     # list with ./data-dev (`!override`), not extend it, so the dev container never sees ./data.
     text = COMPOSE_DEV.read_text(encoding="utf-8")
-    volumes = re.search(r"^    volumes: !override\n((?:      - .*\n)+)", text, re.MULTILINE)
+    service = re.search(r"^  autoheal:\n(.*?)(?=^  \S|\Z)", text, re.MULTILINE | re.DOTALL)
+    assert service
+    volumes = re.search(
+        r"^    volumes: !override\n((?:      - .*\n)+)", service.group(1), re.MULTILINE
+    )
     assert volumes
     assert "      - ./data-dev:/data\n" in volumes.group(1)
+    assert not re.search(r"^      - \./data:", volumes.group(1), re.MULTILINE)
 
 
 def _bootstrap_script() -> str:

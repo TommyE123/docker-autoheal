@@ -102,7 +102,7 @@ def test_mutation_updater_keeps_stale_result_and_badge_only_safeguards():
     # The badge-only guard must stop the step, and the merge stays bound to the exact head commit.
     enable = _step_block(_job_block(MUTATION_UPDATER, "update"), "Enable auto-merge")
     lines = [line.strip() for line in enable.splitlines()]
-    guard = next((line for line in lines if '[ "$files" = "$BADGE_FILE" ]' in line), "")
+    guard = next((line for line in lines if line.startswith('[ "$files" = "$BADGE_FILE" ]')), "")
     assert "exit 1" in guard
     assert 'gh pr merge "$PR" --auto --squash --match-head-commit "$SHA"' in lines
 
@@ -263,24 +263,29 @@ def test_weekly_workflow_delegates_to_native_auto_merge_only():
     assert "while" not in AUTO_MERGE_WORKFLOW
 
 
+def _without_comment_lines(text: str) -> str:
+    """The text with whole-line YAML comments removed, so commented-out config cannot match."""
+    return "".join(line + "\n" for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
 def _job_block(workflow: str, job: str) -> str:
     """Return the text of one top-level job, up to the next job or the end."""
     match = re.search(
         rf"^  {re.escape(job)}:\n(.*?)(?=^  \S|\Z)", workflow, re.MULTILINE | re.DOTALL
     )
     assert match, f"job {job!r} not found"
-    return match.group(1)
+    return _without_comment_lines(match.group(1))
 
 
 def _step_block(job: str, name: str) -> str:
     """Return the text of one step of a job, up to the next step or the end of the job."""
     match = re.search(
-        rf"^      - name: {re.escape(name)}\n(.*?)(?=^      - name: |\Z)",
+        rf"^      - name: {re.escape(name)}\n(.*?)(?=^      - |\Z)",
         job,
         re.MULTILINE | re.DOTALL,
     )
     assert match, f"step {name!r} not found"
-    return match.group(1)
+    return _without_comment_lines(match.group(1))
 
 
 def test_weekly_workflow_uses_least_privilege_permissions():
@@ -292,6 +297,9 @@ def test_weekly_workflow_uses_least_privilege_permissions():
     assert not re.search(r"^\s*[\w-]+: (read|write)\b", job, re.MULTILINE)
     # With no default-token permissions, the job only works on the PAT. It must be the only
     # GH_TOKEN the job binds, so no step can switch gh back to the default GITHUB_TOKEN.
+    assert re.search(
+        r"^      GH_TOKEN: \$\{\{ secrets\.RELEASE_PLEASE_TOKEN \}\}$", job, re.MULTILINE
+    )
     assert re.findall(r"^\s*GH_TOKEN: (.*)$", job, re.MULTILINE) == [
         "${{ secrets.RELEASE_PLEASE_TOKEN }}"
     ]
