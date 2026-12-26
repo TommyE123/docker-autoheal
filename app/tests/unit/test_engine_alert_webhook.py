@@ -82,7 +82,8 @@ def webhook_server(engine, update_config, monkeypatch) -> Iterator[_WebhookServe
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setenv("no_proxy", "127.0.0.1")
     with _WebhookServer() as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        # ``shutdown()`` waits for the next poll, which is 0.5 s by default
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         url = f"http://127.0.0.1:{server.server_port}/hook?token=url-secret"
         update_config(lambda config: setattr(config.alerts, "webhook", url))
@@ -190,15 +191,24 @@ async def test_alert_is_successful_only_if_the_post_arrives(
 
 
 @pytest.mark.asyncio
-async def test_alert_failure_logs_only_the_exception_type(engine, monkeypatch, caplog):
+async def test_alert_failure_logs_only_the_exception_type(
+    engine, update_config, monkeypatch, caplog
+):
+    url = f"{WEBHOOK}/SECRETTOKEN"
+    update_config(lambda config: setattr(config.alerts, "webhook", url))
 
     def boom(*args, **kwargs):
-        raise ConnectionError(f"cannot reach {WEBHOOK}?token=secret")
+        # The message carries the configured URL and path, and a redirect target that differs
+        # from them.
+        raise RuntimeError(
+            f"Max retries exceeded with url: /moved/REDIRECTTOKEN (configured {url}, "
+            "path /hook/SECRETTOKEN)"
+        )
 
     monkeypatch.setattr("requests.post", boom)
 
     with caplog.at_level(logging.INFO):
         await engine._send_alert(_event())
 
-    assert "ConnectionError" in caplog.text
-    assert "secret" not in caplog.text
+    assert "Failed to send alert: RuntimeError" in caplog.text
+    assert "TOKEN" not in caplog.text

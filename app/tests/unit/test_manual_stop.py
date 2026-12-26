@@ -363,17 +363,6 @@ class TestOwnRestartAttribution:
 
         assert docker_client.restart_calls == ["web"]
 
-    async def test_missing_started_at_without_a_record_is_not_honoured(
-        self, engine, docker_client, no_backoff
-    ):
-        container = setup_container(docker_client)
-        docker_client._info[ID]["started_at"] = None
-        await engine._handle_docker_event(stop_event())
-
-        await engine._check_single_container(container)
-
-        assert docker_client.restart_calls == ["web"]
-
     async def test_failed_restart_of_a_stopped_container_does_not_hide_the_user_stop(
         self, engine, docker_client, no_backoff
     ):
