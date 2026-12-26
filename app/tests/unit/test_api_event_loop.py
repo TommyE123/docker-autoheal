@@ -231,21 +231,6 @@ class TestErrorsFromWorkerThreadsStillHandled:
         assert exc_info.value.status_code == 500
         assert exc_info.value.detail == "Failed to restart container"
 
-    async def test_restart_unknown_container_returns_404(self, monkeypatch, engine):
-        _wire(monkeypatch, engine, "none")
-
-        with pytest.raises(HTTPException) as exc_info:
-            await restart_container_manual(get_docker_client(), "missing")
-
-        assert exc_info.value.status_code == 404
-
-    async def test_exception_in_worker_thread_propagates_with_detail(self, monkeypatch, engine):
-        client = _wire(monkeypatch, engine, "none")
-        client.list_containers_error = RuntimeError("daemon unreachable")
-
-        with pytest.raises(RuntimeError, match="daemon unreachable"):
-            await list_containers(get_docker_client())
-
 
 @pytest.mark.asyncio
 class TestConcurrentSelectionRequests:

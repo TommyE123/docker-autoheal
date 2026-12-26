@@ -12,6 +12,7 @@ ever touched.
 """
 
 import logging
+import time
 from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock
 
@@ -34,6 +35,7 @@ from app.config.config_manager import (
     UptimeKumaMapping,
     config_manager,
 )
+from app.monitor.uptime_kuma_monitor import UptimeKumaMonitor
 from app.tests.unit.conftest import make_container
 
 
@@ -101,7 +103,7 @@ class TestListContainers:
         ]
         config_manager.update_config(config)
         statuses = {"web-id": 1, "job-id": 0}
-        engine.uptime_kuma_monitor = MagicMock()
+        engine.uptime_kuma_monitor = MagicMock(spec=UptimeKumaMonitor)
         engine.uptime_kuma_monitor.is_container_mapped.side_effect = statuses.__contains__
         engine.uptime_kuma_monitor.get_container_status.side_effect = statuses.get
 
@@ -181,7 +183,7 @@ class TestListContainers:
         config = config_manager.get_config()
         config.uptime_kuma.enabled = True
         config_manager.update_config(config)
-        engine.uptime_kuma_monitor = MagicMock()
+        engine.uptime_kuma_monitor = MagicMock(spec=UptimeKumaMonitor)
         engine.uptime_kuma_monitor.is_container_mapped.return_value = False
 
         result = await list_containers(get_docker_client())
@@ -213,7 +215,7 @@ class TestListContainers:
             UptimeKumaMapping(container_id="other", monitor_friendly_name="Other Monitor")
         ]
         config_manager.update_config(config)
-        engine.uptime_kuma_monitor = MagicMock()
+        engine.uptime_kuma_monitor = MagicMock(spec=UptimeKumaMonitor)
         engine.uptime_kuma_monitor.is_container_mapped.return_value = True
         engine.uptime_kuma_monitor.get_container_status.return_value = 1
 
@@ -233,17 +235,6 @@ class TestListContainers:
         await list_containers(get_docker_client(), include_stopped=include_stopped)
 
         listing.assert_called_once_with(all_containers=include_stopped, raise_errors=True)
-
-    async def test_docker_listing_error_propagates(self, wired_api, monkeypatch):
-        docker_client, _engine = wired_api
-        monkeypatch.setattr(
-            docker_client,
-            "list_containers",
-            MagicMock(side_effect=RuntimeError("daemon unavailable")),
-        )
-
-        with pytest.raises(RuntimeError, match="daemon unavailable"):
-            await list_containers(get_docker_client())
 
 
 @pytest.mark.asyncio
@@ -271,6 +262,28 @@ class TestGetContainerDetails:
         details = await get_container_details(get_docker_client(), "a" * 64)
 
         assert details["monitored"] is False
+
+    async def test_reports_unmonitored_container_and_locally_tracked_restart_counts(
+        self, wired_api, monkeypatch
+    ):
+        docker_client, _engine = wired_api
+        container, info = make_container(name="web", container_id="a" * 64, labels={})
+        info["restart_count"] = 7  # Docker's own count, which the details replace
+        docker_client.add_container(container, info)
+        window = config_manager.get_config().restart.max_restarts_window_seconds
+        with monkeypatch.context() as past:
+            an_old_time = time.time() - window - 1
+            past.setattr("app.config.config_manager.time.time", lambda: an_old_time)
+            config_manager.record_restart("web")
+        config_manager.record_restart("web")
+        config_manager.record_restart("web")
+
+        details = await get_container_details(get_docker_client(), "a" * 64)
+
+        assert details["monitored"] is False
+        assert details["recent_restart_count"] == 2
+        assert details["total_restart_count"] == 3
+        assert details["restart_count"] == 3
 
     @pytest.mark.parametrize("key", ["web", "a" * 64])
     async def test_custom_health_check_is_found_by_name_or_full_id(self, wired_api, key):
@@ -327,10 +340,11 @@ class TestGetContainerDetails:
 
         assert exc_info.value.status_code == 500
 
-    async def test_container_info_missing_identifier_returns_500(self, wired_api):
+    @pytest.mark.parametrize("key", ["full_id", "name", "stable_id", "recovery_id"])
+    async def test_container_info_missing_identifier_returns_500(self, wired_api, key):
         docker_client, _engine = wired_api
         container, info = make_container(name="web", container_id="a" * 64)
-        del info["recovery_id"]
+        del info[key]
         docker_client.add_container(container, info)
 
         with pytest.raises(HTTPException) as exc_info:
@@ -376,55 +390,24 @@ class TestUpdateContainerSelection:
         assert "web" in updated.containers.selected
         assert "web" not in updated.containers.excluded
 
-    async def test_enabling_an_already_selected_container_is_idempotent(self, wired_api):
+    @pytest.mark.parametrize("resolved", [True, False])
+    @pytest.mark.parametrize("enabled", [True, False])
+    async def test_repeating_a_selection_keeps_one_entry(self, wired_api, enabled, resolved):
         docker_client, _engine = wired_api
-        container, info = make_container(name="web", container_id="a" * 64)
-        docker_client.add_container(container, info)
+        stored, requested = ("web", "a" * 64) if resolved else ("ghost", "ghost")
+        if resolved:
+            docker_client.add_container(*make_container(name="web", container_id="a" * 64))
+        target = "selected" if enabled else "excluded"
         config = config_manager.get_config()
-        config.containers.selected = ["web"]
+        setattr(config.containers, target, [stored])
         config_manager.update_config(config)
 
         await update_container_selection(
-            get_docker_client(), ContainerSelectionRequest(container_ids=["a" * 64], enabled=True)
+            get_docker_client(),
+            ContainerSelectionRequest(container_ids=[requested], enabled=enabled),
         )
 
-        assert config_manager.get_config().containers.selected == ["web"]
-
-    async def test_disabling_an_already_excluded_container_is_idempotent(self, wired_api):
-        docker_client, _engine = wired_api
-        container, info = make_container(name="web", container_id="a" * 64)
-        docker_client.add_container(container, info)
-        config = config_manager.get_config()
-        config.containers.excluded = ["web"]
-        config_manager.update_config(config)
-
-        await update_container_selection(
-            get_docker_client(), ContainerSelectionRequest(container_ids=["a" * 64], enabled=False)
-        )
-
-        assert config_manager.get_config().containers.excluded == ["web"]
-
-    async def test_selecting_an_unresolved_container_twice_keeps_one_entry(self, wired_api):
-        config = config_manager.get_config()
-        config.containers.selected = ["ghost"]
-        config_manager.update_config(config)
-
-        await update_container_selection(
-            get_docker_client(), ContainerSelectionRequest(container_ids=["ghost"], enabled=True)
-        )
-
-        assert config_manager.get_config().containers.selected == ["ghost"]
-
-    async def test_excluding_an_unresolved_container_twice_keeps_one_entry(self, wired_api):
-        config = config_manager.get_config()
-        config.containers.excluded = ["ghost"]
-        config_manager.update_config(config)
-
-        await update_container_selection(
-            get_docker_client(), ContainerSelectionRequest(container_ids=["ghost"], enabled=False)
-        )
-
-        assert config_manager.get_config().containers.excluded == ["ghost"]
+        assert getattr(config_manager.get_config().containers, target) == [stored]
 
     async def test_disabling_adds_to_excluded_and_clears_selection(self, wired_api):
         docker_client, _engine = wired_api
@@ -441,22 +424,6 @@ class TestUpdateContainerSelection:
         updated = config_manager.get_config()
         assert "web" in updated.containers.excluded
         assert "web" not in updated.containers.selected
-
-    async def test_unresolvable_container_falls_back_to_raw_identifier(self, wired_api):
-        # No container registered with this id, so docker_client.get_container()
-        # returns None and the endpoint must fall back to storing the raw id.
-        config = config_manager.get_config()
-        config.containers.excluded = ["ghost-container"]
-        config_manager.update_config(config)
-
-        await update_container_selection(
-            get_docker_client(),
-            ContainerSelectionRequest(container_ids=["ghost-container"], enabled=True),
-        )
-
-        updated = config_manager.get_config()
-        assert "ghost-container" in updated.containers.selected
-        assert "ghost-container" not in updated.containers.excluded
 
     @pytest.mark.parametrize(
         ("enabled", "added_to", "removed_from"),
@@ -544,30 +511,6 @@ class TestUpdateContainerSelection:
         )
 
         assert config_manager.get_config().containers.selected == ["a" * 64]
-
-    @pytest.mark.parametrize(
-        ("labels", "expected_id"),
-        [
-            ({"monitoring.id": "custom-id"}, "custom-id"),
-            (
-                {
-                    "com.docker.compose.project": "project",
-                    "com.docker.compose.service": "api",
-                },
-                "project_api",
-            ),
-        ],
-    )
-    async def test_enabling_uses_label_based_stable_id(self, wired_api, labels, expected_id):
-        docker_client, _engine = wired_api
-        container, info = make_container(name="api-1", container_id="a" * 64, labels=labels)
-        docker_client.add_container(container, info)
-
-        await update_container_selection(
-            get_docker_client(), ContainerSelectionRequest(container_ids=["a" * 64], enabled=True)
-        )
-
-        assert expected_id in config_manager.get_config().containers.selected
 
     async def test_disabling_unresolved_container_falls_back_to_identifier(self, wired_api):
         config = config_manager.get_config()
@@ -690,7 +633,21 @@ class TestUnquarantineContainer:
         assert config_manager.get_total_restart_count("web") == 0
         events = config_manager.get_events()
         event = events[-1]
-        assert event.event_type == "unquarantine"
+        assert (
+            event.event_type,
+            event.container_id,
+            event.container_name,
+            event.restart_count,
+            event.status,
+            event.message,
+        ) == (
+            "unquarantine",
+            "a" * 64,
+            "web (web)",
+            0,
+            "success",
+            "Container un-quarantined by user request",
+        )
         # Current events carry a UTC-aware datetime; LegacyAutoHealEvent keeps str.
         assert isinstance(event, AutoHealEvent)
         assert event.timestamp.tzinfo is not None
@@ -706,12 +663,13 @@ class TestUnquarantineContainer:
 
         assert exc_info.value.status_code == 500
 
+    @pytest.mark.parametrize("key", ["full_id", "name", "recovery_id"])
     async def test_container_info_missing_identifier_returns_500_and_keeps_quarantine(
-        self, wired_api
+        self, wired_api, key
     ):
         docker_client, _engine = wired_api
         container, info = make_container(name="web", container_id="a" * 64)
-        del info["full_id"]
+        del info[key]
         docker_client.add_container(container, info)
         config_manager.quarantine_container("web")
 

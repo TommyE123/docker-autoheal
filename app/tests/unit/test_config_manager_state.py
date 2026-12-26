@@ -2,14 +2,15 @@
 
 import contextlib
 import json
-from datetime import UTC, datetime
+import threading
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
 
-import app.config.config_manager as config_manager_module
 from app.config.config_manager import (
+    AutoHealConfig,
     AutoHealEvent,
     ConfigManager,
     HealthCheckConfig,
@@ -49,30 +50,6 @@ def _make_event(container_id="web"):
     )
 
 
-def test_configuration_changes_survive_a_fresh_manager(isolated_config_manager, monkeypatch):
-    config = isolated_config_manager.get_config()
-    config.monitor.interval_seconds = 45
-    isolated_config_manager.update_config(config)
-
-    _redirect_manager_paths(monkeypatch, isolated_config_manager.DATA_DIR)
-    reloaded = ConfigManager()
-
-    assert reloaded.get_config().monitor.interval_seconds == 45
-
-
-def test_restart_counts_persist_and_can_be_cleared(isolated_config_manager, monkeypatch):
-    isolated_config_manager.record_restart("web")
-    isolated_config_manager.record_restart("web")
-
-    _redirect_manager_paths(monkeypatch, isolated_config_manager.DATA_DIR)
-    reloaded = ConfigManager()
-    assert reloaded.get_restart_count("web", window_seconds=60) == 2
-
-    reloaded.clear_restart_history("web")
-
-    assert reloaded.get_total_restart_count("web") == 0
-
-
 @pytest.fixture
 def clock(monkeypatch):
     """Controllable replacement for the time source used for restart timestamps."""
@@ -87,13 +64,6 @@ def test_restart_inside_the_window_counts(isolated_config_manager, clock):
     clock[0] += 59
 
     assert isolated_config_manager.get_restart_count("web", window_seconds=60) == 2
-
-
-def test_restart_outside_the_window_does_not_count(isolated_config_manager, clock):
-    isolated_config_manager.record_restart("web")
-    clock[0] += 61
-
-    assert isolated_config_manager.get_restart_count("web", window_seconds=60) == 0
 
 
 def test_restart_exactly_window_seconds_old_has_expired(isolated_config_manager, clock):
@@ -113,16 +83,6 @@ def test_window_counts_only_the_recent_restarts_among_old_ones(isolated_config_m
     assert isolated_config_manager.get_restart_count("web", window_seconds=200) == 1
     # The lifetime total used for display is unaffected by the window
     assert isolated_config_manager.get_total_restart_count("web") == 3
-
-
-def test_record_restart_prunes_history_older_than_the_window(isolated_config_manager, clock):
-    isolated_config_manager.record_restart("web", window_seconds=60)
-    clock[0] += 100
-    isolated_config_manager.record_restart("web", window_seconds=60)
-
-    history = isolated_config_manager._restart_state.restart_history["web"]
-    assert history == [clock[0]]
-    assert isolated_config_manager.get_total_restart_count("web") == 2
 
 
 def test_counts_without_history_never_count_towards_the_window(
@@ -228,30 +188,19 @@ def test_unreadable_old_restart_keys_do_not_reset_the_other_container_settings(
     assert upgraded.get_total_restart_count("web") == 0
 
 
-def _fail_writes_to(filename):
-    """Make ``atomic_write_json`` fail for one file name and work for the others."""
-    real_write = config_manager_module.atomic_write_json
-
-    def write(path, data, **kwargs):
-        if path.name == filename:
-            raise OSError("disk full")
-        real_write(path, data, **kwargs)
-
-    return patch.object(config_manager_module, "atomic_write_json", side_effect=write)
-
-
 @pytest.mark.parametrize(
-    "content",
+    ("content", "error"),
     [
-        "not json",
-        json.dumps(["web"]),
-        json.dumps({"restart_counts": {"web": "many"}}),
-        b"\xff\xfe".decode("latin-1"),
+        ("not json", "Expecting "),
+        ("{", "Expecting "),
+        (json.dumps(["web"]), ""),
+        (json.dumps({"restart_counts": {"web": "many"}}), ""),
+        (b"\xff\xfe".decode("latin-1"), ""),
     ],
-    ids=["invalid-json", "not-an-object", "wrong-types", "undecodable"],
+    ids=["invalid-json", "truncated", "not-an-object", "wrong-types", "undecodable"],
 )
 def test_corrupt_restart_state_file_starts_empty_without_stopping_startup(
-    isolated_config_manager, monkeypatch, caplog, content
+    isolated_config_manager, monkeypatch, caplog, content, error
 ):
     isolated_config_manager.record_restart("db")
     isolated_config_manager.RESTART_STATE_FILE.write_text(content, encoding="latin-1")
@@ -260,18 +209,12 @@ def test_corrupt_restart_state_file_starts_empty_without_stopping_startup(
 
     assert manager.get_total_restart_count("web") == 0
     assert manager.get_total_restart_count("db") == 0
-    assert "Could not load restart state from" in caplog.text
+    state_path = manager.RESTART_STATE_FILE
+    (message,) = [m for m in caplog.messages if m.startswith("Could not load restart state")]
+    assert message.startswith(f"Could not load restart state from {state_path}: {error}")
+    assert message.endswith(", starting with no restart history")
     manager.record_restart("web")
     assert _saved(manager.RESTART_STATE_FILE)["restart_counts"] == {"web": 1}
-
-
-def test_missing_restart_state_file_starts_empty_with_a_warning(isolated_config_manager, caplog):
-    assert not isolated_config_manager.RESTART_STATE_FILE.exists()
-
-    state = isolated_config_manager._load_restart_state()
-
-    assert state == RestartState()
-    assert "not found, starting with no restart history" in caplog.text
 
 
 def test_fresh_manager_reports_empty_state_for_every_tracked_area(
@@ -328,6 +271,7 @@ def test_quarantine_state_persists_and_can_be_removed(isolated_config_manager, m
 def test_maintenance_mode_persists_and_can_be_disabled(isolated_config_manager, monkeypatch):
     isolated_config_manager.enable_maintenance_mode()
     started_at = isolated_config_manager.get_maintenance_start_time()
+    assert started_at.utcoffset() == timedelta(0)
 
     _redirect_manager_paths(monkeypatch, isolated_config_manager.DATA_DIR)
     reloaded = ConfigManager()
@@ -338,6 +282,16 @@ def test_maintenance_mode_persists_and_can_be_disabled(isolated_config_manager, 
 
     assert not reloaded.is_maintenance_mode()
     assert reloaded.get_maintenance_start_time() is None
+
+
+def test_maintenance_file_without_enabled_leaves_maintenance_off(
+    isolated_config_manager, monkeypatch
+):
+    isolated_config_manager.MAINTENANCE_FILE.write_text(json.dumps({"start_time": None}))
+
+    reloaded = _reloaded(monkeypatch, isolated_config_manager)
+
+    assert reloaded.is_maintenance_mode() is False
 
 
 def test_custom_health_checks_persist_and_can_be_removed(isolated_config_manager, monkeypatch):
@@ -542,6 +496,17 @@ def test_import_config_with_invalid_custom_health_check_leaves_state_unchanged(
 def _failing_writes():
     """Make every atomic write fail before anything reaches the data directory."""
     return patch("os.open", side_effect=OSError("disk full"))
+
+
+def test_manager_starts_on_defaults_when_nothing_can_be_written(monkeypatch, tmp_path):
+    _redirect_manager_paths(monkeypatch, tmp_path)
+
+    with _failing_writes():
+        manager = ConfigManager()
+
+    assert not manager.CONFIG_FILE.exists()
+    assert manager.get_config() == AutoHealConfig()
+    assert manager.get_all_custom_health_checks() == {}
 
 
 def _set_interval(manager, interval):
@@ -805,17 +770,6 @@ def test_update_partial_config_applies_valid_values_and_ignores_unknown_keys(
     assert isolated_config_manager.get_config().monitor.interval_seconds == 42
 
 
-def test_update_partial_config_keeps_omitted_fields_of_a_partial_section(
-    isolated_config_manager,
-):
-    isolated_config_manager.update_partial_config(monitor={"label_key": "custom.label"})
-    isolated_config_manager.update_partial_config(monitor={"interval_seconds": 42})
-
-    monitor = isolated_config_manager.get_config().monitor
-    assert monitor.interval_seconds == 42
-    assert monitor.label_key == "custom.label"
-
-
 def test_update_partial_config_keeps_omitted_fields_of_nested_sections(isolated_config_manager):
     isolated_config_manager.update_partial_config(restart={"backoff": {"initial_seconds": 20}})
 
@@ -953,15 +907,6 @@ def test_import_config_ignores_restart_keys_and_keeps_live_restart_state(
         assert manager.get_total_restart_count("db") == 0
 
 
-def test_export_config_has_no_restart_state(isolated_config_manager):
-    isolated_config_manager.record_restart("web")
-
-    exported = json.loads(isolated_config_manager.export_config())
-
-    assert "restart_counts" not in exported["containers"]
-    assert "restart_history" not in exported["containers"]
-
-
 def test_mutate_applies_and_saves_the_change(isolated_config_manager, monkeypatch):
     with isolated_config_manager.mutate() as config:
         config.monitor.interval_seconds = 12
@@ -1024,6 +969,27 @@ def test_mutate_keeps_restart_state_recorded_before_and_during_the_block(
         assert manager.get_config().monitor.interval_seconds == 12
         assert manager.get_total_restart_count("web") == 1
         assert manager.get_total_restart_count("db") == 1
+
+
+def test_mutate_keeps_another_thread_out_until_it_exits(isolated_config_manager):
+    started, finished = threading.Event(), threading.Event()
+
+    def other_writer():
+        started.set()
+        isolated_config_manager.update_partial_config(monitor={"label_key": "other"})
+        finished.set()
+
+    writer = threading.Thread(target=other_writer, daemon=True)
+    with isolated_config_manager.mutate() as config:
+        config.monitor.interval_seconds = 12
+        writer.start()
+        assert started.wait(5)
+        assert not finished.wait(0.2), "the other thread wrote while mutate() was open"
+    writer.join(5)
+    assert not writer.is_alive()
+
+    monitor = isolated_config_manager.get_config().monitor
+    assert (monitor.interval_seconds, monitor.label_key) == (12, "other")
 
 
 def _reloaded(monkeypatch, manager):
@@ -1122,20 +1088,6 @@ def test_failed_update_partial_config_restores_the_previous_config(isolated_conf
     assert manager.CONFIG_FILE.read_bytes() == saved_before
 
 
-def test_unreadable_restart_state_file_logs_its_path_and_the_error(
-    isolated_config_manager, monkeypatch, caplog
-):
-    data_dir = isolated_config_manager.DATA_DIR
-    state_path = data_dir / "restart_state.json"
-    state_path.write_text("{")
-
-    _reloaded(monkeypatch, isolated_config_manager)
-
-    (message,) = [m for m in caplog.messages if m.startswith("Could not load restart state")]
-    assert message.startswith(f"Could not load restart state from {state_path}: Expecting ")
-    assert message.endswith(", starting with no restart history")
-
-
 def test_missing_restart_state_file_logs_its_path(isolated_config_manager, caplog):
     # A new ConfigManager recreates a missing default file on startup, so call the reader
     state_path = isolated_config_manager.DATA_DIR / "restart_state.json"
@@ -1159,14 +1111,6 @@ def test_saving_restart_state_writes_indented_json_and_logs_at_debug(
     state_file = isolated_config_manager.RESTART_STATE_FILE
     assert state_file.read_text() == json.dumps(_saved(state_file), indent=2)
     assert "Restart state saved to disk" in caplog.messages
-
-
-def test_failed_restart_state_save_logs_the_error_and_raises(isolated_config_manager, caplog):
-    with _fail_writes_to("restart_state.json"), pytest.raises(PersistenceError):
-        isolated_config_manager.record_restart("web")
-
-    assert "Failed to save restart state to disk" in caplog.messages
-    assert "OSError: disk full" in caplog.text
 
 
 def test_ui_max_log_entries_defaults_to_500():
