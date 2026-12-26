@@ -26,7 +26,7 @@ RUN npm run build
 # ============================================
 # Stage 2: Python Application
 # ============================================
-FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 # OCI image annotations, so local and PR builds carry the same metadata as release builds
 LABEL org.opencontainers.image.description="Automated container monitoring and healing service with React UI" \
