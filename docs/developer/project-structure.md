@@ -53,7 +53,7 @@ docker-autoheal/
 │   ├── Dockerfile                # Python base image tag plus the mise binary
 │   ├── post-create.sh            # Installs dependencies and tooling on container creation
 │   ├── verify-isolation.sh       # Proves the inner Docker daemon is isolated and Autoheal recovers a probe
-│   ├── prepare-volumes.sh        # Makes the cache, `gh` and mise volumes writable by the container user
+│   ├── prepare-volumes.sh        # Makes the cache, mise and sign-in volumes writable by the container user
 │   └── package.json              # Unpinned npm-based linters used by the local tasks
 │
 ├── mise.toml                     # Unpinned developer CLI tools, installed by mise
