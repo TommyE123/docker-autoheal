@@ -72,7 +72,7 @@ backend and frontend dev servers, and building a local Docker image — are in
 - PR titles must follow [Conventional Commits](https://www.conventionalcommits.org/)
   (`type: description`, e.g. `fix: ...`, `docs: ...`).
 - Agree the change in an issue before starting work, and link it from the PR (`Closes #N`).
-  Typo-sized fixes and Renovate PRs don't need one. See
+  Typo-sized fixes and PRs opened by automation don't need one. See
   [`CLAUDE.md`](CLAUDE.md) for the full set of repository conventions, including these.
 - A repository maintainer merges pull requests after review; contributors shouldn't merge
   their own.

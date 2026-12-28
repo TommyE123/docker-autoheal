@@ -41,11 +41,13 @@ care.
 - Before changing any files, find the issue or draft one, show the user its content, and wait for
   them to agree it. Open a new issue only once they have. Reading code and running checks to write
   the issue is fine.
-  - A request to make a change is not agreement to the issue. If the user has already agreed the
-    issue's content, don't ask again.
+  - A request to make a change is not agreement to the issue, but asking to implement an existing
+    issue by number is agreement to it as written. If the user has already agreed the issue's
+    content, don't ask again.
   - If the work grows beyond the agreed issue, stop and agree the new content first.
-  - Exempt: typo-sized fixes, Renovate PRs, and fixes for CI failures or review findings within the
-    agreed scope.
+  - Exempt: typo-sized fixes (spelling, formatting or a broken link, never a change in behaviour or
+    in a rule), PRs opened by automation (such as Renovate and Release Please), and fixes for CI
+    failures or review findings within the agreed scope.
 - Read the actual implementation, tests, and relevant configuration before deciding on a change.
 - For external APIs, workflow syntax, and schemas, verify current documentation or established
   examples rather than guessing.
@@ -126,7 +128,7 @@ care.
   don't run the table formatter.
 - Merge `origin/main` only when `.claude/rules/branch-currency.md` says so.
 - PR titles use Conventional Commits (`<type>: <description>`). The title check enforces this.
-- PRs need a linked issue (`Closes #N`), apart from typo-sized fixes and Renovate PRs.
+- PRs need a linked issue (`Closes #N`), apart from typo-sized fixes and PRs opened by automation.
 - Never merge a PR. The repository owner is the final gatekeeper.
 
 ## Review gate
