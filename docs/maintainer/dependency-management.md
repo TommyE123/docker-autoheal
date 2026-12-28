@@ -158,7 +158,8 @@ reported no release timestamp for it, and with the default `minimumReleaseAgeBeh
 `minimumReleaseAgeBehaviour: "timestamp-optional"`, so a refresh with no timestamp is raised
 without an age check. Where Renovate does supply a timestamp, the minimum release age still
 applies: three days for `python` and `node`, seven for other images. Version updates keep the
-seven-day wait. Digest updates are never automerged, so each one still needs a manual merge.
+seven-day wait. Digest updates of `python` and `node` are automerged, so one that has no
+timestamp can merge as soon as CI passes. Other digest updates need a manual merge.
 `test_renovate_digest_updates_skip_release_age_check` in `app/tests/unit/test_dev_stack_files.py`
 fails if the rule is removed or placed before the general `minimumReleaseAge` rule.
 
@@ -168,33 +169,34 @@ Two things run only on Saturdays: regular FastAPI updates (a `packageRules` entr
 `schedule` for vulnerability-alert
 PRs, so a FastAPI security update can still appear on another day.
 
-Renovate automatically merges only **eligible patch updates**, and only once every required
-GitHub status check has passed. An update is eligible when:
+Renovate automatically merges only **eligible updates**, and only once CI has passed. An update
+is eligible when it is:
 
-* it is a patch update (`matchUpdateTypes: ["patch"]`), including patch updates of `0.x`
-  dependencies.
+* a patch update (`matchUpdateTypes: ["patch"]`), including patch updates of `0.x`
+  dependencies, or
+* a Docker digest update of the `python` or `node` base image. These keep the same tag, and CI
+  builds the image with the new digest.
 
-Minor, major, digest, pin and security updates that are not also eligible patch updates
-still require manual review and merge. Automerge is disabled globally and re-enabled only by
-the narrower rule in `renovate.json`.
-
-All other dependency-update pull requests require manual review and merge.
+All other dependency-update pull requests require manual review and merge. Automerge is disabled
+globally and re-enabled only by the two narrower rules in `renovate.json`.
+`test_renovate_automerges_only_patches_and_python_and_node_digests` in
+`app/tests/unit/test_dev_stack_files.py` fails if any other rule enables it.
 
 Manual review and merge applies to:
 
 * minor updates
 * major updates
-* Docker digest updates
+* Docker digest updates of any other image, including the MegaLinter image
 * GitHub Actions digest updates
 * `pin` updates
 * `pinDigest` updates
-* security updates that are not eligible patch updates
+* security updates that are not eligible updates
 * `babel-plugin-react-compiler` updates, including patches. It is pinned to an exact version
   because a patch can change the code the compiler emits for every frontend build. A narrower
   `packageRules` entry after the patch rule keeps automerge off. Keep it after that rule, because
   later rules win.
 
-Automerge is not blanket semver-based: it is limited to the explicit patch rule described
+Automerge is not blanket semver-based: it is limited to the two explicit rules described
 above. Broadening it to other update types should be a separate, deliberate change.
 
 ### Frontend toolchain grouping
@@ -396,8 +398,7 @@ conventions.
 
 ## Digest pinning
 
-Digest pinning remains enabled and is independent of automerge, which applies only to eligible
-patch updates.
+Digest pinning remains enabled and is independent of automerge.
 
 Two important Renovate behaviours are retained:
 
@@ -406,10 +407,8 @@ Two important Renovate behaviours are retained:
 * Docker image references can be pinned to immutable SHA256 digests through the
   `pinDigests` rule.
 
-Digest updates are still normal pull requests and require manual review.
-
-Pinning and automerge are intentionally separate concerns: Renovate can maintain secure,
-immutable references without being allowed to merge the resulting changes automatically.
+Digest updates are still normal pull requests. Only those of the `python` and `node` base images
+are automerged; the rest require manual review.
 
 ## Security updates
 
@@ -419,9 +418,9 @@ A security fix that is an eligible patch update may be automerged once required 
 A minor or major security fix is not automerged and requires manual review.
 
 Security-related dependency PRs therefore receive the same CI validation as other dependency
-updates, and human review unless they are eligible patch updates.
+updates, and human review unless they are eligible updates.
 
-Manual review of non-patch security fixes is intentional: security fixes are important, but
+Manual review of minor and major security fixes is intentional: security fixes are important, but
 automatically merging them can still introduce compatibility or behavioural changes.
 
 ## Why some things are left alone
@@ -460,7 +459,7 @@ GitHub Actions runs
 CI passes
         |
         v
-Eligible patch update?  --yes-->  Renovate automerges once required checks pass
+Eligible update?  --yes-->  Renovate automerges
         |
         no
         v
@@ -479,13 +478,13 @@ branch's status checks are green.
 
 ### Required repository settings
 
-Automerge of eligible patch updates depends on these GitHub settings. They are not stored in
+Automerge of eligible updates depends on these GitHub settings. They are not stored in
 the repository and must be verified in the repository's settings:
 
 * Branch protection on `main` requires the mandatory CI status checks, so a PR cannot merge
   until they pass. Do not weaken this to make automerge work.
 * Branch protection must not require an approving review for the bot's PR to merge. If it does,
-  Renovate cannot complete automerge and those patch PRs wait for a maintainer.
+  Renovate cannot complete automerge and those PRs wait for a maintainer.
 * The Renovate app must be allowed to push and merge in this repository.
 
 ### Limitations
@@ -494,7 +493,7 @@ the repository and must be verified in the repository's settings:
 * Most PRs wait for the seven-day minimum release age before Renovate proposes them. Digest
   updates of `python` and `node` wait three days. The Python runtime group and security updates
   do not wait.
-* Patch updates that fail CI or depend on an unmerged PR are not merged.
+* Eligible updates that fail CI or depend on an unmerged PR are not merged.
 
 This policy is intentionally narrow while the project's test coverage, integration testing and
 CI confidence continue to improve.

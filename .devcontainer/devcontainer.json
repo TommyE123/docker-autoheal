@@ -21,7 +21,9 @@
     "source=docker-autoheal-dind-${devcontainerId},target=/var/lib/docker,type=volume",
     "source=docker-autoheal-cache,target=/home/vscode/.cache,type=volume",
     "source=docker-autoheal-gh-cache,target=/home/vscode/.local/share/gh,type=volume",
-    "source=docker-autoheal-mise-data,target=/home/vscode/.local/share/mise,type=volume"
+    "source=docker-autoheal-mise-data,target=/home/vscode/.local/share/mise,type=volume",
+    "source=docker-autoheal-claude-${devcontainerId},target=/home/vscode/.claude,type=volume",
+    "source=docker-autoheal-gh-config,target=/home/vscode/.config/gh,type=volume"
   ],
 
   "hostRequirements": {
@@ -57,6 +59,7 @@
   "customizations": {
     "vscode": {
       "extensions": [
+        "anthropic.claude-code",
         "charliermarsh.ruff",
         "dbaeumer.vscode-eslint",
         "editorconfig.editorconfig",
@@ -78,7 +81,8 @@
 
   "containerEnv": {
     "NPM_CONFIG_CACHE": "/home/vscode/.cache/npm",
-    "UV_LINK_MODE": "copy"
+    "UV_LINK_MODE": "copy",
+    "CLAUDE_CONFIG_DIR": "/home/vscode/.claude"
   },
 
   "remoteEnv": {
