@@ -63,16 +63,16 @@ acknowledgment may be edited into a rate-limit notice.
 - **Still pending after 10 checks:** stop without another request. It can take 15 minutes or more,
   so report it as "not received yet", never as "never reviewed".
 
-In the last two cases, read the reviews and comments one final time before you report, then tell the
-user "review not completed" and why.
+In the last two cases, read the reviews and comments one final time. If the review has landed, treat
+it as arrived. Otherwise, tell the user "review not completed" and why.
 
 ## 4. Handle findings
 
 1. Read the inline comments (`pulls/<PR>/comments --paginate`; the reviews endpoint doesn't return
    them). They include older reviews and replies, so keep top-level comments (no `in_reply_to_id`)
-   and skip only threads already handled: resolved, or answered with the fix and its commit or the
-   reason it was left. Don't filter by `commit_id` alone, or an unresolved finding from an earlier
-   review would be dropped.
+   and skip only threads already handled: resolved, or answered with the fix and its commit, or
+   the reason it was left or disputed. Don't filter by `commit_id` alone, or an unresolved finding
+   from an earlier review would be dropped.
 
    REST comments don't say whether a thread is resolved. In Claude Code cloud sessions, read
    `resolved` from `gh api repos/<owner>/<repo>/pulls/<PR>/ccr/review_threads`, whose `comment_ids`
@@ -81,16 +81,16 @@ user "review not completed" and why.
 2. Check each remaining finding against the current code and the Evidence Threshold and Scope and
    Noise sections of `REVIEW.md`. In scope means lines this PR changed. Report a nit about
    unrelated code to the user instead of fixing it.
-3. If the review covers the current head, checks are green and no actionable in-scope finding
-   remains, report the PR ready for the owner and stop.
+3. If the review covers the current head, checks are green and there is no finding to fix, leave or
+   dispute, report the PR ready for the owner and stop.
 4. Fix every in-scope finding you agree with, whatever its severity, nits included. Validate the
    fixes and push them together, then run the CI gate for the new head. You may leave a finding that
    "Worth Fixing" in `REVIEW.md` allows. Don't change code for one you disagree with, and don't
    dismiss it silently.
 5. Reply once in each finding's thread: the fix and its commit once the CI gate is green, why a valid
    finding was left, or why you disagree, with the code and your evidence. Findings you left or
-   disagree with get a reply even when nothing was pushed. If a finding has no thread, identify it in
-   a PR comment. Don't request another review.
+   disagree with get a reply even when there was nothing to push. If a finding has no
+   thread, identify it in a PR comment. Don't request another review.
 6. Wait 60 seconds, then read CodeRabbit's replies in those threads. Don't reply again; report any
    that disagree or raise a new point.
 7. Recheck the final head and its checks before reporting. Never start an unbounded fix/review loop.

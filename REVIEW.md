@@ -105,12 +105,16 @@ logging where observable behaviour no longer reflects actual application state.
 
 ## CI, Release and Deployment
 
+Flag:
+
 - Incorrect behaviour, missing or excessive permissions, or exposed secrets.
 - Unsafe dependency, action or Docker image changes.
 - Release automation regressions, or configuration that could trigger an unintended deployment.
-- A change that needs the owner to do something but doesn't say so.
+- A change that needs whoever deploys or runs it to do something, but doesn't say so.
 
 ## Tests
+
+Flag:
 
 - Missing regression coverage for an important bug fix, or for an important new error path.
 - Tests that pass without verifying the claimed behaviour, or that check implementation details

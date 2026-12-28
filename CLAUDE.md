@@ -112,9 +112,9 @@ care.
   operation preserves labels already on the PR. Don't use `issue_write` (`update`) to apply PR
   labels because it replaces the full label set.
 - Never push to a protected branch, force-push, or bypass hooks. Don't overwrite unrelated local changes.
-- Two hooks in `.claude/hooks/` report Ruff and markdownlint findings after each edit. Fix what they
-  report in lines you changed. Silence is not a clean result: they do nothing when the linter can't
-  run, and don't run the table formatter.
+- Two hooks in `.claude/hooks/` report Ruff and markdownlint findings after each edit. Fix what your
+  change caused. Silence is not a clean result: they do nothing when the linter can't run, and
+  don't run the table formatter.
 - Merge `origin/main` only when `.claude/rules/branch-currency.md` says so.
 - PR titles use Conventional Commits (`<type>: <description>`). The title check enforces this.
 - PRs that change application behaviour or add real scope need a linked issue (`Closes #N`).
