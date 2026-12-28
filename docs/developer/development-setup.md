@@ -26,6 +26,7 @@ The container provides:
 - The GitHub CLI (`gh`). The `github/gh-aw` extension, for working on the agentic
   workflows, is not installed automatically: run **Autoheal: Install gh-aw** after
   `gh auth login` (see below)
+- The Claude Code VS Code extension (see [Sign-ins and folder trust](#sign-ins-and-folder-trust))
 - [mise](https://mise.jdx.dev), which installs the linter and security-scanning tools used
   by the Dev Container tasks. The tools in `mise.toml` and the npm-based linters
   (markdownlint, prettier, stylelint and the rest) in `.devcontainer/package.json` are
@@ -38,12 +39,33 @@ Application services are **not** started automatically — use the tasks below.
 
 `postCreateCommand` runs `.devcontainer/post-create.sh`, which installs the dependencies
 and tooling (`mise install` and `mise upgrade` for the tools, then `mise prune` to remove
-superseded versions). Three named Docker volumes keep downloads and installs across
+superseded versions). Named Docker volumes keep downloads and installs across
 rebuilds: `~/.cache` (the pip and npm caches, plus other tools' caches such as Trivy's
 vulnerability database; npm is pointed at `~/.cache/npm` by `NPM_CONFIG_CACHE`), `gh`'s
-data directory, and mise's tool installs. `.devcontainer/prepare-volumes.sh` makes them
-writable by the container user. The container puts mise's shims on `PATH`, so the tasks
-find the tools without activating mise.
+data directory, and mise's tool installs. Two more keep sign-ins (see
+[Sign-ins and folder trust](#sign-ins-and-folder-trust)). `.devcontainer/prepare-volumes.sh`
+makes them writable by the container user. The container puts mise's shims on `PATH`, so the
+tasks find the tools without activating mise.
+
+### Sign-ins and folder trust
+
+Claude Code and `gh` need signing in only once, and stay signed in across rebuilds:
+
+- `docker-autoheal-claude-<devcontainerId>`, mounted at `~/.claude`, holds Claude Code's
+  sign-in, settings and history. `CLAUDE_CONFIG_DIR` points there, so `.claude.json` is kept
+  too.
+- `docker-autoheal-gh-config`, mounted at `~/.config/gh`, holds the `gh auth login` sign-in.
+  Its name has no `devcontainerId`, so every Dev Container of this repository on the same
+  Docker host shares it.
+
+`post-create.sh` also marks the repository folder as trusted, so Claude Code does not ask.
+This means the hooks and permission settings of whatever branch is checked out apply without
+a prompt. The container is `privileged`, so that code could reach the host as well as the
+container and the saved sign-ins. Only check out code you trust here.
+
+To sign out, run `/logout` in Claude Code and `gh auth logout`. To discard everything in these
+two volumes, including history and settings, remove the containers that use them with `docker rm`
+and then the volumes with `docker volume rm`, both from the host.
 
 ### Cleaning up caches
 
@@ -62,8 +84,9 @@ To reclaim space sooner, run these inside the container:
 - `pip cache purge` and `npm cache clean --force` empty the pip and npm caches. The next
   install downloads what it needs again.
 
-To reset a volume completely, stop the container and remove the volume from the host with
-`docker volume rm`. The volumes are `docker-autoheal-cache`, `docker-autoheal-gh-cache` and
+To reset a cache or tool volume completely, remove the container with `docker rm` and then the
+volume with `docker volume rm`, both from the host. These volumes are `docker-autoheal-cache`,
+`docker-autoheal-gh-cache` and
 `docker-autoheal-mise-data`; removing `docker-autoheal-cache` clears every cache under
 `~/.cache` at once, and removing `docker-autoheal-mise-data` uninstalls the mise tools until
 `mise install` runs again. If you used an earlier version of this Dev Container,

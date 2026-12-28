@@ -5,6 +5,23 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 bash .devcontainer/prepare-volumes.sh
 
+# Trust this checkout so Claude Code does not prompt; see the trade-off in
+# docs/developer/development-setup.md. A file that cannot be parsed is left alone.
+python - "${CLAUDE_CONFIG_DIR:-${HOME}}/.claude.json" "${PWD}" <<'PY' ||
+import json
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+config = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+config.setdefault("projects", {}).setdefault(sys.argv[2], {})["hasTrustDialogAccepted"] = True
+temporary = path.with_name(path.name + ".tmp")
+temporary.touch(mode=0o600)
+temporary.write_text(json.dumps(config, indent=2), encoding="utf-8")
+temporary.replace(path)
+PY
+  echo "Warning: could not trust the repository for Claude Code; it will prompt"
+
 # Tools float to the latest release with no lockfile. `install` fetches anything missing;
 # `upgrade` moves tools already installed on the persisted volume to the newest release.
 mise install
