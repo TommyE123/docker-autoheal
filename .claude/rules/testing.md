@@ -5,7 +5,7 @@ that credits aren't spent repeating CI's work.
 
 | Change                                                                                        | Validation                               |
 |-----------------------------------------------------------------------------------------------|------------------------------------------|
-| Comments only, unless they instruct a tool (such as `noqa` or `type: ignore`)                 | None                                     |
+| Comments only, unless a tool acts on them (such as `noqa` or commented-out code)              | None                                     |
 | Anything else, including prose in Markdown, docstrings, help text and text read at runtime    | The smallest relevant test or check      |
 | Shared code, integration behaviour, test infrastructure, configuration, or several components | Broader checks over the areas it affects |
 

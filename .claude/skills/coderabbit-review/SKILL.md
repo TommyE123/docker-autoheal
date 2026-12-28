@@ -63,8 +63,9 @@ acknowledgment may be edited into a rate-limit notice.
 - **Still pending after 10 checks:** stop without another request. It can take 15 minutes or more,
   so report it as "not received yet", never as "never reviewed".
 
-In the last two cases, read the reviews and comments one final time. If the review has landed, treat
-it as arrived. Otherwise, tell the user "review not completed" and why.
+In every case, read the reviews and comments one final time before you report, and assess anything
+new. If the review has landed, treat it as arrived. If not, tell the user "review not completed" and
+why.
 
 ## 4. Handle findings
 
@@ -93,7 +94,8 @@ it as arrived. Otherwise, tell the user "review not completed" and why.
    thread, identify it in a PR comment. Don't request another review.
 6. Wait 60 seconds, then read CodeRabbit's replies in those threads. Don't reply again; report any
    that disagree or raise a new point.
-7. Recheck the final head and its checks before reporting. Never start an unbounded fix/review loop.
+7. Recheck the final head, its checks, and any new reviews or comments before reporting. Never start
+   an unbounded fix/review loop.
 
 ## Owner change requests
 

@@ -48,6 +48,8 @@ care.
   - Exempt: typo-sized fixes (spelling, formatting or a broken link, never a change in behaviour or
     in a rule), PRs opened by automation (such as Renovate and Release Please), and fixes for CI
     failures or review findings within the agreed scope.
+  - Never open a public issue or PR for a security vulnerability. Tell the user in chat, and follow
+    `SECURITY.md`.
 - Read the actual implementation, tests, and relevant configuration before deciding on a change.
 - For external APIs, workflow syntax, and schemas, verify current documentation or established
   examples rather than guessing.
