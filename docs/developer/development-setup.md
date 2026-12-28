@@ -63,8 +63,9 @@ This means the hooks and permission settings of whatever branch is checked out a
 a prompt. The container is `privileged`, so that code could reach the host as well as the
 container and the saved sign-ins. Only check out code you trust here.
 
-To sign out completely, stop the container and remove both volumes from the host with
-`docker volume rm`.
+To sign out, run `/logout` in Claude Code and `gh auth logout`. To discard everything in these
+two volumes, including history and settings, remove the containers that use them with `docker rm`
+and then the volumes with `docker volume rm`, both from the host.
 
 ### Cleaning up caches
 
@@ -83,8 +84,8 @@ To reclaim space sooner, run these inside the container:
 - `pip cache purge` and `npm cache clean --force` empty the pip and npm caches. The next
   install downloads what it needs again.
 
-To reset a cache or tool volume completely, stop the container and remove the volume from the
-host with `docker volume rm`. These volumes are `docker-autoheal-cache`,
+To reset a cache or tool volume completely, remove the container with `docker rm` and then the
+volume with `docker volume rm`, both from the host. These volumes are `docker-autoheal-cache`,
 `docker-autoheal-gh-cache` and
 `docker-autoheal-mise-data`; removing `docker-autoheal-cache` clears every cache under
 `~/.cache` at once, and removing `docker-autoheal-mise-data` uninstalls the mise tools until
