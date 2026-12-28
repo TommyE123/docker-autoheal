@@ -18,9 +18,9 @@ it affects. Only comment-only edits are exempt, as `.claude/rules/testing.md` de
 
 - **Markdown:** markdownlint, which limits lines to 100 characters (`MD013`), and
   `npx markdown-table-formatter --check <file>`. A table can pass the first and fail the second.
-- **Python:** pyright, including on files that use the code you changed, and ruff with
-  `--config .linter-rules/.ruff.toml`, on the files you changed only. Without that option ruff uses
-  its defaults and reformats unrelated code.
+- **Python:** pyright, including on files that use the code you changed, and ruff on the files you
+  changed only (unless you changed its config), with `--config .linter-rules/.ruff.toml`. Without
+  that option ruff uses its defaults and reformats unrelated code.
 - **Static analysis:** what the repository's rules flag in the code you touched, such as Semgrep's on
   logging calls.
 

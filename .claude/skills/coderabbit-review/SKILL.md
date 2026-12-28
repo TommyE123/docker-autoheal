@@ -13,9 +13,9 @@ reviews stay off, and the owner merges.
 - Never post `@coderabbitai full review` or `@coderabbitai review` unless the user has told you to.
   That includes follow-ups after a fix push. Without the instruction, report that no CodeRabbit
   review has been requested, and stop.
-- All evidence must be for the current pushed head (`head.sha`). Recheck the head and its checks
-  just before requesting a review or reporting the PR ready. If the head changed, go back to the CI
-  gate.
+- All evidence must be for the current pushed head (`head.sha`). Recheck the head, its checks,
+  and any new reviews or comments just before requesting a review or reporting the PR ready. If the
+  head changed, go back to the CI gate.
 - An intentionally skipped job that you verified (such as the Docker smoke test on a fork PR) is
   not applicable, not passing. Investigate any other skipped, neutral or missing check.
 - Read new comments and reviews from people and other bots too. Act on actionable in-scope feedback,
