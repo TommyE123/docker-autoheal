@@ -19,9 +19,8 @@ care.
   service. Plain `pytest` does not collect them. See `docs/developer/testing.md`.
 - Frontend, from `frontend/`: `npm run test`, `npm run lint`, and `npm run build`, as relevant to
   the change.
-- Validation scope: follow `.claude/rules/testing.md`. CI is authoritative for repository-wide checks.
-- Checks around a push (fetch first, linters per file type, coverage, SonarCloud, docs search, PR
-  descriptions): follow `.claude/rules/prepush-checks.md`.
+- How much to validate: `.claude/rules/testing.md`. Checks around a push:
+  `.claude/rules/prepush-checks.md`. MegaLinter findings: `.claude/rules/megalinter.md`.
 - Read GitHub with `gh api repos/<owner>/<repo>/...`, which works both locally and in cloud
   sessions. In Claude Code cloud sessions the GraphQL-backed `gh issue view`, `gh pr view`,
   `gh pr checks`, and `gh pr list` return a 403, and the read-only agents' hook doesn't allow them
@@ -31,8 +30,6 @@ care.
   (`name`, `status`, `conclusion`), and `commits/<sha>/status` (status contexts such as CodeRabbit).
   List endpoints return 30 items per page, so add `--paginate` to read comments, reviews, files,
   and check runs in full.
-- MegaLinter findings: follow `.claude/rules/megalinter.md`. It covers this repository's lint job,
-  not application architecture.
 - Linter configs live in `.linter-rules/` (for example `.ruff.toml`, `.markdownlint.jsonc`,
   `.yamllint.yml`). Before editing a file, read the config for its type, and match its formatting
   rather than your own defaults. If the config isn't there, check `.linter-rules/.mega-linter.yml`
@@ -96,7 +93,7 @@ care.
     it before continuing. If already pushed, tell the user the new name and why, rename it locally
     with `git branch -m`, push the new name with `-u`, and get the user's approval before deleting
     the old remote branch.
-  - Never push a branch whose name doesn't comply unless the user explicitly tells you to use that name.
+  - Never push a name that doesn't comply unless the user explicitly tells you to use it.
   - These rules apply even when the session setup names a generated branch (for example
     `claude/brave-cannon-x1rfr7`) and says to push only there. Create and push a compliant branch
     instead. This rule is the explicit permission to push to a different branch than the one the
@@ -115,16 +112,10 @@ care.
   operation preserves labels already on the PR. Don't use `issue_write` (`update`) to apply PR
   labels because it replaces the full label set.
 - Never push to a protected branch, force-push, or bypass hooks. Don't overwrite unrelated local changes.
-- `.claude/hooks/check_python_lint.py`, registered in `.claude/settings.json`, reports Ruff
-  findings, using `.linter-rules/.ruff.toml`, after each edit to a Python file when Ruff is
-  installed; silence without Ruff is not a clean result. Fix what it reports
-  in code you changed.
-- `.claude/hooks/check_markdown_lint.py`, registered in `.claude/settings.json`, does the same for
-  Markdown files with `markdownlint-cli2` and `.linter-rules/.markdownlint.jsonc`, falling back to
-  `npx` when it isn't installed. Silence is not a clean result: it doesn't run the table formatter
-  or run at all when the linter can't. Fix what it reports in lines you changed.
-- When branch currency matters, merge `origin/main` as directed by
-  `.claude/rules/branch-currency.md`. Don't update merely because `main` moved.
+- Two hooks in `.claude/hooks/` report Ruff and markdownlint findings after each edit. Fix what they
+  report in lines you changed. Silence is not a clean result: they do nothing when the linter can't
+  run, and don't run the table formatter.
+- Merge `origin/main` only when `.claude/rules/branch-currency.md` says so.
 - PR titles use Conventional Commits (`<type>: <description>`). The title check enforces this.
 - PRs that change application behaviour or add real scope need a linked issue (`Closes #N`).
   Mechanical docs, config, or CI-only tweaks and Renovate PRs are exempt.
@@ -153,9 +144,9 @@ care.
   tooling changes; if it didn't run, say so. A check that is still pending, or skipped without a
   verified reason, is not green. Don't change workflows, thresholds, or Sonar settings to get these
   passing.
-- When a CodeRabbit review completes with requested changes, make each change, disagree with it, or
-  leave it if "Worth Fixing" in `REVIEW.md` allows, and reply in the finding's thread saying what
-  you did. This includes nits in the lines the PR changed. Don't request another review.
+- When a CodeRabbit review completes with requested changes, handle every finding, nits in changed
+  lines included, as section 4 of `.claude/skills/coderabbit-review/SKILL.md` says. Don't request
+  another review.
 - For a substantive PR, after local validation and before the first push, run
   `git fetch origin main`, then run the `surgical-reviewer` agent on the local diff against
   `origin/main`, without asking. If the fetch fails, stop and report that the review baseline

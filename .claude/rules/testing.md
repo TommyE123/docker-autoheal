@@ -1,55 +1,18 @@
-# Validation/testing escalation
+# How much to validate
 
-How much validation a change needs, and when to skip a rerun.
+CI does the full repository validation. Locally, use the smallest check that covers the change, so
+that credits aren't spent repeating CI's work.
 
-## 1. No validation needed
+| Change                                                                                        | Validation                                  |
+|-----------------------------------------------------------------------------------------------|---------------------------------------------|
+| Comments only, unless a tool reads them (such as `noqa`)                                      | None                                        |
+| Anything else, including prose in Markdown, docstrings, help text and text read at runtime    | The smallest relevant test or check         |
+| Shared code, integration behaviour, test infrastructure, configuration, or several components | Broader tests over everything it can affect |
 
-For:
-
-- comment-only changes
-
-Markdown in this repository is linted, including a 100-character line limit (`MD013`), so any
-change to a Markdown file, prose included, is a targeted-validation change, not a no-validation
-one.
-
-This also does **not** include: docstrings, CLI help text, runtime-consumed text, generated/runtime
-behaviour, anything consumed by a linter, or anything covered by doctests — those need validation
-like any other behaviour change.
-
-## 2. Targeted validation
-
-Use the smallest relevant test or check for the changed behaviour. Everything outside comment-only
-changes should receive at least this.
-
-## 3. Broader validation
-
-Use broader validation for:
-
-- shared code
-- integration behaviour
-- test infrastructure
-- configuration
-- changes affecting multiple components
-
-## 4. Full repository validation
-
-Normally leave full repository validation to CI.
-
-## Anti-rerun rules
-
-Before running a test/lint/analysis step, determine whether the current change can actually affect
-what that check validates. Do not rerun merely because:
-
-- another check ran
-- a reviewer commented
-- the tree changed in an unrelated way
-
-After CI passes, treat it as the baseline. After a small review fix, use targeted validation unless
-the affected area expands.
-
-Do not reproduce the repository-wide CI pipeline locally unless you're investigating a CI failure or
-explicitly asked to.
-
-Do not repeatedly rediscover or inspect unchanged files, workflows, or history without a reason.
-
-The purpose is to avoid wasting Claude credits reproducing work already performed by CI.
+- Before running a check, decide whether the change can affect what it validates. Another check having
+  run, a reviewer's comment, or an unrelated change to the tree is not a reason to run it again.
+- Once CI passes, treat it as the baseline. After a small review fix, use targeted validation unless
+  the affected area grows.
+- Don't reproduce the whole CI pipeline locally unless you are investigating a CI failure or were
+  asked to.
+- Don't inspect unchanged files, workflows or history again without a reason.

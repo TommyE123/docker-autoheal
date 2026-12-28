@@ -1,81 +1,69 @@
 # Pre-push checks
 
-Checks to run around a push, so CI doesn't find what you could have found locally. They are
-targeted: follow `.claude/rules/testing.md` and don't reproduce the whole CI pipeline locally. CI
-remains authoritative.
+Targeted checks around a push, so that CI doesn't find what you could have found locally.
+`.claude/rules/testing.md` says how much to run.
 
 ## 1. Sync first
 
-Run `git fetch origin <branch>` before the first push of a session and after any pause, when the
-branch already exists on the remote. A brand-new branch has nothing to fetch (the fetch fails with
-"couldn't find remote ref"), so go straight to the push. If the remote branch has commits you don't
-have, merge them with `git merge origin/<branch>` (merge, not rebase, as in
-`.claude/rules/branch-currency.md`). This is separate from merging `origin/main`, which only happens
-when `branch-currency.md` says it matters.
+Before the first push of a session, and after any pause, run `git fetch origin <branch>` if the branch
+already exists on the remote. If the remote has commits you don't have, merge them with
+`git merge origin/<branch>`, not a rebase. This is separate from merging `origin/main`, which
+`.claude/rules/branch-currency.md` covers.
 
 ## 2. Lint the file types you changed
 
-`.linter-rules/.mega-linter.yml` lists which linters run, and most configs are in `.linter-rules/`.
-Run the linters for each file type you changed, not just one. Skip this for comment-only edits, as
-`.claude/rules/testing.md` allows. Prose-only Markdown edits are not exempt, because `MD013` limits
-lines to 100 characters. For example, Markdown has more than one linter, and a table can pass
-markdownlint and still fail the table formatter, so also run the table formatter command in
-`docs/developer/development-setup.md` on the files you changed. Also check what the repo's static
-analysis flags in the code you touched, such as Semgrep rules on logging calls. For Python, run
-pyright as well as ruff, and run ruff with `--config .linter-rules/.ruff.toml` on the files you
-changed only, because the config isn't in the root, so the default settings reformat unrelated
-code, and repo-wide runs report or fix findings the PR didn't introduce.
+`.linter-rules/.mega-linter.yml` lists the linters, and most configs are in `.linter-rules/`. Run every
+linter for each file type you changed, on the files you changed only. Only comment-only edits are
+exempt, as `.claude/rules/testing.md` defines them.
+
+- **Markdown:** markdownlint, which limits lines to 100 characters (`MD013`), and
+  `npx markdown-table-formatter --check <file>`. A table can pass the first and fail the second.
+- **Python:** pyright, and ruff with `--config .linter-rules/.ruff.toml`. Without that option ruff
+  uses its defaults and reformats unrelated code.
+- **Static analysis:** what the repository's rules flag in the code you touched, such as Semgrep's on
+  logging calls.
 
 ## 3. Python version and coverage
 
-Use the Python version the `Dockerfile` targets, not whatever is installed. The system `python3`
-may be older than the target and can fail to import the test fixtures. With `uv` installed, run the
-unit tests under the target version, passing a path under `app/tests/unit/`:
+Run the unit tests under the Python version the `Dockerfile` targets, with a path under
+`app/tests/unit/`. The system `python3` may be older and fail to import the test fixtures.
 
 ```bash
 uv run --python "$(sed -En 's/^FROM python:([0-9.]+).*/\1/p' Dockerfile | head -1)" \
   --with-requirements requirements-dev.txt pytest <path>
 ```
 
-When you add or change Python code, run coverage on the touched modules before pushing by adding
-`--cov=<module>` to that command, and test the new branches,
-including failure and startup paths. When behaviour changes, check that the existing tests still
-reach the paths they were written for, since a test can keep passing and no longer exercise its
-error path.
+When you add or change Python code, add `--cov=<module>` for the modules you touched, and test the new
+branches, including failure and startup paths. When behaviour changes, check that existing tests still
+reach the paths they were written for: a test can keep passing without exercising its error path.
 
 ## 4. SonarCloud, after each push
 
-SonarCloud only analyses the pushed head, so check it after each push once a PR exists (the first
-push comes before the PR is opened, so check right after opening it) instead of waiting for CI to
-fail. Wait until the SonarCloud check on the pushed head has completed
-(`gh api repos/<owner>/<repo>/commits/<sha>/check-runs --paginate`). The issues query returns `"total":0`
-with HTTP 200 for an unanalysed head, a wrong PR number or a wrong key, so an empty result means
-nothing until you confirm the analysed commit is the pushed head:
+SonarCloud only analyses the pushed head of a PR. Check it after each push, and right after opening
+the PR, instead of waiting for CI to fail. Wait until its check on the pushed head has completed
+(`commits/<sha>/check-runs`), then run:
 
 ```bash
 curl -sS "https://sonarcloud.io/api/project_pull_requests/list?project=TommyE123_docker-autoheal"
 curl -sS "https://sonarcloud.io/api/issues/search?componentKeys=TommyE123_docker-autoheal&pullRequest=<N>&resolved=false"
 ```
 
-The first call shows the commit SHA analysed for each PR. Only trust the second once it matches the
-pushed head. If SonarCloud reports new issues, fetch their details with the second call straight
-away. Never report a count you haven't read. Fix issues the PR introduced. Leave pre-existing ones
-alone.
+The first call shows the commit analysed for each PR. Trust the second only once that matches the
+pushed head, because it also returns `"total":0` with HTTP 200 for an unanalysed head, a wrong PR
+number or a wrong key. Never report a count you haven't read. Fix issues the PR introduced, and leave
+pre-existing ones alone.
 
-Codecov's PR comment can show a stale base comparison and be corrected later. Once the
-`codecov/patch` and `codecov/project` check runs have completed (`commits/<sha>/check-runs`), take
-coverage figures from their `output.title`, not from the comment.
-
-SonarCloud doesn't import coverage, so its "Coverage on New Code" always reads 0.0% and its quality
-gate has no coverage condition. Take coverage from Codecov, and don't treat the 0.0% as a failure.
+Take coverage from the `output.title` of the `codecov/patch` and `codecov/project` check runs once
+they have completed. Codecov's PR comment can show a stale base. SonarCloud doesn't import coverage,
+so its "Coverage on New Code" always reads 0.0%, which is not a failure.
 
 ## 5. Docs, searched by concept
 
-When behaviour changes, search `docs/` and the README for the concept (for example
-"authentication"), not only the phrases you expect. Update any statement the change makes false.
+When behaviour changes, search `docs/` and the README for the concept (for example "authentication"),
+not only the phrases you expect. Update any statement the change makes false.
 
 ## 6. PR descriptions
 
-State only what is true when you write it, and update the description when the work changes,
-including figures such as the number of tests. Don't describe a check you have replaced, and don't
-promise to report results later.
+State only what is true when you write it, and update the description when the work changes, including
+figures such as the number of tests. Don't describe a check you have replaced, and don't promise to
+report results later.
