@@ -1,6 +1,6 @@
 # MegaLinter findings
 
-MegaLinter is configured in `.linter-rules/.mega-linter.yml` and runs on pull requests.
+MegaLinter is configured in `.linter-rules/.mega-linter.yml` and runs on pull requests to `main`.
 
 1. Read the check's output, and sort each finding into one of three groups:
    - introduced by the PR

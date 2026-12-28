@@ -1,7 +1,7 @@
 # Keeping the PR branch current with main
 
-A PR branch being behind `main` is normal and usually harmless. Update it only when one of these is
-true:
+A PR branch being behind `main` is normal and usually harmless. Update it when any of these is
+true, and not otherwise:
 
 - GitHub reports a conflict with `main`.
 - A required check or a branch-protection rule needs the branch to be up to date.
