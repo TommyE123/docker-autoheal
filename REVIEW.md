@@ -14,48 +14,20 @@ rather than assuming it follows the status and verdict format below. When Claude
 _assessing and fixing_ another reviewer's findings, the review status, per-finding tag, and verdict
 formats do not apply to it, and neither does "Review only — do not push commits to the PR."
 
----
+## Format
 
-## Review Status
+Begin with one status for the whole review. It summarises the outcome and is not a score:
 
-Every review must begin with one of the following statuses.
+- 🟢 **GREEN — READY:** no actionable issues found.
+- 🟠 **AMBER — CHANGES RECOMMENDED:** nothing blocks, but worthwhile improvements remain.
+- 🔴 **RED — CHANGES REQUIRED:** a genuine correctness, security, reliability or regression issue
+  must be resolved first.
 
-### 🟢 GREEN — READY
+Tag each finding too: 🔴 must be fixed before merge, 🟠 worth fixing, or 🟢 something the PR gets
+right or a minor observation. Green findings aren't actionable and don't change the status. Report
+at most 5 🟠 findings, and prefer fewer that you are sure of.
 
-No actionable issues found.
-
-The PR is safe to proceed from a code review perspective.
-
-### 🟠 AMBER — CHANGES RECOMMENDED
-
-No blocking issue was found, but worthwhile actionable improvements remain.
-
-### 🔴 RED — CHANGES REQUIRED
-
-A genuine correctness, security, reliability, or regression issue must be resolved before the PR is
-ready.
-
-The status is a summary of the review outcome, not a score. Do not invent findings simply to avoid a
-GREEN review.
-
----
-
-## Per-Finding Reporting Format
-
-Every individual finding also gets its own tag, separate from the overall review status above:
-
-- 🔴 **RED** — must be fixed before merge (blocking)
-- 🟠 **AMBER** — worth fixing, not necessarily blocking
-- 🟢 **GREEN** — something the PR gets right, or a minor/non-blocking observation worth noting
-
-Only 🔴 RED and 🟠 AMBER findings are actionable. A 🟢 GREEN finding does not affect the overall review
-status — a review can carry GREEN call-outs and still conclude an overall GREEN — READY status,
-since GREEN findings are not actionable.
-
-Report at most 5 🟠 AMBER findings per review; prefer fewer, high-confidence findings over an
-exhaustive list.
-
-For each 🔴/🟠 finding, give:
+For each 🔴 or 🟠 finding, give:
 
 - exact `file:line`
 - what is wrong
@@ -67,7 +39,7 @@ For each 🔴/🟠 finding, give:
 Inspect the surrounding repository, not just the changed lines. Do not treat the PR description or a
 passing test suite as proof of correctness.
 
-End every review with exactly one verdict:
+End with exactly one verdict:
 
 - ✅ **APPROVE** — safe to merge
 - ⚠️ **APPROVE WITH MINOR CHANGES** — no blocking (RED) issue
@@ -75,16 +47,12 @@ End every review with exactly one verdict:
 
 Review only — do not push commits to the PR.
 
----
-
 ## Evidence Threshold
 
 Only raise a finding when the issue can be reasonably demonstrated from the changed code and
 represents a realistic failure scenario, and is introduced or materially worsened by the PR. Avoid
 speculation — point to the specific code path that produces the problem. A GREEN review is preferred
 over a weak, speculative, or low-confidence finding.
-
----
 
 ## Worth Fixing
 
@@ -110,8 +78,6 @@ What happens next depends on where the bug came from:
 This does not excuse anything the CI, linter, SonarCloud, coverage, or mutation rules require, even
 when the check itself passes.
 
----
-
 ## Docker and Container Behaviour
 
 `docker-autoheal` directly interacts with Docker and may restart or stop production containers.
@@ -132,74 +98,35 @@ Pay particular attention to:
 Findings in this area may have significant production impact, so ensure they are supported by a
 clearly explained failure path.
 
----
-
 ## Metrics, Logging, Notifications and Observability
 
-Pay attention to changes affecting:
-
-- Prometheus metrics.
-- Health reporting.
-- Failure events.
-- Notifications.
-- Logging.
-- Status reporting.
-
-Flag cases where observable behaviour no longer reflects actual application state.
-
----
+Flag changes to Prometheus metrics, health and status reporting, failure events, notifications or
+logging where observable behaviour no longer reflects actual application state.
 
 ## CI, Release and Deployment
 
-Review workflow and deployment changes for:
+Flag:
 
-- Incorrect CI/CD behaviour.
-- Excessive permissions.
-- Missing permissions.
-- Secret exposure.
-- Unsafe dependency or action changes.
-- Docker image changes.
-- Release automation regressions.
-- Configuration that could trigger unintended deployments.
-- Changes that require operational action but do not make that requirement clear.
-
----
+- Incorrect behaviour, missing or excessive permissions, or exposed secrets.
+- Unsafe dependency, action or Docker image changes.
+- Release automation regressions, or configuration that could trigger an unintended deployment.
+- A change that needs whoever deploys or runs it to do something, but doesn't say so.
 
 ## Tests
 
-Tests should provide meaningful confidence for the behaviour being changed.
+Flag:
 
-Look for:
+- Missing regression coverage for an important bug fix, or for an important new error path.
+- Tests that pass without verifying the claimed behaviour, or that check implementation details
+  where observable behaviour matters.
 
-- Missing regression coverage for an important bug fix.
-- Tests that pass without verifying the claimed behaviour.
-- Tests that only verify implementation details where observable behaviour matters.
-- Missing coverage for important error paths introduced by the change.
-
-Do not request new tests for purely mechanical or low-risk changes where additional coverage
-provides little value.
-
----
+Do not request tests for mechanical or low-risk changes where they add little.
 
 ## Documentation
 
-Flag documentation only when the PR introduces behaviour that makes existing documentation
-inaccurate or misleading.
-
-Pay particular attention to:
-
-- Configuration.
-- Defaults.
-- Health check behaviour.
-- Restart behaviour.
-- Quarantine behaviour.
-- Metrics.
-- Deployment requirements.
-- Operational procedures.
-
-Do not request documentation updates purely because documentation could be expanded.
-
----
+Flag documentation only when the PR makes it inaccurate or misleading, above all about configuration
+and defaults, health checks, restarts, quarantine, metrics, deployment requirements or operational
+procedures. Do not ask for more documentation merely because there could be more.
 
 ## Scope and Noise
 
@@ -213,11 +140,3 @@ Do not:
 - Duplicate findings.
 
 Prefer a small number of high-confidence findings over a large number of speculative ones.
-
----
-
-## When No Issues Are Found
-
-A GREEN review is a valid outcome.
-
-If no actionable issue exists, state that clearly rather than inventing minor concerns.
