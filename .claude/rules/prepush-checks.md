@@ -13,14 +13,14 @@ already exists on the remote. If the remote has commits you don't have, merge th
 ## 2. Lint the file types you changed
 
 `.linter-rules/.mega-linter.yml` lists the linters, and most configs are in `.linter-rules/`. Run every
-linter for each file type you changed. Only comment-only edits are exempt, as
-`.claude/rules/testing.md` defines them.
+linter for each file type you changed, on the files you changed only, except pyright. Only
+comment-only edits are exempt, as `.claude/rules/testing.md` defines them.
 
 - **Markdown:** markdownlint, which limits lines to 100 characters (`MD013`), and
   `npx markdown-table-formatter --check <file>`. A table can pass the first and fail the second.
 - **Python:** pyright, including on files that use the code you changed, and ruff with
-  `--config .linter-rules/.ruff.toml` on the files you changed only. Without that option ruff uses
-  its defaults and reformats unrelated code.
+  `--config .linter-rules/.ruff.toml`. Without that option ruff uses its defaults and reformats
+  unrelated code.
 - **Static analysis:** what the repository's rules flag in the code you touched, such as Semgrep's on
   logging calls.
 

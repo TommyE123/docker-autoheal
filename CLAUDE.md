@@ -91,7 +91,7 @@ care.
 ## Branches, commits and PRs
 
 - Name task branches `<type>/<issue-number>-<short-slug>`, e.g. `fix/353-restart-handling`. If
-  there's no issue, use `<type>/<short-slug>`, e.g. `docs/update-readme`.
+  there's no issue, use `<type>/<short-slug>`, e.g. `docs/fix-readme-typo`.
   - Types: `feat`, `fix`, `chore`, `refactor`, `test`, `ci`, `docs`, `perf`, `build`, `style`. Pick
     the one that matches the work; don't default to `feat`/`chore`.
   - Issue number: digits only, no `#`. If an issue exists but you can't find its number, **stop and
