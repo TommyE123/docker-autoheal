@@ -233,6 +233,27 @@ def test_renovate_only_python_and_node_digests_wait_less_than_seven_days():
     assert rule["matchUpdateTypes"] == ["digest"]
 
 
+def test_renovate_automerges_only_patches_and_python_and_node_digests():
+    """No other update type or image may be merged without review."""
+    config = json.loads((REPO_ROOT / "renovate.json").read_text(encoding="utf-8"))
+    enabled = [
+        {key: value for key, value in rule.items() if key != "description"}
+        for rule in config["packageRules"]
+        if rule.get("automerge")
+    ]
+
+    assert "automerge" not in config
+    assert enabled == [
+        {"matchUpdateTypes": ["patch"], "automerge": True},
+        {
+            "matchDatasources": ["docker"],
+            "matchPackageNames": ["python", "node"],
+            "matchUpdateTypes": ["digest"],
+            "automerge": True,
+        },
+    ]
+
+
 def test_python_runtime_versions_are_aligned():
     """All Python runtime and tooling targets must use the same version."""
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")

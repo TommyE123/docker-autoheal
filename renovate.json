@@ -14,7 +14,7 @@
     "mise.toml",
     ".devcontainer/package.json"
   ],
-  "description": "Dependency-update policy for docker-autoheal. Renovate creates and maintains dependency PRs. Patch updates are automerged once required checks pass; all other updates require manual review and merge. See docs/maintainer/dependency-management.md for the full explanation.",
+  "description": "Dependency-update policy for docker-autoheal. Renovate creates and maintains dependency PRs. Patch updates, and Docker digest updates of the python and node base images, are automerged once required checks pass; all other updates require manual review and merge. See docs/maintainer/dependency-management.md for the full explanation.",
   "timezone": "Europe/London",
   "internalChecksFilter": "strict",
   "forkProcessing": "enabled",
@@ -82,7 +82,7 @@
       "minimumReleaseAge": "7 days"
     },
     {
-      "description": "Keep automerge disabled by default for all dependency updates. A later, narrower rule enables it only for eligible patch updates. See docs/maintainer/dependency-management.md.",
+      "description": "Keep automerge disabled by default for all dependency updates. Later, narrower rules enable it only for eligible patch updates and python and node digest updates. See docs/maintainer/dependency-management.md.",
       "matchPackageNames": ["*"],
       "automerge": false,
       "minimumReleaseAge": "7 days"
@@ -151,6 +151,13 @@
       "automerge": true
     },
     {
+      "description": "Automerge Docker digest updates of the python and node base images once CI passes. They keep the same tag, and CI builds the image with the new digest. All other digest updates, and pin and pinDigest updates, keep automerge disabled.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["python", "node"],
+      "matchUpdateTypes": ["digest"],
+      "automerge": true
+    },
+    {
       "description": "babel-plugin-react-compiler is the stable React Compiler that @vitejs/plugin-react runs on every frontend build through the Babel route. It is pinned to an exact version, and a patch update can change what the compiler emits, so its updates always need a manual merge. Keep this after the general patch automerge rule, because later rules win.",
       "matchPackageNames": ["babel-plugin-react-compiler"],
       "automerge": false,
@@ -201,7 +208,7 @@
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
     {
-      "description": "Docker digest refreshes of a tag already in use (for example node:26-alpine, whose Renovate job log reported no releaseTimestamp) are held forever by the seven-day minimum under the default timestamp-required behaviour, and renovate/stability-days never leaves pending. timestamp-optional raises an update with no timestamp without an age check; where Renovate does supply a timestamp, the minimum release age still applies (three days for python and node, seven for other images). Version updates keep the full minimumReleaseAge because they do have timestamps, and digest PRs still need a manual merge because automerge is patch-only. Keep this after the general minimumReleaseAge rule.",
+      "description": "Docker digest refreshes of a tag already in use (for example node:26-alpine, whose Renovate job log reported no releaseTimestamp) are held forever by the seven-day minimum under the default timestamp-required behaviour, and renovate/stability-days never leaves pending. timestamp-optional raises an update with no timestamp without an age check; where Renovate does supply a timestamp, the minimum release age still applies (three days for python and node, seven for other images). Version updates keep the full minimumReleaseAge because they do have timestamps, and only the python and node digest PRs are automerged, so for those a refresh with no timestamp can merge as soon as CI passes. Keep this after the general minimumReleaseAge rule.",
       "matchDatasources": ["docker"],
       "matchUpdateTypes": ["digest", "pinDigest"],
       "minimumReleaseAgeBehaviour": "timestamp-optional"
