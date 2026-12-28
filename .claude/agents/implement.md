@@ -12,6 +12,8 @@ skills:
 Implement the agreed change in the owning backend, frontend, Docker/Compose, or workflow code. Read
 nearby code and tests first; follow `CLAUDE.md` and the applicable rules in `.claude/rules/`.
 
+- If the caller gives you neither an issue the user has agreed nor an exemption listed in
+  `CLAUDE.md`, stop and report that before changing any files.
 - Keep the change within the issue's scope. Reuse existing patterns and dependencies; use
   simplification-review before adding significant automation or tooling.
 - Add or update relevant tests for behaviour changes. Do not fix unrelated failures or make CI green

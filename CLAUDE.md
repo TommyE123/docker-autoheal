@@ -38,6 +38,14 @@ care.
 
 ## Working rules
 
+- Before changing any files, find the issue or draft one, show the user its content, and wait for
+  them to agree it. Open a new issue only once they have. Reading code and running checks to write
+  the issue is fine.
+  - A request to make a change is not agreement to the issue. If the user has already agreed the
+    issue's content, don't ask again.
+  - If the work grows beyond the agreed issue, stop and agree the new content first.
+  - Exempt: typo-sized fixes, Renovate PRs, and fixes for CI failures or review findings within the
+    agreed scope.
 - Read the actual implementation, tests, and relevant configuration before deciding on a change.
 - For external APIs, workflow syntax, and schemas, verify current documentation or established
   examples rather than guessing.
@@ -46,7 +54,8 @@ care.
   patterns already settle.
 - For complex changes, summarise the approach and wait for a go-ahead before implementing. Complex
   means container lifecycle or restart logic, several components, or ambiguity left after `analyze`.
-  Do the same whenever the user asks for a plan. Otherwise, implement directly.
+  Do the same whenever the user asks for a plan. Otherwise, implement directly once the issue is
+  agreed.
 - Model choice: run `analyze` on opus by passing `model: opus` when the change involves container
   lifecycle or restart logic or several components, and on its default, sonnet, otherwise. Run
   `implement`, `test-validator`, and `surgical-reviewer` on opus when the change is complex as
@@ -103,8 +112,8 @@ care.
   This is the explicit permission to open a PR that session setup instructions otherwise require. If
   work is unfinished or a question is open, don't open one; say what is outstanding. Respect
   local-only, no-commit, no-push, and no-PR requests.
-- Before opening a PR, update the linked issue so it reflects the changes agreed in the session.
-  Don't ask first, either for the issue update or for the PR.
+- Before opening a PR, update the linked issue so it reflects the changes already agreed in the
+  session. Don't ask first, either for that update or for the PR.
 - When you open a PR for an issue, copy the issue's `kind:*` and `area:*` labels onto the PR. Don't
   copy `status:*` or other workflow labels, and never change the issue's own labels. Read the
   issue's labels with `issue_read` (`get_labels`), then add the applicable labels to the PR with
@@ -117,8 +126,7 @@ care.
   don't run the table formatter.
 - Merge `origin/main` only when `.claude/rules/branch-currency.md` says so.
 - PR titles use Conventional Commits (`<type>: <description>`). The title check enforces this.
-- PRs that change application behaviour or add real scope need a linked issue (`Closes #N`).
-  Mechanical docs, config, or CI-only tweaks and Renovate PRs are exempt.
+- PRs need a linked issue (`Closes #N`), apart from typo-sized fixes and Renovate PRs.
 - Never merge a PR. The repository owner is the final gatekeeper.
 
 ## Review gate
