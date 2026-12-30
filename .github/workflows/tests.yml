@@ -75,13 +75,13 @@ jobs:
 
       - name: Upload test results to Codecov
         if: ${{ !cancelled() && needs.changes.outputs.badge-only != 'true' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           report_type: test_results
 
       - name: Upload coverage reports to Codecov
         if: ${{ needs.changes.outputs.badge-only != 'true' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           report_type: coverage
 
@@ -91,7 +91,7 @@ jobs:
       # changed file is ignored.
       - name: Report passing Codecov statuses for a badge-only change
         if: ${{ needs.changes.outputs.badge-only == 'true' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           run_command: empty-upload
           force: true
@@ -140,7 +140,7 @@ jobs:
 
       - name: Upload coverage reports to Codecov
         if: ${{ !cancelled() && hashFiles('frontend/coverage/lcov.info') != '' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: frontend/coverage/lcov.info
           flags: frontend
