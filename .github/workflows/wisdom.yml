@@ -23,10 +23,8 @@ permissions: {}
 jobs:
   wisdom:
     name: Wisdom
-    # This is given the provider key, so it is pinned to the commit of release v1.0.0. There is no
-    # version comment after the SHA on purpose: Renovate then leaves it alone, so a new release
-    # can't be automerged. Update it by hand.
-    uses: TommyE123/wisdom/.github/workflows/review.yml@4676864f289c1de5dd840ad628d301da52f2ff1e
+    # Pinned to a full commit SHA because this workflow is given the provider key.
+    uses: TommyE123/wisdom/.github/workflows/review.yml@2e417cd65417e3925c57cef1c6932d74e3b108c8 # main
     permissions:
       contents: read # Reads the commits under review.
       pull-requests: write # Posts the review and the owl. The review job can't use it.

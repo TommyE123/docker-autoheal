@@ -14,7 +14,7 @@
     "mise.toml",
     ".devcontainer/package.json"
   ],
-  "description": "Dependency-update policy for docker-autoheal. Renovate creates and maintains dependency PRs. Patch updates, and Docker digest updates of the python and node base images, are automerged once required checks pass; all other updates require manual review and merge. See docs/maintainer/dependency-management.md for the full explanation.",
+  "description": "Dependency-update policy for docker-autoheal. Renovate creates and maintains dependency PRs. Patch updates, and digest updates of the python and node base images and of Wisdom, are automerged once required checks pass; all other updates require manual review and merge. See docs/maintainer/dependency-management.md for the full explanation.",
   "timezone": "Europe/London",
   "internalChecksFilter": "strict",
   "forkProcessing": "enabled",
@@ -151,11 +151,20 @@
       "automerge": true
     },
     {
-      "description": "Automerge Docker digest updates of the python and node base images once CI passes. They keep the same tag, and CI builds the image with the new digest. All other digest updates, and pin and pinDigest updates, keep automerge disabled.",
+      "description": "Automerge Docker digest updates of the python and node base images once CI passes. They keep the same tag, and CI builds the image with the new digest. Apart from Wisdom in the next rule, all other digest updates, and pin and pinDigest updates, keep automerge disabled.",
       "matchDatasources": ["docker"],
       "matchPackageNames": ["python", "node"],
       "matchUpdateTypes": ["digest"],
       "automerge": true
+    },
+    {
+      "description": "Automerge digest updates of Wisdom, the owner's own review workflow. Changes are reviewed in its repository; no check here runs it. It follows main, where each commit would restart a minimum age, so a weekly schedule limits the churn instead. Keep this after the general minimumReleaseAge rule.",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["TommyE123/wisdom"],
+      "matchUpdateTypes": ["digest"],
+      "automerge": true,
+      "schedule": ["* * * * 6"],
+      "minimumReleaseAge": null
     },
     {
       "description": "babel-plugin-react-compiler is the stable React Compiler that @vitejs/plugin-react runs on every frontend build through the Babel route. It is pinned to an exact version, and a patch update can change what the compiler emits, so its updates always need a manual merge. Keep this after the general patch automerge rule, because later rules win.",
