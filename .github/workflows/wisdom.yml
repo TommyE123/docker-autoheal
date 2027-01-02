@@ -1,0 +1,43 @@
+# Comment "/wisdom review" on a pull request to have it reviewed. Only the repository owner can.
+# The free setup check is Actions > Wisdom > Run workflow. Setup:
+# https://github.com/TommyE123/wisdom/blob/main/docs/github-setup.md
+name: Wisdom
+
+on: # checkov:skip=CKV_GHA_7:The inputs only pick the pull request and the free setup check.
+  issue_comment: # zizmor: ignore[dangerous-triggers] - Wisdom checks that the owner asked, and never runs PR code.
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: Pull request number
+        type: string
+        required: true
+      preflight:
+        description: Only check the setup (free). Untick for a paid review
+        type: boolean
+        default: true
+
+# No `concurrency` here: Wisdom already runs one review at a time for each pull request.
+permissions: {}
+
+jobs:
+  wisdom:
+    name: Wisdom
+    # This is given the provider key, so it is pinned to the commit of release v1.0.0. There is no
+    # version comment after the SHA on purpose: Renovate then leaves it alone, so a new release
+    # can't be automerged. Update it by hand.
+    uses: TommyE123/wisdom/.github/workflows/review.yml@4676864f289c1de5dd840ad628d301da52f2ff1e
+    permissions:
+      contents: read # Reads the commits under review.
+      pull-requests: write # Posts the review and the owl. The review job can't use it.
+      statuses: write # Shows the review as a check on the pull request.
+    with:
+      pr-number: ${{ github.event.issue.number || inputs.pr-number }}
+      preflight: ${{ inputs.preflight || false }}
+      app-client-id: ${{ vars.WISDOM_APP_CLIENT_ID }}
+      app-slug: ${{ vars.WISDOM_APP_SLUG }}
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      WISDOM_APP_PRIVATE_KEY: ${{ secrets.WISDOM_APP_PRIVATE_KEY }}
+      # A variable, passed as a secret so that GitHub keeps it out of logs.
+      WISDOM_CONFIG: ${{ vars.WISDOM_CONFIG }}

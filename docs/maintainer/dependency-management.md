@@ -108,6 +108,10 @@ excludes `.devcontainer/package.json` from analysis (`sonar.exclusions`).
   `renovate.json` extends `helpers:pinGitHubActionDigests`, so Renovate can maintain these
   immutable SHA pins and keep their version comments synchronised.
 
+  The exception is the Wisdom review workflow in `wisdom.yml`, which is given the OpenRouter key.
+  Its SHA pin has no version comment, so Renovate doesn't update it and a new release can't be
+  automerged. Update it by hand.
+
 * **Docker images**:
 
   * The `Dockerfile` base images are pinned to both their human-readable

@@ -30,4 +30,5 @@ rules:
       .github/workflows/semantic-pr-title.yml
       .github/workflows/tests.yml
       .github/workflows/update-mutation-results.yml
+      .github/workflows/wisdom.yml
       .coderabbit.yaml
