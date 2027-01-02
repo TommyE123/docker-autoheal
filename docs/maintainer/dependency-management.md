@@ -498,8 +498,8 @@ the repository and must be verified in the repository's settings:
 
 * Automerge only runs when Renovate next processes the PR, so a merge may lag a green check.
 * Most PRs wait for the seven-day minimum release age before Renovate proposes them. Digest
-  updates of `python` and `node` wait three days. The Python runtime group and security updates
-  do not wait.
+  updates of `python` and `node` wait three days. The Python runtime group, Wisdom digest updates
+  and security updates do not wait.
 * Eligible updates that fail CI or depend on an unmerged PR are not merged.
 
 This policy is intentionally narrow while the project's test coverage, integration testing and
