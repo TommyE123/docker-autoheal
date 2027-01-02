@@ -24,7 +24,7 @@ jobs:
   wisdom:
     name: Wisdom
     # Pinned to a full commit SHA because this workflow is given the provider key.
-    uses: TommyE123/wisdom/.github/workflows/review.yml@2e417cd65417e3925c57cef1c6932d74e3b108c8 # main
+    uses: TommyE123/wisdom/.github/workflows/review.yml@4676864f289c1de5dd840ad628d301da52f2ff1e # v1.0.0
     permissions:
       contents: read # Reads the commits under review.
       pull-requests: write # Posts the review and the owl. The review job can't use it.

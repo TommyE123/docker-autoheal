@@ -185,7 +185,7 @@ def _release_age_days(value):
 
 
 def _is_allowed_no_wait_rule(rule):
-    """Say whether a rule with no wait is one of the three exceptions, with its safe selectors."""
+    """Say whether a rule with no wait is one of the two exceptions, with its safe selectors."""
     if rule["minimumReleaseAge"] is not None:
         return False
     if rule.get("groupName") == "Python runtime":
@@ -196,11 +196,6 @@ def _is_allowed_no_wait_rule(rule):
             == ["python", "mcr.microsoft.com/devcontainers/python"]
             and rule.get("matchUpdateTypes") == ["major", "minor"]
         )
-    if rule.get("matchPackageNames") == ["TommyE123/wisdom"]:
-        # Only digests of the owner's review workflow, which follows main.
-        return rule.get("matchManagers") == ["github-actions"] and rule.get("matchUpdateTypes") == [
-            "digest"
-        ]
     # This project's own image, which Renovate must not update at all.
     return (
         rule.get("matchPackageNames") == ["tommye123/docker-autoheal"]
@@ -238,7 +233,7 @@ def test_renovate_only_python_and_node_digests_wait_less_than_seven_days():
     assert rule["matchUpdateTypes"] == ["digest"]
 
 
-def test_renovate_automerges_only_patches_and_python_node_and_wisdom_digests():
+def test_renovate_automerges_only_patches_and_python_and_node_digests():
     """No other update type or image may be merged without review."""
     config = json.loads((REPO_ROOT / "renovate.json").read_text(encoding="utf-8"))
     enabled = [
@@ -255,17 +250,6 @@ def test_renovate_automerges_only_patches_and_python_node_and_wisdom_digests():
             "matchPackageNames": ["python", "node"],
             "matchUpdateTypes": ["digest"],
             "automerge": True,
-        },
-        {
-            "matchManagers": ["github-actions"],
-            "matchPackageNames": ["TommyE123/wisdom"],
-            "matchUpdateTypes": ["digest"],
-            "automerge": True,
-            "schedule": ["* * * * 6"],
-            "updateNotScheduled": False,
-            "automergeSchedule": ["* * * * 6"],
-            # A minimum age would never pass, because each commit to Wisdom restarts it.
-            "minimumReleaseAge": None,
         },
     ]
 

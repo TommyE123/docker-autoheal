@@ -108,9 +108,6 @@ excludes `.devcontainer/package.json` from analysis (`sonar.exclusions`).
   `renovate.json` extends `helpers:pinGitHubActionDigests`, so Renovate can maintain these
   immutable SHA pins and keep their version comments synchronised.
 
-  The exception is the Wisdom review workflow in `wisdom.yml`. It follows the `main` branch of
-  the owner's Wisdom repository, so its pin has a `# main` comment instead of a version.
-
 * **Docker images**:
 
   * The `Dockerfile` base images are pinned to both their human-readable
@@ -143,9 +140,9 @@ For regular dependency updates, Renovate waits at least seven days after a relea
 proposing it. `internalChecksFilter: "strict"` makes Renovate skip releases that have not
 cleared this window instead of selecting a newer, still-pending release. Security updates
 bypass the minimum release age so that vulnerability fixes are not delayed.
-The Python runtime group (see "Python runtime version updates") and Wisdom digest updates are the
-exceptions and have no minimum release age. Digest updates of the `python` and `node` images wait
-three days instead of seven, because each new push to a tag restarts the wait, and seven days can keep
+The Python runtime group is the exception and has no minimum release age (see
+"Python runtime version updates"). Digest updates of the `python` and `node` images wait three
+days instead of seven, because each new push to a tag restarts the wait, and seven days can keep
 the pin from moving when the tag is pushed often. Semgrep's
 `renovate-missing-minimum-release-age` rule rejects any wait under seven days, so
 `.linter-rules/.mega-linter.yml` excludes it.
@@ -162,16 +159,15 @@ reported no release timestamp for it, and with the default `minimumReleaseAgeBeh
 without an age check. Where Renovate does supply a timestamp, the minimum release age still
 applies: three days for `python` and `node`, seven for other images. Version updates keep the
 seven-day wait. Digest updates of `python` and `node` are automerged, so one that has no
-timestamp can merge as soon as CI passes. Other digest updates, apart from Wisdom's, need a manual
-merge.
+timestamp can merge as soon as CI passes. Other digest updates need a manual merge.
 `test_renovate_digest_updates_skip_release_age_check` in `app/tests/unit/test_dev_stack_files.py`
 fails if the rule is removed or placed before the general `minimumReleaseAge` rule.
 
-Three things run only on Saturdays: regular FastAPI updates and Wisdom digest updates
-(`packageRules` entries with `schedule: ["* * * * 6"]`), and lockfile maintenance
-(`lockFileMaintenance`, Saturdays from 00:00 to 03:59, Europe/London time). Lockfile maintenance
-is never automerged. Renovate ignores `schedule` for vulnerability-alert PRs, so
-a FastAPI security update can still appear on another day.
+Two things run only on Saturdays: regular FastAPI updates (a `packageRules` entry with
+`schedule: ["* * * * 6"]`) and lockfile maintenance (`lockFileMaintenance`, Saturdays from
+00:00 to 03:59, Europe/London time). Lockfile maintenance is never automerged. Renovate ignores
+`schedule` for vulnerability-alert
+PRs, so a FastAPI security update can still appear on another day.
 
 Renovate automatically merges only **eligible updates**, and only once CI has passed. An update
 is eligible when it is:
@@ -180,13 +176,10 @@ is eligible when it is:
   dependencies, or
 * a Docker digest update of the `python` or `node` base image. These keep the same tag, and CI
   builds the image with the new digest.
-* a digest update of Wisdom, the owner's own review workflow. Its changes are reviewed in that
-  repository. It holds the OpenRouter key and no check here runs it, so a fault would only show at
-  the next review.
 
 All other dependency-update pull requests require manual review and merge. Automerge is disabled
-globally and re-enabled only by the three narrower rules in `renovate.json`.
-`test_renovate_automerges_only_patches_and_python_node_and_wisdom_digests` in
+globally and re-enabled only by the two narrower rules in `renovate.json`.
+`test_renovate_automerges_only_patches_and_python_and_node_digests` in
 `app/tests/unit/test_dev_stack_files.py` fails if any other rule enables it.
 
 Manual review and merge applies to:
@@ -194,7 +187,7 @@ Manual review and merge applies to:
 * minor updates
 * major updates
 * Docker digest updates of any other image, including the MegaLinter image
-* GitHub Actions digest updates, apart from Wisdom
+* GitHub Actions digest updates
 * `pin` updates
 * `pinDigest` updates
 * security updates that are not eligible updates
@@ -203,7 +196,7 @@ Manual review and merge applies to:
   `packageRules` entry after the patch rule keeps automerge off. Keep it after that rule, because
   later rules win.
 
-Automerge is not blanket semver-based: it is limited to the three explicit rules described
+Automerge is not blanket semver-based: it is limited to the two explicit rules described
 above. Broadening it to other update types should be a separate, deliberate change.
 
 ### Frontend toolchain grouping
@@ -415,7 +408,7 @@ Two important Renovate behaviours are retained:
   `pinDigests` rule.
 
 Digest updates are still normal pull requests. Only those of the `python` and `node` base images
-and of Wisdom are automerged; the rest require manual review.
+are automerged; the rest require manual review.
 
 ## Security updates
 
@@ -498,8 +491,8 @@ the repository and must be verified in the repository's settings:
 
 * Automerge only runs when Renovate next processes the PR, so a merge may lag a green check.
 * Most PRs wait for the seven-day minimum release age before Renovate proposes them. Digest
-  updates of `python` and `node` wait three days. The Python runtime group, Wisdom digest updates
-  and security updates do not wait.
+  updates of `python` and `node` wait three days. The Python runtime group and security updates
+  do not wait.
 * Eligible updates that fail CI or depend on an unmerged PR are not merged.
 
 This policy is intentionally narrow while the project's test coverage, integration testing and
