@@ -164,6 +164,8 @@
       "matchUpdateTypes": ["digest"],
       "automerge": true,
       "schedule": ["* * * * 6"],
+      "updateNotScheduled": false,
+      "automergeSchedule": ["* * * * 6"],
       "minimumReleaseAge": null
     },
     {

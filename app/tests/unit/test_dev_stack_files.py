@@ -262,6 +262,8 @@ def test_renovate_automerges_only_patches_and_python_node_and_wisdom_digests():
             "matchUpdateTypes": ["digest"],
             "automerge": True,
             "schedule": ["* * * * 6"],
+            "updateNotScheduled": False,
+            "automergeSchedule": ["* * * * 6"],
             # A minimum age would never pass, because each commit to Wisdom restarts it.
             "minimumReleaseAge": None,
         },
