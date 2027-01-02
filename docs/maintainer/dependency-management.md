@@ -170,7 +170,8 @@ fails if the rule is removed or placed before the general `minimumReleaseAge` ru
 Three things run only on Saturdays: regular FastAPI updates and Wisdom digest updates
 (`packageRules` entries with `schedule: ["* * * * 6"]`), and lockfile maintenance
 (`lockFileMaintenance`, Saturdays from 00:00 to 03:59, Europe/London time). Lockfile maintenance
-is never automerged. Renovate ignores `schedule` for vulnerability-alert PRs, so a FastAPI security update can still appear on another day.
+is never automerged. Renovate ignores `schedule` for vulnerability-alert PRs, so
+a FastAPI security update can still appear on another day.
 
 Renovate automatically merges only **eligible updates**, and only once CI has passed. An update
 is eligible when it is:
